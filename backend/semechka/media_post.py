@@ -281,6 +281,8 @@ async def _guard(st, job_id: str) -> None:
 
 
 def _plain_error(e: BaseException) -> str:
+    if isinstance(e, _EnhanceFailed):
+        return str(e)[:300]
     if isinstance(e, (media_lib.MediaError, AdapterError)):
         return str(getattr(e, "message", None) or e)[:300]
     return "The resolution could not be enhanced because of an unexpected error. The original result is kept."
