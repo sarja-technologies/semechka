@@ -252,3 +252,53 @@ def test_a_source_picture_is_trimmed_a_little_or_extended_never_stretched(st):
     assert info["mode"] == "crop" and (cropped["w"], cropped["h"]) == (1600, 900)
     extended, info = fit(1920, 1080, "9:16")                                  # 68 % would be lost: the picture is kept whole and the canvas extended
     assert info["mode"] == "pad" and abs(extended["w"] / extended["h"] - 9 / 16) < 0.01 and max(extended["w"], extended["h"]) <= 2048
+
+
+# ---- failure handling -----------------------------------------------------------------------------------------------------
+def test_cancelling_during_the_enhancement_keeps_the_original_and_stops_the_engine_job(real, st):
+    fm.STATE["upscale_hang"] = True
+    h3 = mid(real, "video", "minimax-h3")
+    r = real.post("/api/media/jobs", json={"kind": "video", "model_id": h3, "prompt": "waves", "quality": "1080p", "aspect": "16:9", "seconds": 1})
+    jid = r.json()["id"]
+    seen = None
+    for _ in range(120):
+        seen = real.get(f"/api/media/jobs/{jid}").json()
+        if seen.get("stage") == "enhancing" and seen["status"] == "running" and "Enhancing" in seen["progress_text"]:
+            break
+        time.sleep(0.25)
+    assert seen["stage"] == "enhancing" and seen["assets"], seen                       # the original is already there while the enhancement runs
+    assert real.post(f"/api/media/jobs/{jid}/cancel").status_code == 200
+    job = None
+    for _ in range(60):
+        job = real.get(f"/api/media/jobs/{jid}").json()
+        if job["status"] != "running":
+            break
+        time.sleep(0.25)
+    assert job["status"] == "completed" and job["params"]["res"]["post"]["state"] == "cancelled"
+    assert [a["params"]["res"]["variant"] for a in job["assets"]] == ["original"] and (job["assets"][0]["width"], job["assets"][0]["height"]) == (1056, 608)
+    assert any(j["status"] == "cancelled" for j in fm.STATE["jobs"].values() if j.get("profile"))   # the engine's GPU job was cancelled, not left running
+
+
+def test_a_restart_during_the_enhancement_resumes_it_a_limited_number_of_times(real, st):
+    fm.STATE["upscale_hang"] = True
+    h3 = mid(real, "video", "minimax-h3")
+    jid = real.post("/api/media/jobs", json={"kind": "video", "model_id": h3, "prompt": "waves", "quality": "1080p", "aspect": "16:9", "seconds": 1}).json()["id"]
+    for _ in range(120):
+        j = real.get(f"/api/media/jobs/{jid}").json()
+        if j.get("stage") == "enhancing" and j["assets"]:
+            break
+        time.sleep(0.25)
+    task = media_post._tasks(st).get(jid)
+    assert task is not None
+    task.cancel()                                                                        # the server stops with the task in flight
+    time.sleep(0.5)
+    media_post._tasks(st).pop(jid, None)
+    fm.STATE["upscale_hang"] = False
+    real.c.portal.call(media_post.resume_pending, st)                                    # the pump does this on every turn after a restart
+    job = None
+    for _ in range(80):
+        job = real.get(f"/api/media/jobs/{jid}").json()
+        if job["status"] == "completed":
+            break
+        time.sleep(0.25)
+    assert job["status"] == "completed", job

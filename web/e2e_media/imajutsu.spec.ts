@@ -665,6 +665,7 @@ test('16 on a phone (390 px) the core flow works with no sideways scrolling and 
   expect(await overflow()).toBeLessThanOrEqual(0);
   await page.getByTestId('prompt-input').fill('A fishing boat at dawn');
   await panel(page, 'size').scrollIntoViewIfNeeded();
+  await page.getByTestId('other-size').click();                              // Generate Image opens on Quality + Aspect ratio; the shape chips are one click away
   await page.getByTestId('aspects').getByRole('radio', { name: '4:5' }).click();
   await expect(page.getByTestId('pipe-native')).toContainText('832×1040', { timeout: 10_000 });
   expect(await overflow()).toBeLessThanOrEqual(0);
@@ -673,7 +674,7 @@ test('16 on a phone (390 px) the core flow works with no sideways scrolling and 
   await expect(page.getByTestId('result').first()).toBeVisible({ timeout: 30_000 });
   expect(await overflow()).toBeLessThanOrEqual(0);
   const small: string[] = [];
-  for (const b of await page.locator('[data-testid=modes] button, [data-testid=generate], [data-testid=aspects] button, [data-testid=count] button, [data-testid=res-open]').all()) {
+  for (const b of await page.locator('[data-testid=modes] button, [data-testid=generate], [data-testid=aspects] button, [data-testid=count] button, [data-testid=res-open], [data-testid=other-size]').all()) {
     const bb = await b.boundingBox(); if (bb && bb.height < 43.5) small.push(`${await b.innerText()} ${Math.round(bb.height)}`);
   }
   expect(small, 'targets below 44 px').toEqual([]);

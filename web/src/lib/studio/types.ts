@@ -24,7 +24,7 @@ export type Spec = {
   /** the part of the picture to keep, in pixels of the picture as it is DISPLAYED (after rotation); null = all of it */
   crop: Rect | null;
   frame: { aspect: string; ratio: number | null; lock: boolean; treatment: Treatment };
-  resolution: { preset: string; width: number | null; height: number | null; lock_aspect: boolean };
+  resolution: { preset: string; width: number | null; height: number | null; lock_aspect: boolean; enhance_2k?: boolean };
   /** keep the sound or remove it from the prepared copy */
   audio: 'keep' | 'mute';
   references: RefItem[];
@@ -71,7 +71,9 @@ export type Plan = {
   frame?: { aspect?: string; treatment?: string; crop?: Rect };
   prepared?: { width: number; height: number; scale?: boolean };
   processing?: { short_edge?: number; width: number; height: number; preset?: string; exact?: boolean; why?: string; memory?: { peak_mb: number | null; basis: string; note?: string } };
-  output?: { requested?: { preset?: string; width: number; height: number }; native?: { width: number; height: number }; scaling?: 'upscale' | 'downscale' | 'none'; note?: string };
+  output?: { requested?: { preset?: string; width: number; height: number }; native?: { width: number; height: number }; scaling?: 'upscale' | 'downscale' | 'none'; note?: string;
+    /** present for 768p / 1080p in one of the four shapes: how the shared pipeline brings the model's size to the asked-for size */
+    finish?: { quality: string; aspect: string; scaling: 'exact' | 'trim' | 'fit' | 'down' | 'up_plain' | 'up_ai'; factor: number; ai: boolean; native_output: boolean; twok: { width: number; height: number } | null; note: string } };
   seconds?: { estimate?: number | null; basis?: string };
   warnings?: string[];
   errors?: string[];

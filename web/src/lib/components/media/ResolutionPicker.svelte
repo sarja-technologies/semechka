@@ -45,5 +45,6 @@
   .chk input { width: 16px; height: 16px; }
   .note { margin: 0; color: var(--fg-muted); }
   .note.warn { color: var(--danger); }
+  @media (pointer: coarse), (max-width: 560px) { .rp select.input { min-height: 44px; } .chk { min-height: 44px; } }
   @media (max-width: 420px) { .two { grid-template-columns: 1fr; } }
 </style>

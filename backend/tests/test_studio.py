@@ -268,10 +268,14 @@ def test_the_resolution_matrix_is_honest_about_what_the_model_does(aspect, prese
     scaling = "upscale" if want > expect else "downscale" if want < expect else "none"
     assert p["output"]["scaling"] == scaling
     assert f"{expect}p" in proc["why"] and ("nothing is scaled" in proc["why"] if proc["exact"] else str(expect) in proc["why"])
-    if scaling == "upscale":
+    if scaling == "upscale" and "finish" not in p["output"]:
         assert "scaling it up" in p["output"]["note"] and "no new detail" in p["output"]["note"]
-    if want > 768:
+    if scaling == "upscale" and "finish" in p["output"]:         # 768p / 1080p in one of the four shapes: the shared pipeline finishes the size and the note says how
+        assert p["output"]["note"] == p["output"]["finish"]["note"]
+    if want > 768 and "finish" not in p["output"]:
         assert any("larger than the model can process" in w and f"{expect}p" in w for w in p["warnings"])
+    elif want > 768:                                              # said once, in the finish note, not twice
+        assert not p["warnings"]
     else:
         assert not p["warnings"]
     assert min(pw, ph) <= 2 * expect + 1                 # the prepared file is never needlessly larger than twice the working size

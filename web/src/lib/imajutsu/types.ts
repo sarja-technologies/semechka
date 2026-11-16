@@ -53,6 +53,8 @@ export type Spec = {
   model: string | null;
   advanced: { steps?: number; guidance?: number; scheduler?: string; denoise?: number };
   adjustments: Recipe;
+  /** Quality + Aspect ratio (+ Enhance to 2K) for the modes that make a picture from words; null = the older shape/size controls */
+  finish?: { quality: string; aspect: string; enhance_2k: boolean } | null;
 };
 
 /** One thing done on the selection canvas. Coordinates are pixels of the SOURCE picture, so the saved mask matches it exactly. */
@@ -68,8 +70,8 @@ export type Project = {
 };
 export type ProjectSummary = { id: string; title?: string; updated_at?: number | string; thumbnail?: string | null; thumb_asset?: string | null; last_job?: { status?: string } | null; [k: string]: any };
 
-export type Derived = { id: string; origin?: string; width?: number; height?: number; created_at?: number; imajutsu?: { kind?: string; label?: string; recipe?: Recipe; [k: string]: any } };
-export type Output = { id: string; kind: string; width: number; height: number; seed?: number | null; derived: Derived[] };
+export type Derived = { id: string; origin?: string; width?: number; height?: number; created_at?: number; imajutsu?: { kind?: string; label?: string; note?: string; recipe?: Recipe; [k: string]: any } };
+export type Output = { id: string; kind: string; width: number; height: number; seed?: number | null; derived: Derived[]; res?: { variant: string; quality?: string; aspect?: string; method?: string; scaling?: string; from?: { w?: number; h?: number } } | null };
 export type JobRow = {
   job: string; project_id?: string; status: string; mode?: string; engine_mode?: string; model?: string; model_id?: string; created_at?: number; outputs?: Output[];
   batch?: { id: string; index: number; count: number; seed: number } | null; imajutsu?: any; error?: string | null; progress_text?: string | null; [k: string]: any;
@@ -98,7 +100,7 @@ export type Caps = {
 export type Plan = {
   mode?: string; label?: string; engine_mode?: string | null;
   native?: { width: number; height: number; why?: string; megapixels?: number } | null;
-  output?: { width: number; height: number; scaling?: string; note?: string } | null;
+  output?: { width: number; height: number; scaling?: string; note?: string; method?: string; twok?: { w: number; h: number } | null; native_output?: boolean } | null;
   model?: { id: string; alias?: string; why?: string; recommended?: boolean; routed?: boolean; slow?: boolean; seconds_hint?: string | null } | null;
   prompt?: { base?: string; final?: string; negative?: string; negative_sent?: boolean; sentences?: { ref: number | string; position?: number; image?: number; role?: string | null; sentence: string }[]; preset?: any } | null;
   references?: { used: { asset: string; position: number; role?: string | null; label?: string; preserve?: string }[]; not_used: { asset: string; position: number; reason: string }[]; limit: number | null; source_counts: boolean; pictures: number };

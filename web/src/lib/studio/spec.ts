@@ -18,11 +18,23 @@ export const RESOLUTIONS: { id: string; label: string; edge: number | null }[] =
   { id: 'original', label: 'Original', edge: null },
   { id: '480p', label: '480p', edge: 480 },
   { id: '720p', label: '720p', edge: 720 },
+  { id: '768p', label: '768p', edge: 768 },
   { id: '1080p', label: '1080p', edge: 1080 },
   { id: '1440p', label: '1440p', edge: 1440 },
   { id: '4k', label: '4K', edge: 2160 },
   { id: 'custom', label: 'Custom', edge: null }
 ];
+
+/** The two qualities and four shapes of the main controls (the same on every picture and video screen). Everything else lives under "Other". */
+export const QUALITIES = ['768p', '1080p'] as const;
+export const MAIN_ASPECTS: { id: string; label: string; ratio: number }[] = [
+  { id: '16:9', label: '16:9 · Landscape', ratio: 16 / 9 }, { id: '9:16', label: '9:16 · Portrait', ratio: 9 / 16 },
+  { id: '4:3', label: '4:3 · Classic', ratio: 4 / 3 }, { id: '1:1', label: '1:1 · Square', ratio: 1 }];
+/** The main shape closest to a picture of the given size (compared on a log scale, so 2:1 is as far from 1:1 as 1:2). */
+export function nearestAspect(w: number, h: number): string {
+  const r = Math.log(w / h);
+  return MAIN_ASPECTS.reduce((b, a) => (Math.abs(Math.log(a.ratio) - r) < Math.abs(Math.log(b.ratio) - r) ? a : b)).id;
+}
 
 export const TREATMENTS: { id: Treatment; label: string; note: string }[] = [
   { id: 'crop', label: 'Crop', note: 'Cuts the picture to the new shape. Nothing is stretched.' },
@@ -42,7 +54,7 @@ export function defaultSpec(): Spec {
   return {
     source_asset: null, trim: null, crop: null,
     frame: { aspect: 'original', ratio: null, lock: true, treatment: 'crop' },
-    resolution: { preset: 'original', width: null, height: null, lock_aspect: true }, audio: 'keep',
+    resolution: { preset: 'original', width: null, height: null, lock_aspect: true, enhance_2k: false }, audio: 'keep',
     references: [], mode: null,
     subject: { text: '', kind: 'person', box: null, points: [] },
     model: null, settings: {}, accept_experimental: false

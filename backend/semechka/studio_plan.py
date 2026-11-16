@@ -65,9 +65,9 @@ def _label(edge: int) -> str:
     return f"{edge}p"
 
 
-def plan(src: dict, spec: dict, limits: dict | None = None, *, keyframes: list[float] | None = None) -> dict:
+def plan(src: dict, spec: dict, limits: dict | None = None, *, keyframes: list[float] | None = None, ai: bool = True) -> dict:
     """``src``: {id, width, height (as displayed), duration, rotation, fps, audio, vcodec, acodec, mime}. ``spec``: the validated project spec.
-    ``limits``: the engine profile's ``limits`` (None when no editing model is chosen). ``keyframes``: times of the source's key frames, if known."""
+    ``limits``: the engine profile's ``limits`` (None when no editing model is chosen). ``keyframes``: times of the source's key frames, if known. ``ai``: whether the engine has an AI video upscaler (only changes how the enlargement is described)."""
     errors: list[str] = []
     warnings: list[str] = []
     W, H, dur = int(src["width"]), int(src["height"]), float(src.get("duration") or 0)
@@ -209,6 +209,11 @@ def plan(src: dict, spec: dict, limits: dict | None = None, *, keyframes: list[f
     else:
         note = f"The model produces {nat_w}×{nat_h}; {req_w}×{req_h} is made by scaling it down."
     out["output"] = {"requested": {"preset": preset, "width": req_w, "height": req_h}, "native": {"width": nat_w, "height": nat_h}, "scaling": scaling, "note": note}
+    fin = _finish(spec, preset, (nat_w, nat_h), (req_w, req_h), ai)
+    if fin:
+        out["output"]["finish"] = fin
+        out["output"]["note"] = fin["note"]            # the shared pipeline brings the model's result to the asked-for size: say how, in its words
+        warnings[:] = [w for w in warnings if "larger than the model can process" not in w]      # the note above already says what the model makes and how the rest is made
 
     # ---- how the trim/prepared file is made ---------------------------------------------------------------------------------
     mute = (spec.get("audio") or "keep") == "mute" and audio     # muting a video that has no sound changes nothing
@@ -249,6 +254,34 @@ def plan(src: dict, spec: dict, limits: dict | None = None, *, keyframes: list[f
     out["warnings"] = warnings
     out["errors"] = errors
     return out
+
+
+def _finish(spec: dict, preset: str, nat: tuple[int, int], req: tuple[int, int], ai: bool = True) -> dict | None:
+    """What the shared pipeline (media_res / media_post) does with the model's result when the project asks for 768p or 1080p in one of the four shapes: how the
+    model's own size becomes the asked-for size, and the optional 2K copy. None for any other size or shape (original, 480p ..., custom): those keep the older Export."""
+    from . import media_res
+    a = (spec.get("frame") or {}).get("aspect")
+    if preset not in media_res.QUALITIES or a not in media_res.ASPECTS or media_res.target_size(a, preset) != tuple(req):
+        return None
+    sc, fac = media_res.classify(nat, req, "video")
+    twok = media_res.twok_size(a) if (spec.get("resolution") or {}).get("enhance_2k") else None
+    sc_top, fac_top = (media_res.classify(nat, twok, "video") if twok else (sc, fac))
+    if not ai:                                     # no AI upscaler on this engine: the enlargement is ordinary resizing, and the note says so
+        sc, sc_top = ("up_plain" if sc == "up_ai" else sc), ("up_plain" if sc_top == "up_ai" else sc_top)
+    return {"quality": preset, "aspect": a, "scaling": sc, "factor": round(fac, 3), "ai": "up_ai" in (sc, sc_top), "native_output": sc in ("exact", "trim", "fit"),
+            "twok": {"width": twok[0], "height": twok[1]} if twok else None,
+            "note": _finish_note(nat, req, twok, sc, sc_top, ai)}
+
+
+def _finish_note(nat, req, twok, sc: str, sc_top: str, ai: bool) -> str:
+    """media_res.describe, except that a big enlargement without AI is not called slight."""
+    from . import media_res
+    if ai or sc != "up_plain":
+        return media_res.describe(nat, req, twok, sc, sc_top, ai, "SeedVR2")
+    n, t = f"{nat[0]}×{nat[1]}", f"{req[0]}×{req[1]}"
+    big = max(req[0] / nat[0], req[1] / nat[1]) > 1.05
+    base = f"Made at {n}; {t} is that picture {'enlarged' if big else 'resized slightly'} by ordinary resizing, which adds size but no new detail."
+    return base + (f" The 2K copy ({twok[0]}×{twok[1]}) is made the same way." if twok else "")
 
 
 def edit_spec_from(pln: dict):

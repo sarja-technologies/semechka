@@ -11,7 +11,7 @@
 
   const summary = $derived.by((): Record<string, string> => {
     const fr = framing(sp, s.sw || 16, s.sh || 9);
-    const prep = [sp.frame.aspect === 'original' ? '' : ratioWords(fr.ratio), sp.trim ? fmtSecs(s.keptSeconds) : '', sp.resolution.preset === 'original' ? '' : sp.resolution.preset === 'custom' ? `${sp.resolution.width}×${sp.resolution.height}` : RESOLUTIONS.find((r) => r.id === sp.resolution.preset)?.label ?? sp.resolution.preset, sp.crop ? 'cropped' : ''].filter(Boolean);
+    const prep = [sp.frame.aspect === 'original' ? '' : ratioWords(fr.ratio), sp.trim ? fmtSecs(s.keptSeconds) : '', sp.resolution.preset === 'original' ? '' : sp.resolution.preset === 'custom' ? `${sp.resolution.width}×${sp.resolution.height}` : (RESOLUTIONS.find((r) => r.id === sp.resolution.preset)?.label ?? sp.resolution.preset) + (sp.resolution.enhance_2k ? ' + 2K' : ''), sp.crop ? 'cropped' : ''].filter(Boolean);
     return {
       video: s.source ? `${s.source.name ?? 'Video'}` : 'Not chosen',
       prepare: prep.length ? prep.join(' · ') : 'Original',

@@ -6,7 +6,7 @@
   import PipelineReadout from './PipelineReadout.svelte';
   import { fmtDuration, fmtSize } from '$lib/media/assets';
   import { openViewer } from '$lib/media/viewer.svelte';
-  import { ASPECTS, RESOLUTIONS, TREATMENTS, defaultSpec, fitInside, framing, fullRect, isFull, ratioWords, targetRatio } from '$lib/studio/spec';
+  import { ASPECTS, MAIN_ASPECTS, QUALITIES, RESOLUTIONS, TREATMENTS, fitInside, framing, fullRect, isFull, nearestAspect, ratioWords, targetRatio } from '$lib/studio/spec';
   import type { Studio } from '$lib/studio/store.svelte';
 
   let { s }: { s: Studio } = $props();
@@ -65,6 +65,15 @@
       if (id === 'custom') { const o = s.plan?.output?.requested; sp.resolution.width = sp.resolution.width ?? o?.width ?? s.plan?.prepared?.width ?? sw; sp.resolution.height = sp.resolution.height ?? o?.height ?? s.plan?.prepared?.height ?? sh; }
     });
   }
+  // the two main lists (Quality, Aspect ratio) and the 2K box: the same three controls as on every picture and video screen
+  const mainQuality = $derived((QUALITIES as readonly string[]).includes(r.preset));
+  const mainAspect = $derived(MAIN_ASPECTS.some((a) => a.id === f.aspect));
+  const labelOf = (id: string) => RESOLUTIONS.find((x) => x.id === id)?.label ?? id;
+  const shapeLabel = (id: string) => (id === 'original' ? 'Original shape' : id === 'custom' ? 'Custom shape' : ASPECTS.find((a) => a.id === id)?.label ?? id);
+  const shapeDiffers = $derived(f.aspect !== 'original' && !!targetRatio(f) && sw > 0 && sh > 0 && Math.abs(targetRatio(f)! / (sw / sh) - 1) > 0.005);
+  const twokOk = $derived(mainQuality && mainAspect);
+  const finish = $derived(s.plan?.output?.finish);
+  const outNote = $derived(s.plan?.output?.note);
   const even = (v: number) => Math.max(2, Math.round(v / 2) * 2);
   function setSize(which: 'width' | 'height', v: number) {
     if (!isFinite(v) || v < 2) return;
@@ -79,12 +88,16 @@
 
   // ---- reset -----------------------------------------------------------------------------------------------------------------------
   let armed = $state(false), armT: ReturnType<typeof setTimeout> | undefined;
-  const changed = $derived(trimmed || !!s.spec.crop || f.aspect !== 'original' || r.preset !== 'original');
+  const changed = $derived(trimmed || !!s.spec.crop || r.preset !== '1080p' || r.enhance_2k || f.aspect !== nearestAspect(sw || 16, sh || 9) || f.treatment !== 'crop');
   function reset() {
     if (!armed) { armed = true; clearTimeout(armT); armT = setTimeout(() => (armed = false), 4000); return; }
     armed = false; clearTimeout(armT);
-    const d = defaultSpec();
-    s.edit((sp) => { sp.trim = null; sp.crop = null; sp.frame = d.frame; sp.resolution = d.resolution; });
+    const id = sw && sh ? nearestAspect(sw, sh) : '16:9', ratio = MAIN_ASPECTS.find((a) => a.id === id)!.ratio;
+    s.edit((sp) => {
+      sp.trim = null; sp.frame = { aspect: id, ratio: null, lock: true, treatment: 'crop' };
+      sp.crop = sw && sh && Math.abs(ratio / (sw / sh) - 1) >= 0.002 ? fitInside(fullRect(sw, sh), ratio) : null;
+      sp.resolution = { preset: '1080p', width: null, height: null, lock_aspect: true, enhance_2k: false };
+    });
     s.tool = null;
   }
 
@@ -92,7 +105,31 @@
   const sources = $derived(s.plan?.trim);
 </script>
 
-<div class="st-h"><h2>Prepare the video</h2><p>Cut it to the part you need, choose the shape and size. Your original video stays exactly as it is; this makes a copy.</p></div>
+<div class="st-h"><h2>Prepare the video</h2><p>Cut it to the part you need and choose the quality and shape. Your original video stays exactly as it is; this makes a copy.</p></div>
+
+<section class="st-sec out" aria-label="Output" data-testid="output">
+  <div class="two">
+    <div class="st-field"><label for="out-q">Quality</label>
+      <select id="out-q" class="input" value={r.preset} onchange={(e) => setPreset(e.currentTarget.value)} data-testid="out-quality">
+        {#each QUALITIES as q (q)}<option value={q}>{q}</option>{/each}
+        {#if !mainQuality}<option value={r.preset}>{r.preset === 'custom' ? 'Custom size' : labelOf(r.preset)}</option>{/if}
+      </select></div>
+    <div class="st-field"><label for="out-a">Aspect ratio</label>
+      <select id="out-a" class="input" value={f.aspect} onchange={(e) => setAspect(e.currentTarget.value)} data-testid="out-aspect">
+        {#each MAIN_ASPECTS as a (a.id)}<option value={a.id}>{a.label}</option>{/each}
+        {#if !mainAspect}<option value={f.aspect}>{shapeLabel(f.aspect)}</option>{/if}
+      </select></div>
+  </div>
+  <label class="chk" title={twokOk ? '' : 'Needs 768p or 1080p and one of the four aspect ratios.'}><input type="checkbox" checked={!!r.enhance_2k && twokOk} disabled={!twokOk} onchange={(e) => s.edit((sp) => { sp.resolution.enhance_2k = e.currentTarget.checked; })} data-testid="out-2k" /> Enhance to 2K</label>
+  {#if shapeDiffers}
+    <div class="st-seg" role="radiogroup" aria-label="Treatment" data-testid="treatment">
+      {#each TREATMENTS as t (t.id)}<button type="button" role="radio" aria-checked={f.treatment === t.id} onclick={() => setTreatment(t.id)}>{t.label}{#if t.id === 'stretch'}<span class="st-badge warn">distorts</span>{/if}</button>{/each}
+    </div>
+    <p class="st-note" class:warn={f.treatment === 'stretch'} data-testid="treatment-note">The video is {ratioWords(sw / (sh || 1))}; {ratioWords(targetRatio(f) ?? frameRatio)} needs a change. {TREATMENTS.find((t) => t.id === f.treatment)?.note}</p>
+    <FramingPreview {s} />
+  {/if}
+  {#if outNote}<p class="st-note" class:warn={finish && !finish.native_output && !finish.ai} role="status" data-testid="out-note">{outNote}</p>{/if}
+</section>
 
 <div class="tb" role="toolbar" aria-label="Prepare tools">
   <div class="st-seg">
@@ -125,7 +162,7 @@
       {#if f.aspect !== 'original' && f.treatment === 'crop'}
         <label class="chk"><input type="checkbox" checked={f.lock} onchange={(e) => s.edit((sp) => { sp.frame.lock = e.currentTarget.checked; })} /> Keep the {ratioWords(targetRatio(f) ?? frameRatio)} shape while resizing</label>
       {:else}
-        <p class="st-note">The frame is free. To crop to a fixed shape, choose one under <button type="button" class="linkish" onclick={() => (s.tool = 'aspect')}>Aspect ratio</button>.</p>
+        <p class="st-note">The frame is free. To crop to a fixed shape, choose an aspect ratio above.</p>
       {/if}
       <div class="nums">
         {#each [['x', 'Left'], ['y', 'Top'], ['w', 'Width'], ['h', 'Height']] as [k, l] (k)}
@@ -148,21 +185,13 @@
           <label class="st-field"><span>Height</span><input class="input narrow" type="number" min="1" step="1" value={customH} onchange={(e) => { customH = Number(e.currentTarget.value); applyCustom(); }} aria-label="Ratio height" /></label>
         </div>
       {/if}
-      {#if f.aspect !== 'original'}
-        <h3>When the shape changes</h3>
-        <div class="st-seg" role="radiogroup" aria-label="Treatment">
-          {#each TREATMENTS as t (t.id)}<button type="button" role="radio" aria-checked={f.treatment === t.id} onclick={() => setTreatment(t.id)}>{t.label}{#if t.id === 'stretch'}<span class="st-badge warn">distorts</span>{/if}</button>{/each}
-        </div>
-        <p class="st-note" class:warn={f.treatment === 'stretch'} data-testid="treatment-note">{TREATMENTS.find((t) => t.id === f.treatment)?.note}</p>
-      {:else}
-        <p class="st-note">The video keeps its own shape ({ratioWords(sw / (sh || 1))}).</p>
-      {/if}
+      <p class="st-note">All the shapes, including the less common ones. What happens when the picture has to change shape is set above, next to Quality.</p>
       <FramingPreview {s} />
     </section>
   {:else if tool === 'resolution'}
     <section class="st-sec" aria-label="Resolution" data-testid="tool-resolution">
       <h3>Resolution</h3>
-      <p class="st-note">The size you want back. The model works at sizes it supports, so the picture below shows what really happens.</p>
+      <p class="st-note">All the sizes, including the less common ones. 768p and 1080p are brought to size automatically; the others are scaled the older way (an Export from the result). The picture below shows what really happens.</p>
       <div class="st-seg" role="radiogroup" aria-label="Resolution">
         {#each RESOLUTIONS as p (p.id)}<button type="button" role="radio" aria-checked={r.preset === p.id} onclick={() => setPreset(p.id)}>{p.label}</button>{/each}
       </div>
@@ -181,7 +210,7 @@
 
   <section class="st-sec" aria-label="Sizes">
     <h3>Sizes, step by step</h3>
-    <PipelineReadout {s} />
+    <PipelineReadout {s} quiet />
   </section>
 
   <details class="st-details">
@@ -224,6 +253,8 @@
   .cmp div { padding: 6px 8px; border-radius: 8px; background: var(--m-card); border: 1px solid var(--border); } .cmp dt { font-size: 11px; color: var(--fg-muted); } .cmp dd { margin: 0; font-variant-numeric: tabular-nums; font-weight: 600; font-size: 13px; }
   .nums { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; } .narrow { width: 96px; } .colon { padding-bottom: 8px; color: var(--fg-muted); }
   .chk { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; min-height: 34px; cursor: pointer; }
+  .out { display: grid; gap: 10px; margin-bottom: var(--s3); } .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; } .two :global(.input) { width: 100%; }
   .intro { padding: 4px 0; } .prep { border-top: 1px solid var(--border); }
   @media (max-width: 560px) { .cmp, .nums { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 420px) { .two { grid-template-columns: 1fr; } }
 </style>

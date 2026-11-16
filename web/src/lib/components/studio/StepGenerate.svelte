@@ -15,6 +15,7 @@
   const fr = $derived(framing(sp, s.sw || 16, s.sh || 9));
   const out = $derived(s.plan?.output?.requested);
   const proc = $derived(s.plan?.processing);
+  const fin = $derived(s.plan?.output?.finish);
   const name = (r: { label: string; asset: string }, i: number) => r.label || s.assets[r.asset]?.name || `Picture ${i + 1}`;
   const start = async () => { await s.runGenerate(); };
 </script>
@@ -32,7 +33,7 @@
     <div><dt>Video</dt><dd data-testid="sum-video">{#if !s.usesVideo}Not used by this operation
       {:else}{s.source?.name ?? 'Video'}: {sp.trim ? `${fmtDuration(sp.trim.start, true)} to ${fmtDuration(sp.trim.end, true)} (${fmtSecs(s.keptSeconds)})` : `the whole ${fmtSecs(s.duration)}`}, {sp.frame.aspect === 'original' ? 'its own shape' : `${ratioWords(fr.ratio)} (${sp.frame.treatment})`}{#if s.plan?.prepared}, {s.plan.prepared.width}×{s.plan.prepared.height}{/if}{/if}</dd></div>
     {#if s.usesVideo}<div><dt>Subject</dt><dd data-testid="sum-subject">{sp.subject.text.trim() ? `“${sp.subject.text.trim()}” (${sp.subject.kind})` : 'No description'}{sp.subject.box ? ', box marked' : ''}{sp.subject.points.length ? `, ${sp.subject.points.length} point${sp.subject.points.length === 1 ? '' : 's'}` : ''}</dd></div>{/if}
-    <div><dt>Result size</dt><dd data-testid="sum-size">{out ? `${out.width}×${out.height}` : 'not worked out yet'}{proc ? `; the model works at ${proc.width}×${proc.height}` : ''}</dd></div>
+    <div><dt>Result size</dt><dd data-testid="sum-size">{out ? `${out.width}×${out.height}` : 'not worked out yet'}{proc ? `; the model works at ${proc.width}×${proc.height}` : ''}{#if fin?.twok}; 2K copy {fin.twok.width}×{fin.twok.height}{/if}{#if fin} <span class="muted">{s.plan?.output?.note}</span>{/if}</dd></div>
   </dl>
   <h4>Pictures sent, in this order</h4>
   {#if used.length}

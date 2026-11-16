@@ -179,8 +179,6 @@
   let rs = $state<ResState>(defaultRes(null)), rsSet = false;
   const resSpec = $derived<any>(op !== 'text' ? mediaOpts[op]?.resolution ?? null : null);
   $effect(() => { if (resSpec && !rsSet) { rsSet = true; rs = defaultRes(resSpec); } });
-  const useRes = $derived(!!resSpec && !!mopt?.resolution && !presetOn && !prof);
-  const rplan = $derived(useRes ? planFor(mopt?.resolution, rs) : undefined);
   const vmax = $derived(mediaOpts.video?.video_max_seconds ?? null);
   // the length is asked for in SECONDS; the model's frame rate and valid frame counts are automatic (media/duration.ts mirrors the server's rules)
   const dplan = $derived(op === 'video' && mopt?.duration ? planDuration(mp.secs, mopt.duration, { fps: mp.fpsOv, maxSeconds: vmax }) : null);
@@ -201,6 +199,8 @@
   let presetInfo = $state<PresetInfo | null>(null);
   let preset = $state<{ on: boolean; scenes: string[]; size: string; back: string }>({ on: false, scenes: [], size: '', back: '' });
   const presetOn = $derived(preset.on && op === 'image' && !prof && !!presetInfo);
+  const useRes = $derived(!!resSpec && !!mopt?.resolution && !presetOn && !prof);
+  const rplan = $derived(useRes ? planFor(mopt?.resolution, rs) : undefined);
   const needSource = $derived(op !== 'text' && !presetOn && mopt && mopt.modes?.length && !mopt.modes.some((x: string) => (op === 'image' ? x === 'txt2img' : x === 't2v' || x === 'ti2v')));
   const cannotUseSource = $derived(op !== 'text' && !presetOn && hasImage && mopt && mopt.modes?.length && !mopt.modes.some((x: string) => (op === 'image' ? x === 'edit' || x === 'img2img' : x === 'i2v' || x === 'ti2v')));
 

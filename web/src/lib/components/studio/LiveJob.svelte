@@ -8,6 +8,7 @@
   import { errText } from '$lib/chat/thread.svelte';
   import { contentUrl, fmtDuration, listAssets, type Asset } from '$lib/media/assets';
   import { openViewer } from '$lib/media/viewer.svelte';
+  import { STAGES, howMade, variantsOf, type Variant } from '$lib/media/resolution';
   import * as api from '$lib/studio/api';
   import type { Inspect } from '$lib/studio/types';
   import type { Studio } from '$lib/studio/store.svelte';
@@ -33,14 +34,23 @@
   const failed = $derived(status === 'failed');
   const LABEL: Record<string, string> = { queued: 'Waiting to start', starting: 'Starting', running: 'Running', completed: 'Finished', failed: 'Failed', cancelled: 'Cancelled' };
   const comfy = $derived(ins?.comfy?.available === true);
-  const result = $derived<Asset | null>((mj?.assets ?? []).find((a: Asset) => a.kind === 'video' && a.origin !== 'export') ?? null);
-  const stage = $derived(ins?.stage_label || mj?.progress_text || LABEL[status] || '');
-  const frac = $derived(ins?.progress?.fraction ?? (typeof mj?.progress === 'number' && mj.progress > 0 && mj.progress < 1 && !ins ? mj.progress : null));
+  // a run made with a quality choice (768p / 1080p + shape): after the engine, the result is brought to the asked-for size (stages Enhancing resolution, Finalizing)
+  const post = $derived(mj?.stage === 'enhancing' || mj?.stage === 'finalizing');
+  const vids = $derived<Asset[]>((mj?.assets ?? []).filter((a: Asset) => a.kind === 'video' && a.origin !== 'export'));
+  const vs = $derived(variantsOf(vids));
+  const choices = $derived(vs.tagged ? ([vs.final && { id: 'final', a: vs.final }, vs.twok && { id: 'enhanced_2k', a: vs.twok }, vs.original && vs.original !== vs.final && { id: 'original', a: vs.original }].filter(Boolean) as { id: Variant; a: Asset }[]) : []);
+  let picked = $state<Variant>('final');
+  const result = $derived<Asset | null>(vs.tagged ? (choices.find((c) => c.id === picked)?.a ?? vs.final ?? null) : vids[0] ?? null);
+  const chip = (id: Variant, a: any) => (id === 'final' ? (a.params?.res?.quality ?? 'Result') : id === 'enhanced_2k' ? '2K' : 'Original') + ` · ${a.width}×${a.height}`;
+  const res = $derived(mj?.params?.res);
+  const warn = $derived<string[]>(res?.post?.warnings ?? (res?.post?.error ? [res.post.error] : []));
+  const stageNow = $derived<string>(post ? (mj?.progress_text || 'Enhancing resolution') : ins?.stage_label || mj?.progress_text || LABEL[status] || '');
+  const frac = $derived(post ? (typeof mj?.progress === 'number' && mj.progress > 0 && mj.progress < 1 ? mj.progress : null) : ins?.progress?.fraction ?? (typeof mj?.progress === 'number' && mj.progress > 0 && mj.progress < 1 && !ins ? mj.progress : null));
   const elapsed = $derived(active && ins?.started_at ? Math.max(0, now - ins.started_at) : ins?.elapsed_s ?? mj?.elapsed_s ?? 0);
   const failing = $derived<{ message: string; node_title?: string; class_type?: string } | null>(ins?.error ?? (failed && mj?.error ? { message: String(mj.error) } : null));
   const segs = $derived(ins?.scenes);
   const wanted = $derived<{ width: number; height: number } | null>(mj?.params?.studio?.plan?.output?.requested ?? mj?.params?.studio?.requested_output ?? null);
-  const needsExport = $derived(!!result && !!wanted && !!result.width && !!result.height && (result.width !== wanted.width || result.height !== wanted.height));
+  const needsExport = $derived(!vs.tagged && !!result && !!wanted && !!result.width && !!result.height && (result.width !== wanted.width || result.height !== wanted.height));
 
   // The project may have changed since this run: offer to put what the run used back
   const was = $derived(mj?.params?.studio);
@@ -104,10 +114,13 @@
 <section class="lj" class:compact aria-label="Live job" data-testid="live-job" data-status={status}>
   <div class="head">
     <span class="st-badge" class:info={active} class:ok={done} class:bad={failed}>{LABEL[status] ?? status}</span>
-    <span class="stage" role="status" aria-live="polite" data-testid="job-stage">{stage}</span>
+    <span class="stage" role="status" aria-live="polite" data-testid="job-stage">{stageNow}</span>
     <span class="tiny muted el" aria-label="Time so far">{t(elapsed)}</span>
   </div>
 
+  {#if active && res}
+    <ol class="stages" aria-label="Stages">{#each STAGES.filter((x) => x.id !== 'complete') as x (x.id)}<li class:on={(mj?.stage ?? 'generating') === x.id} aria-current={(mj?.stage ?? 'generating') === x.id ? 'step' : undefined}>{x.label}</li>{/each}</ol>
+  {/if}
   {#if active}
     {#if frac != null}
       <div class="st-prog" role="progressbar" aria-label="Progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(frac * 100)} data-testid="job-progress"><i style:width={`${Math.max(2, frac * 100)}%`}></i></div>
@@ -136,11 +149,17 @@
 
   {#if Strip && !compact}<div class="strip"><Strip jobId={job} compact={true} /></div>{/if}
 
+  {#if done && choices.length > 1}
+    <div class="vs" role="radiogroup" aria-label="Which file" data-testid="variants">
+      {#each choices as c (c.id)}<button type="button" role="radio" aria-checked={picked === c.id} class:on={picked === c.id} onclick={() => (picked = c.id)}>{chip(c.id, c.a)}</button>{/each}
+    </div>
+  {/if}
+  {#if done && warn.length}<p class="st-note warn" role="status" data-testid="job-warning">{warn[0]}{res?.post?.state === 'failed' ? ' The original is kept.' : ''}</p>{/if}
   {#if done && result}
     <figure class="res" data-testid="job-result">
       <div class="vid"><VideoPreview asset={result} ratio={`${result.width || 16} / ${result.height || 9}`} onopen={() => openViewer(result, { siblings: [result] })} /></div>
       <figcaption>
-        <span class="tiny muted">{result.width}×{result.height}{result.duration ? ` · ${fmtDuration(result.duration, true)}` : ''}</span>
+        <span class="tiny muted">{result.width}×{result.height}{result.duration ? ` · ${fmtDuration(result.duration, true)}` : ''}{#if vs.tagged && howMade(result)} · {howMade(result)}{/if}</span>
         <a class="btn sm" href={contentUrl(result, { download: true })} download aria-label="Download the result"><Icon name="download" size={14} /> Download</a>
         <button type="button" class="btn sm" onclick={() => openViewer(result, { siblings: [result] })}><Icon name="expand" size={14} /> Open</button>
       </figcaption>
@@ -183,6 +202,9 @@
   .vid :global(.vp) { max-height: 420px; } figcaption { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; } figcaption .tiny { margin-right: auto; }
   .exp { display: grid; gap: 8px; padding: 10px; border-radius: 10px; border: 1px dashed var(--border-strong); }
   .strip { min-width: 0; }
+  .stages { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; padding: 0; font-size: 13px; color: var(--fg-muted); } .stages li.on { color: var(--fg); font-weight: 600; }
+  .vs { display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 3px; border: 1px solid var(--border); border-radius: var(--radius); width: fit-content; max-width: 100%; }
+  .vs button { all: unset; cursor: pointer; padding: 4px 10px; border-radius: calc(var(--radius) - 3px); font-size: 13px; } .vs button.on { background: var(--bg-2); font-weight: 600; } .vs button:focus-visible { outline: 2px solid var(--accent); }
   .scrim { position: fixed; inset: 0; background: rgba(10, 12, 12, .55); z-index: 90; }
   .ovl { position: fixed; z-index: 91; inset: 3vh 3vw; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: var(--shadow); outline: none; }
   .ovl header { display: flex; align-items: center; justify-content: space-between; padding: 8px 8px 8px 16px; border-bottom: 1px solid var(--border); } .inner { flex: 1; min-height: 0; overflow: auto; padding: 12px; }

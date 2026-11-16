@@ -4,7 +4,7 @@
   import Icon from '$lib/components/Icon.svelte';
   import { fmtMb, fmtSecs } from '$lib/studio/spec';
   import type { Studio } from '$lib/studio/store.svelte';
-  let { s }: { s: Studio } = $props();
+  let { s, quiet = false }: { s: Studio; /** the screen already says in words how the size is made (the Output block of Prepare) */ quiet?: boolean } = $props();
   const p = $derived(s.plan);
   const dims = (d?: { width: number; height: number } | null) => (d && d.width && d.height ? `${d.width}×${d.height}` : '–');
   const out = $derived(p?.output);
@@ -12,6 +12,8 @@
   const mem = $derived(proc?.memory);
   const sc = $derived(out?.scaling);
   const reqPreset = $derived(s.spec.resolution.preset);
+  const fin = $derived(out?.finish);
+  const FIN: Record<string, string> = { exact: 'as made', trim: 'edge trimmed', fit: 'adjusted slightly', down: 'scaled down', up_plain: 'resized, no new detail', up_ai: 'enlarged with AI' };
   const differs = $derived(!!proc && !!out?.requested && !proc.exact && proc.width * proc.height !== out.requested.width * out.requested.height);
 </script>
 
@@ -23,13 +25,13 @@
       <li data-testid="pipe-input"><span class="k"><i>1</i>Your video</span><strong>{dims(p.input)}</strong><span class="sub">{p.input?.duration ? fmtSecs(p.input.duration) : ''}{p.input?.rotation ? ` · rotated ${p.input.rotation}°` : ''}</span></li>
       <li data-testid="pipe-prepared"><span class="k"><i>2</i>Prepared</span><strong>{dims(p.prepared)}</strong><span class="sub">{p.trim ? fmtSecs(p.trim.seconds) : ''}{p.prepared?.scale ? ' · scaled' : ''}</span></li>
       <li data-testid="pipe-processing" class="proc"><span class="k"><i>3</i>Model works at</span><strong>{dims(proc)}</strong><span class="sub">{proc?.preset ?? ''}{proc?.exact ? ' · as asked' : proc ? ' · nearest supported' : ''}</span></li>
-      <li data-testid="pipe-output"><span class="k"><i>4</i>You get</span><strong>{dims(out?.requested)}</strong><span class="sub">{sc === 'upscale' ? 'scaled up' : sc === 'downscale' ? 'scaled down' : sc === 'none' ? 'as made' : ''}</span></li>
+      <li data-testid="pipe-output"><span class="k"><i>4</i>You get</span><strong>{dims(out?.requested)}</strong><span class="sub">{fin ? FIN[fin.scaling] : sc === 'upscale' ? 'scaled up' : sc === 'downscale' ? 'scaled down' : sc === 'none' ? 'as made' : ''}</span></li>
     </ol>
 
     {#if proc?.why}<p class="st-note" data-testid="pipe-why"><Icon name="info" size={13} /> {proc.why}</p>{/if}
-    {#if differs && reqPreset !== 'original'}<p class="st-note warn" data-testid="pipe-differs">You asked for {out?.requested?.preset ?? reqPreset} ({dims(out?.requested)}). The model works at {dims(proc)}.</p>{/if}
-    {#if out?.note}<p class="st-note" class:warn={sc === 'upscale'} data-testid="pipe-output-note">{out.note}</p>
-    {:else if sc === 'upscale'}<p class="st-note warn" data-testid="pipe-output-note">The model makes {dims(out?.native)}; {dims(out?.requested)} is made by scaling it up. Scaling up adds size but no new detail.</p>{/if}
+    {#if differs && reqPreset !== 'original' && !fin}<p class="st-note warn" data-testid="pipe-differs">You asked for {out?.requested?.preset ?? reqPreset} ({dims(out?.requested)}). The model works at {dims(proc)}.</p>{/if}
+    {#if fin && quiet}<!-- the Output block above says it once -->{:else if out?.note}<p class="st-note" class:warn={sc === 'upscale' && !fin} data-testid="pipe-output-note">{out.note}</p>
+    {:else if sc === 'upscale' && !fin}<p class="st-note warn" data-testid="pipe-output-note">The model makes {dims(out?.native)}; {dims(out?.requested)} is made by scaling it up. Scaling up adds size but no new detail.</p>{/if}
 
     <p class="st-note" data-testid="pipe-memory">
       {#if mem && mem.basis !== 'none' && mem.peak_mb}Memory needed: about {fmtMb(mem.peak_mb)} ({mem.basis === 'measured' ? 'measured on this machine' : 'extrapolated from measured runs'}).{#if mem.note}{' '}{mem.note}{/if}

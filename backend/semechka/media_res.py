@@ -247,6 +247,8 @@ def finish_plan(kind: str, actual: tuple[int, int], quality: str, aspect: str, e
     ai_wanted = sc_top == "up_ai"
     use_ai = ai_wanted and ai_available and f_top <= MAX_AI_FACTOR
     mult = math.ceil(f_top * 20) / 20 if use_ai else None
+    if twok and not use_ai and outputs[1]["scaling"] in ("up_ai", "up_plain"):
+        outputs.pop(1)                         # a 2K copy that would only be a resized smaller file is not an enhancement: it is not made
     for o in outputs:
         if not use_ai and o["scaling"] == "up_ai":
             o["scaling"] = "up_plain"          # no AI available (or the factor is beyond it): said so, never called AI

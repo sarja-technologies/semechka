@@ -11,6 +11,7 @@
   import * as api from '$lib/imajutsu/api';
   import { fmtDuration } from '$lib/media/assets';
   import type { Imajutsu } from '$lib/imajutsu/store.svelte';
+  import { STAGES, stageOf } from '$lib/media/resolution';
   let { s, job, index = 0, total = 1 }: { s: Imajutsu; job: string; index?: number; total?: number } = $props();
 
   let handle = acquireLive(untrack(() => job));
@@ -25,12 +26,15 @@
   const active = $derived(status === 'queued' || status === 'running' || status === 'starting');
   const failed = $derived(status === 'failed');
   const LABEL: Record<string, string> = { queued: 'Waiting to start', starting: 'Starting', running: 'Running', completed: 'Finished', failed: 'Failed', cancelled: 'Cancelled' };
-  const stage = $derived(doc?.stage_label || mj?.progress_text || LABEL[status] || '');
+  // a run made with a quality choice goes on after the engine is done: enlarging, then fitting and checking. That part is the server's, not the engine trace's.
+  const phase = $derived(stageOf(mj));
+  const post = $derived(phase === 'enhancing' || phase === 'finalizing');
+  const stage = $derived(post ? (mj?.progress_text || STAGES.find((x) => x.id === phase)?.label || '') : (doc?.stage_label || mj?.progress_text || LABEL[status] || ''));
   const sampling = $derived(doc?.sampling);
   const step = $derived(sampling?.step != null ? `Step ${sampling.step}${sampling.max != null ? ` of ${sampling.max}` : ''}` : '');
   const failing = $derived<{ message: string; node_title?: string | null; class_type?: string | null } | null>(doc?.error ?? (failed && mj?.error ? { message: String(mj.error) } : null));
   const workflow = $derived(doc?.graph_kind === 'sarness-workflow');
-  const elapsed = $derived(active && doc?.started_at ? Math.max(0, now - doc.started_at) : doc?.elapsed_s ?? mj?.elapsed_s ?? 0);
+  const elapsed = $derived(post ? mj?.elapsed_s ?? 0 : active && doc?.started_at ? Math.max(0, now - doc.started_at) : doc?.elapsed_s ?? mj?.elapsed_s ?? 0);
   // the engine's newest preview picture: only while it is sampling and only if the engine has one; it is asked again when the step changes
   let pvOk = $state(false);
   const pvKey = $derived(active && doc && doc.has_preview !== false && sampling?.step != null ? `${job}-${sampling.step}-${doc?.updated_at ?? ''}` : '');
@@ -71,7 +75,10 @@
     <span class="stage" role="status" aria-live="polite" data-testid="job-stage">{stage}{step && active ? ` · ${step}` : ''}</span>
     <span class="tiny muted el" aria-label="Time so far">{fmtDuration(elapsed)}</span>
   </div>
-  <JobInspector jobId={job} compact={true} />
+  {#if phase && active}
+    <ol class="stages" aria-label="Stages" data-testid="job-stages">{#each STAGES.filter((x) => x.id !== 'complete') as x (x.id)}<li class:on={x.id === phase} aria-current={x.id === phase ? 'step' : undefined}>{x.label}</li>{/each}</ol>
+  {/if}
+  {#if !post}<JobInspector jobId={job} compact={true} />{/if}
 
   {#if pvKey}
     <figure class="pv" style:display={pvOk ? 'block' : 'none'}>
@@ -104,6 +111,7 @@
 <style>
   .run { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-menu); background: var(--m-card); min-width: 0; }
   .head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; } .stage { font-weight: 500; font-size: 13.5px; flex: 1 1 140px; min-width: 0; } .el { font-variant-numeric: tabular-nums; }
+  .stages { list-style: none; display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 0; padding: 0; font-size: 13px; color: var(--fg-muted); } .stages li.on { color: var(--fg); font-weight: 600; }
   .btns { display: flex; flex-wrap: wrap; gap: 8px; } .btns .btn { letter-spacing: .04em; font-weight: 600; font-size: 12px; min-height: 34px; }
   .fail { margin: 0; align-items: flex-start; } .fail :global(svg) { flex: none; margin-top: 2px; color: var(--danger); }
   .pv { margin: 0; } .pv img { display: block; max-width: 100%; max-height: 300px; border-radius: 10px; border: 1px solid var(--border); background: #000; }

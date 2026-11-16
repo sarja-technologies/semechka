@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 
 from . import imajutsu_presets as presets
+from . import media_res
 from .imajutsu_routing import DEFAULT_PIXELS, MODE_DEFS
 
 PLAN_VERSION = 1
@@ -111,6 +112,14 @@ def reference_sentences(used: list[dict], *, source_counts: bool, mode: str) -> 
 
 
 # ---- sizes ---------------------------------------------------------------------------------------------------------------------------------------------------
+def finish_of(spec: dict, mode: str, em: str | None) -> dict | None:
+    """The quality + aspect choice that applies to this request, or None (other modes follow their source picture; iPhone Photo keeps its own 9:16 rules)."""
+    f = spec.get("finish")
+    if not f or mode not in ("generate", "advanced") or em != "txt2img":
+        return None
+    return {"quality": f["quality"], "aspect": f["aspect"], "enhance_2k": bool(f.get("enhance_2k"))}
+
+
 def _ratio(spec: dict, source: dict | None, canvas: tuple[int, int] | None) -> tuple[float | None, str, str | None]:
     """(width / height, aspect id, error)."""
     a = spec["aspect"]
@@ -281,7 +290,28 @@ def plan(spec: dict, ctx: dict) -> dict:
     if err:
         errors.append(err)
     nat_override = (spec.get("size") or {}).get("native")
-    if ratio is not None:
+    fin = finish_of(spec, mode, em)          # Quality + Aspect ratio (+ 2K): the same two lists as every other screen (media_res); text-to-picture modes only
+    if fin:
+        q, fa = fin["quality"], fin["aspect"]
+        mplan = media_res.plan("image", media_res.caps_of("image", limits), q, fa, fin["enhance_2k"])
+        pln["finish"] = {**fin, "plan": mplan}
+        if not mplan["supported"]:
+            errors.append(f"{model['alias']}: {mplan['reason']}")
+            ratio = None
+        else:
+            ratio, aid = media_res.ASPECTS[fa][1], (fa if fa in ASPECTS else "custom")
+            nat_override = None
+    if fin and ratio is not None:
+        nw, nh = mplan["native"]["w"], mplan["native"]["h"]
+        tw, th = mplan["target"]["w"], mplan["target"]["h"]
+        mult = int(limits.get("multiple") or 16)
+        pln["native"] = {"width": nw, "height": nh, "why": f"{nw}×{nh} is the largest size {model['alias']} makes in this shape at or below what {q} needs (multiples of {mult}).",
+                         "multiple": mult, "megapixels": round(nw * nh / 1e6, 3), "shape": aid}
+        pln["work"] = {"width": nw, "height": nh}
+        how = media_res.classify((nw, nh), (tw, th), "image")[0]          # how the file that was asked for is made (the plan's own `scaling` is about the biggest file, the 2K copy)
+        kind = {"exact": "none", "trim": "none", "fit": "none", "down": "downscale", "up_plain": "upscale", "up_ai": "upscale"}[how]
+        pln["output"] = {"width": tw, "height": th, "scaling": kind, "note": mplan["note"], "twok": mplan["twok"], "method": how, "native_output": mplan["native_output"]}
+    elif ratio is not None:
         mult = int(limits.get("multiple") or 16)
         lo, hi = int(limits.get("min_side") or 256), int(limits.get("max_side") or 2048)
         if nat_override:

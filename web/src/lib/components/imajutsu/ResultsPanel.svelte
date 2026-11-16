@@ -8,6 +8,7 @@
   import { contentUrl, fmtDims, type Asset } from '$lib/media/assets';
   import { openViewer } from '$lib/media/viewer.svelte';
   import type { Imajutsu } from '$lib/imajutsu/store.svelte';
+  import { howMade } from '$lib/media/resolution';
   import type { Derived, JobRow, Output } from '$lib/imajutsu/types';
   let { s }: { s: Imajutsu } = $props();
 
@@ -17,8 +18,12 @@
     for (const j of s.batch) {
       const row = s.jobs.find((r) => r.job === j); if (!row) continue;
       const blk = row.imajutsu ?? {}, plan = blk.plan ?? {};
-      for (const o of row.outputs ?? []) {
-        if (o.kind !== 'image') continue;
+      // a run made with a quality choice: the file that was asked for is the result; the 2K copy and the model's own original sit under it, named
+      const all = (row.outputs ?? []).filter((o) => o.kind === 'image'), tagged = all.some((o) => o.res?.variant);
+      const name = (o: Output) => (o.res?.variant === 'enhanced_2k' ? `2K copy · ${o.res.method === 'seedvr2' ? 'AI upscaled' : 'resized'}` : 'Original · the model’s own result');
+      const extra: Derived[] = tagged ? all.filter((o) => o.res && o.res.variant !== 'final').map((o) => ({ id: o.id, origin: 'variant', width: o.width, height: o.height, imajutsu: { kind: 'variant', label: name(o), note: howMade({ params: { res: o.res } }) } })) : [];
+      for (const o0 of tagged ? all.filter((o) => !o.res || o.res.variant === 'final') : all) {
+        const o: Output = extra.length ? { ...o0, derived: [...o0.derived, ...extra] } : o0;
         const steps = plan.steps, nat = plan.native;
         res.push({ out: o, row, canKeep: !!(blk.mask_asset || blk.selection?.box || blk.mode === 'outpaint') && ['replace_subject', 'inpaint', 'outpaint'].includes(blk.mode ?? ''),
           facts: [`${o.width}×${o.height}`, row.model ?? '', steps != null ? `${steps} steps` : '', nat && (nat.width !== o.width || nat.height !== o.height) ? `model size ${nat.width}×${nat.height}` : ''].filter(Boolean) });
@@ -69,7 +74,7 @@
                 {@const da = s.asset(d.id)}
                 <li data-testid="derived" data-kind={kindOf(d)}>
                   {#if da}<button type="button" class="dth" onclick={() => show(da)} aria-label={`Show on the stage: ${labelOf(d)}`}><MediaThumb id={da.id} kind="image" name="" ratio={`${d.width || 1} / ${d.height || 1}`} fit="contain" /></button>{/if}
-                  <div class="dx"><span class="meta"><span class="st-badge info">{labelOf(d)}</span> {d.width}×{d.height}</span>{#if da}{@render actions(da, false)}{/if}</div>
+                  <div class="dx"><span class="meta"><span class="st-badge info">{labelOf(d)}</span> {d.width}×{d.height}</span>{#if d.imajutsu?.note}<span class="tiny muted">{d.imajutsu.note}</span>{/if}{#if da}{@render actions(da, false)}{/if}</div>
                 </li>
               {/each}
             </ul>

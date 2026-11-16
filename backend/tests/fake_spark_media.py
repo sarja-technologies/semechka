@@ -26,7 +26,7 @@ STATE: dict = {}
 def reset():
     STATE.clear()
     STATE.update(jobs={}, by_key={}, uploads={}, files={}, discards=[], submissions=[], profile_submissions=[], cancels=[], n=0, comfy=True, releases=[], upload_status=None,
-                 tools=None, tool_submissions=[], real_media=False, upscale_fail=False, upscale_calls=[])
+                 tools=None, tool_submissions=[], real_media=False, upscale_fail=False, upscale_hang=False, upscale_calls=[])
 
 
 reset()
@@ -229,7 +229,7 @@ def _doc(j):
     text = str(j["simple"].get("prompt") or "")
     if j["status"] in ("queued", "running"):
         j["polls"] += 1
-        if "slow" in text:
+        if "slow" in text or (j.get("profile") == "opensfield-video-upscale" and STATE["upscale_hang"]):
             j.update(status="running", progress=0.2)
         elif j["polls"] == 1:
             j.update(status="queued")

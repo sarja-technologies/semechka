@@ -9,7 +9,7 @@ import { Upload, isMedia, precheck } from '$lib/media/upload.svelte';
 import * as api from './api';
 import { canCheck, choicesFor, entryFor, modeById, needsSubject, needsVideo, refPolicy, runnable, maxSourceSeconds, type Choice } from './caps';
 import { autoFill, fitActive, move, refStates, usedCount } from './refs';
-import { defaultSpec, normalizeSpec, prepKey } from './spec';
+import { defaultSpec, fitInside, fullRect, MAIN_ASPECTS, nearestAspect, normalizeSpec, prepKey } from './spec';
 import type { Caps, JobRow, Plan, Project, ProjectSummary, RefItem, Spec } from './types';
 
 export type Step = 'video' | 'prepare' | 'references' | 'operation' | 'model' | 'generate';
@@ -275,6 +275,15 @@ export class Studio {
       this.assets[asset.id] = asset;
       this.adopt({ ...p, spec: { ...(p.spec ?? {}), source_asset: asset.id } });
       await this.loadAssets();
+      // a new project starts at 1080p in the main shape closest to the video's own (so little or nothing is cropped); the person changes either in one click
+      if (asset.width && asset.height) {
+        const id = nearestAspect(asset.width, asset.height), ratio = MAIN_ASPECTS.find((a) => a.id === id)!.ratio;
+        this.edit((sp) => {
+          sp.frame = { ...sp.frame, aspect: id, ratio: null, treatment: 'crop' };
+          sp.crop = Math.abs(ratio / (asset.width! / asset.height!) - 1) < 0.002 ? null : fitInside(fullRect(asset.width!, asset.height!), ratio);
+          sp.resolution = { ...sp.resolution, preset: '1080p', enhance_2k: false };
+        });
+      }
       this.refreshProjects();
       this.step = 'prepare';
       return true;

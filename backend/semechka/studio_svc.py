@@ -412,10 +412,12 @@ async def build_plan(st, s, user, spec: dict, *, estimate: bool = True) -> dict:
     if src["rotation"] is None:  # an upload from before rotation was recorded
         facts = await source_facts(st, a)
         src["rotation"] = facts["rotation"]
-    pln = studio_plan.plan(src, spec, limits)
+    from . import media_post
+    ai = bool(media_post.ai_for(st, s, "video", b.id)["available"]) if b is not None else True      # does this engine have an AI video upscaler (said in the plan's words)
+    pln = studio_plan.plan(src, spec, limits, ai=ai)
     if pln["trim"].get("needs_keyframes"):
         facts = facts or await source_facts(st, a)
-        pln = studio_plan.plan(src, spec, limits, keyframes=facts["keyframes"])
+        pln = studio_plan.plan(src, spec, limits, keyframes=facts["keyframes"], ai=ai)
     if estimate and pln.get("processing") and m is not None and b is not None and not pln["errors"]:
         await _estimate(st, b, m, pln, spec)
     return {"plan": pln, "source": a, "model": m, "backend": b, "profile": prof}

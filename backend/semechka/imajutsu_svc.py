@@ -28,7 +28,7 @@ from . import imajutsu_pix as pix
 from . import imajutsu_plan as plan_mod
 from . import imajutsu_presets as presets
 from . import imajutsu_routing as routing
-from . import media_lib, media_svc, opensfield_upscale, services
+from . import media_lib, media_res, media_svc, opensfield_upscale, services
 from .adapters import AdapterError
 from .backends_svc import adapter_for
 from .media_lib import MediaError
@@ -149,7 +149,7 @@ def default_spec(mode: str = "generate") -> dict:
             "aspect": default_aspect(mode), "size": {"native": None, "output": None}, "quality": "standard", "seed": None, "count": 1,
             "source_asset": None, "mask_asset": None, "selection": {"box": None, "feather": 0, "invert": False, "keep_outside": None},
             "outpaint": {"pad": None, "target": None, "anchor": {"x": 0.5, "y": 0.5}, "overlap": 0}, "upscale": {"refine": False, "strength": 0.3, "engine": "lanczos"},
-            "references": [], "model": None, "advanced": {}, "adjustments": {}}
+            "references": [], "model": None, "advanced": {}, "adjustments": {}, "finish": None}
 
 
 def _size(v, name: str, hi: int = plan_mod.MAX_OUT):
@@ -213,6 +213,15 @@ def normalize_spec(st, s, user_id: str, raw, *, check_model: bool = True) -> dic
         for k in ("native", "output"):
             if d["size"][k] and d["size"][k]["width"] * d["size"][k]["height"] > (plan_mod.MAX_OUT_AI_PIXELS if ai_up and k == "output" else plan_mod.MAX_OUT_PIXELS):
                 raise ImajutsuError(422, "invalid", "That size is larger than the Spark upscales reliably (about 90 megapixels)." if ai_up and k == "output" else "That size is larger than 8K.")
+    fin = raw.get("finish")
+    if fin is not None:           # Quality + Aspect ratio (+ 2K): applies to the text-to-picture modes (the plan says which); other modes keep it unused
+        if not isinstance(fin, dict):
+            raise ImajutsuError(422, "invalid", "finish must be an object.")
+        try:
+            fq, fa = media_res.parse(fin.get("quality"), fin.get("aspect"))
+        except media_res.ResError as e:
+            raise ImajutsuError(422, "invalid", str(e)) from None
+        d["finish"] = {"quality": fq, "aspect": fa, "enhance_2k": bool(fin.get("enhance_2k"))}
     q = raw.get("quality", "standard")
     if q not in plan_mod.QUALITY:
         raise ImajutsuError(422, "invalid", "quality must be one of: " + ", ".join(plan_mod.QUALITY) + ".")
@@ -837,12 +846,18 @@ async def generate(st, s, user, project: StudioProject, body: dict) -> dict:
                   "pictures_sent": len(pictures), "negative_sent": pln["prompt"]["negative_sent"], "seeds": seeds,
                   "prompt_sentences": pln["prompt"]["sentences"], "native": pln["native"], "output": pln["output"]}
     expires = time.time() + days * 86400 if days and days > 0 else None
+    fin = pln.get("finish")
+    res = ({"v": 1, "quality": fin["quality"], "aspect": fin["aspect"], "enhance_2k": fin["enhance_2k"], "stage": "generating",
+            "native": {"w": pln["work"]["width"], "h": pln["work"]["height"]}, "plan": {"source": "imajutsu"}}
+           if fin and fin["plan"]["supported"] else None)
     batch = "ib_" + uuid.uuid4().hex[:16]
     jobs: list[str] = []
     try:
         ids = await media_svc.upload_inputs(st, b, uploads) if uploads else {}
         for i in range(count):
             params = {**clean, "seed": seeds[i], **ids}
+            if res:
+                params["_res"] = dict(res)       # media_svc.submit keeps it with the job and never sends it to the engine; media_post then brings the file to the asked-for size
             if pln["denoise"] is not None and em in ("img2img", "inpaint"):
                 params["denoise"] = pln["denoise"]
             block = {"version": 1, "project_id": project.id, "mode": mode, "operation": em, "engine_mode": em, "model": facts["engine_id"], "model_id": m.id, "spec": spec,
@@ -902,8 +917,10 @@ def job_row(st, s, user, j: MediaJob, models: dict, derived: dict) -> dict | Non
     m = models.get(j.model_id)
     outs = []
     for a in s.execute(select(MediaAsset).where(MediaAsset.job_id == j.id).order_by(MediaAsset.created_at)).scalars():
+        r = media_lib.meta_of(st, a).get("res")      # quality + aspect (media_res): which file this is (final | enhanced_2k | original) and how it was made
         outs.append({"id": a.id, "kind": a.kind, "mime": a.mime, "width": a.width, "height": a.height, "size": a.size, "seed": a.seed, "created_at": a.created_at,
-                     "derived": derived.get(a.id, [])})
+                     "derived": derived.get(a.id, []), "res": r if isinstance(r, dict) and r.get("variant") else None})
+    outs.sort(key=lambda o: {"final": 0, "enhanced_2k": 1, "original": 2}.get((o["res"] or {}).get("variant"), 0))
     return {"job": j.id, "project_id": block.get("project_id"), "status": j.status, "mode": block.get("mode"), "engine_mode": block.get("engine_mode"),
             "model": m.alias if m else None, "model_id": j.model_id, "created_at": j.created_at, "finished_at": j.finished_at, "progress": j.progress,
             "progress_text": j.progress_text, "error": j.error, "batch": block.get("batch"), "outputs": outs, "imajutsu": block}
