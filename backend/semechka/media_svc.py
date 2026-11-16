@@ -22,7 +22,7 @@ from typing import Any
 
 from sqlalchemy import func, select
 
-from . import adapters, media_store, services, video_duration
+from . import adapters, media_res, media_store, services, video_duration
 from .adapters import AdapterError
 from .backends_svc import adapter_for
 from .media_models import MediaAsset, MediaJob
@@ -139,6 +139,9 @@ def validate_params(kind: str, m: Model, body: dict, video_max_s: int) -> dict:
         return int(v) if integer else float(v)
 
     out: dict[str, Any] = {}
+    res_block = _resolution_request(kind, m, body)       # quality + aspect (+ 2K): sets the size the model is asked for and what happens afterwards
+    if res_block and res_block["native"]:
+        body = {**body, "width": res_block["native"]["w"], "height": res_block["native"]["h"]}
     prompt = str(body.get("prompt") or "").strip()
     if not prompt:
         raise ParamError("Write a prompt first.")
@@ -196,7 +199,35 @@ def validate_params(kind: str, m: Model, body: dict, video_max_s: int) -> dict:
         if frames / fps > video_max_s + 1e-9:
             raise ParamError(f"Your organisation limits clips to {video_max_s} seconds ({frames} frames at {fps} fps is "
                              f"{frames / fps:.1f}).")
-    return {k: v for k, v in out.items() if v is not None}
+    out = {k: v for k, v in out.items() if v is not None}
+    if res_block:
+        out["_res"] = res_block          # never sent to the engine: ``submit`` keeps it with the job (params.res)
+    return out
+
+
+def caps_for(kind: str, m: Model) -> dict:
+    """What sizes this model can make, from the limits the engine published (see media_res.caps_of)."""
+    info = media_info(m)
+    modes = info.get("modes") or []
+    edit_only = kind == "image" and bool(modes) and "txt2img" not in modes and any(x in modes for x in ("edit", "inpaint"))
+    return media_res.caps_of(kind, info.get("limits") or {}, edit_only=edit_only)
+
+
+def _resolution_request(kind: str, m: Model, body: dict) -> dict | None:
+    """The ``res`` block for a request that asks for a quality and/or aspect ratio (the other one then takes its default: 1080p, 16:9). Every Semechka screen sends both.
+    A request that names neither (older clients, scripts, Experimental with raw sizes) keeps its width/height or the model's own default and gets no block."""
+    asked = body.get("quality") is not None or body.get("aspect") is not None
+    if not asked:
+        return None
+    try:
+        q, a = media_res.parse(body.get("quality"), body.get("aspect"))
+    except media_res.ResError as e:
+        raise ParamError(str(e)) from None
+    enh = bool(body.get("enhance_2k"))
+    pl = media_res.plan(kind, caps_for(kind, m), q, a, enh)
+    if not pl["supported"]:
+        raise ParamError(f"{m.alias}: {pl['reason']}")
+    return {"v": 1, "quality": q, "aspect": a, "enhance_2k": enh, "plan": pl, "native": pl["native"], "stage": "generating"}
 
 
 # ---- composite profiles (e.g. OpenJutsu) --------------------------------------------------------------------
@@ -295,6 +326,8 @@ async def submit_profile(st, user: User, m: Model, b: Backend, inputs: dict, upl
     for name, items in uploads.items():
         ids = [await ad.media_upload(fo, mime, fname) for fo, mime, fname in items]
         sent[name] = ids if (spec.get(name) or {}).get("multi") else ids[0]
+    if (extra_params or {}).get("res"):
+        _mem_res_set(st, job_id, extra_params["res"])
     remote = await ad.media_submit_profile(m.real_id.split(":", 1)[1], sent, job_id, **({"title": origin + " " + m.real_id.split(":", 1)[1]} if origin else {}))
     # what is shown for the job: the prompt, or the main text the operation takes (first string input of the schema)
     prompt = str(inputs.get("prompt") or next((v for k, v in inputs.items() if isinstance(v, str) and v and (spec.get(k) or {}).get("type") == "string"), ""))
@@ -386,13 +419,19 @@ def job_out(st, s, p, j: MediaJob, models: dict | None = None) -> dict:
                                                   .order_by(MediaAsset.created_at)).scalars()]
     for mid, v in _mem(st).items():
         if v["job_id"] == j.id and v["user_id"] == j.user_id:
-            assets.append({**v["meta"], "id": mid, "mime": v["mime"], "size": len(v["data"]), "saved": False,
-                           "expires_at": v["expires"], "prompt": "", "params": {}, "model_id": j.model_id})
+            assets.append({**{k: x for k, x in v["meta"].items() if k != "res"}, "id": mid, "mime": v["mime"], "size": len(v["data"]), "saved": False,
+                           "expires_at": v["expires"], "prompt": "", "params": {"res": v["meta"]["res"]} if v["meta"].get("res") else {}, "model_id": j.model_id})
+    from . import media_post
+    res = media_post._mem_res(st).get(j.id) or media_post.res_block(params)
+    if res:
+        params = {**params, "res": res}
+        assets = media_post.rank_assets(assets)
     return {"id": j.id, "kind": j.kind, "status": j.status, "model_id": j.model_id, "model": m.alias if m else None,
             "prompt": st.vault.decrypt(j.prompt_enc, "media") if j.prompt_enc else "", "params": params,
             "progress": j.progress, "progress_text": j.progress_text, "queue_position": j.queue_position,
             "elapsed_s": round(elapsed, 1), "error": j.error, "save": j.save, "created_at": j.created_at,
             "finished_at": j.finished_at, "assets": assets, "conversation_id": j.conversation_id,
+            "stage": ((res or {}).get("stage") or ("generating" if j.status in ACTIVE else "complete")) if res else None,
             "tech": services.filter_tech(p, {
                 "model_real_id": services.display_id(m.real_id) if m else None, "gen_params": params or None,
                 "elapsed_s": round(elapsed, 1), "queue": _queue_tech(j), "node": b.name if b else None,
@@ -439,6 +478,11 @@ async def submit(st, user: User, kind: str, m: Model, b: Backend, params: dict, 
     job_id = job_id or "mj_" + uuid.uuid4().hex[:24]
     ad = adapter_for(b, st)
     real = m.real_id.split(":", 1)[1]
+    params = dict(params)
+    res = params.pop("_res", None)
+    if res:
+        extra_params = {**(extra_params or {}), "res": res}
+        _mem_res_set(st, job_id, res)
     remote = await ad.media_submit(kind, {**params, "model": real}, job_id, **({"title": f"{origin} {kind}"} if origin else {}))
     params = {k: v for k, v in params.items() if k not in ("reference_image", "start_image", "extra_references", "mask_image")}
     with st.db.session(write=True) as s:
@@ -450,6 +494,10 @@ async def submit(st, user: User, kind: str, m: Model, b: Backend, params: dict, 
                      message_id=message_id)
         s.add(j)
     return job_id
+
+
+def _mem_res_set(st, job_id: str, res: dict) -> None:
+    st.__dict__.setdefault("media_post_res", {})[job_id] = res
 
 
 def new_job_id() -> str:
@@ -483,6 +531,10 @@ async def refresh(st, job_id: str) -> None:
             j = s.get(MediaJob, job_id)
             if j is None or j.status not in ACTIVE:
                 return
+            from . import media_post
+            _r = media_post.get_res(st, j)
+            if _r and _r.get("stage") in ("enhancing", "finalizing"):
+                return             # the engine's part is finished; media_post owns the job now
             b = s.get(Backend, j.backend_id)
             if b is None:
                 _finish(st, job_id, "failed", "The inference backend was removed.")
@@ -598,6 +650,12 @@ async def _collect(st, job_id, ad, outputs, kind, user_id, model_id, save, promp
     st.__dict__.setdefault("media_counters", {}).pop(f"fetch_fail:{job_id}", None)
     for o in outputs:  # the engine keeps no copy of the result file
         await _discard(ad, o)
+    if kind in ("image", "video") and outputs:
+        from . import media_post
+        primary = rows[0].id if save else next(iter(k for k, v in reversed(list(_mem(st).items())) if v["job_id"] == job_id), None)
+        dims = (outputs[0].get("width"), outputs[0].get("height"))
+        if primary and await media_post.begin(st, job_id, kind, user_id, save, primary, dims if all(dims) else None):
+            return                                        # resolution work follows; media_post finishes the job
     _finish(st, job_id, "completed")
 
 
@@ -626,6 +684,10 @@ async def cancel(st, job_id: str) -> None:
         b = s.get(Backend, j.backend_id)
         ad, remote = adapter_for(b, st), j.remote_id
         j.cancel_requested = True
+        from . import media_post
+        enhancing = (media_post.get_res(st, j) or {}).get("stage") in ("enhancing", "finalizing")
+    if enhancing:
+        return          # the original result is already stored; media_post sees the flag within seconds, stops the enhancement and keeps the original
     await ad.media_cancel(remote)
     await refresh(st, job_id)
 
@@ -638,6 +700,8 @@ async def pump(st) -> None:
                 ids = [r for r in s.execute(select(MediaJob.id).where(MediaJob.status.in_(ACTIVE))).scalars()]
             for i in ids:
                 await refresh(st, i)
+            from . import media_post
+            await media_post.resume_pending(st)
         except Exception:  # noqa: BLE001
             log.exception("media pump failed")
         await asyncio.sleep(3)

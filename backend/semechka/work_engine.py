@@ -406,14 +406,19 @@ def wait_for(w: Wk, job_id: str, timeout_s: float, alias: str, extra: dict) -> d
 def result_file(st, job_id: str, user_id: str) -> tuple[bytes, str, dict, str | None] | None:
     """(bytes, mime, meta, library asset id) of the finished job's first result: the Library copy, or the held no-save copy."""
     with st.db.session() as s:
-        a = s.execute(select(MediaAsset).where(MediaAsset.job_id == job_id, MediaAsset.user_id == user_id)
-                      .order_by(MediaAsset.created_at)).scalars().first()
+        rows = s.execute(select(MediaAsset).where(MediaAsset.job_id == job_id, MediaAsset.user_id == user_id).order_by(MediaAsset.created_at)).scalars().all()
+        a = rows[0] if rows else None
+        for cand in rows:           # a result brought to a quality and shape (media_res): the file that was asked for, not the engine's native original
+            if cand.params_enc and '"variant": "final"' in st.vault.decrypt(cand.params_enc, "media"):
+                a = cand
+                break
         if a is not None:
             return media_svc.read_asset(st, a), a.mime, {"width": a.width, "height": a.height, "duration": a.duration, "seed": a.seed}, a.id
     media_svc.purge_mem(st)
-    for v in media_svc._mem(st).values():
-        if v["job_id"] == job_id and v["user_id"] == user_id:
-            return v["data"], v["mime"], {k: v["meta"].get(k) for k in ("width", "height", "duration", "seed")}, None
+    held = [v for v in media_svc._mem(st).values() if v["job_id"] == job_id and v["user_id"] == user_id]
+    held.sort(key=lambda v: 0 if (v["meta"].get("res") or {}).get("variant") == "final" else 1)
+    for v in held[:1]:
+        return v["data"], v["mime"], {k: v["meta"].get(k) for k in ("width", "height", "duration", "seed")}, None
     return None
 
 
@@ -597,7 +602,7 @@ def _finish_tool(w: Wk, jid: str, alias: str, kind: str, out: str | None, prompt
     return res
 
 
-@work_tool("generate_image", "Make a picture and wait; returns once the PNG is in /work/artifacts/. size 512 or 768x512; source_file edits a picture.",
+@work_tool("generate_image", "Make a picture and wait; returns once the PNG is in /work/artifacts/. size 512 or 768x512, or quality 768p|1080p with aspect 16:9|9:16|4:3|1:1 (and enhance_2k); source_file edits a picture.",
            '{"prompt": "<what to draw>", "model": "<image model>", "size": "512", "out": "artifacts/<name>.png"}')
 def t_generate_image(tc, w: Wk, a: dict) -> ToolOut:
     prompt = a_str(a, "prompt", maxlen=media_svc.PROMPT_MAX).strip()
@@ -628,6 +633,8 @@ def t_generate_image(tc, w: Wk, a: dict) -> ToolOut:
     width, height = _parse_size(a.get("size"), dfl.get("width", 512), dfl.get("height", 512))
     body = {"prompt": prompt, "width": width, "height": height, "steps": a.get("steps"), "seed": a.get("seed", -1),
             "guidance": a.get("guidance"), "negative_prompt": a.get("negative_prompt")}
+    if a.get("quality") or a.get("aspect"):         # the same two choices as the Images page: the size follows from them
+        body.update(width=None, height=None, quality=a.get("quality"), aspect=a.get("aspect"), enhance_2k=bool(a.get("enhance_2k")))
     try:
         params = media_svc.validate_params("image", m, body, vmax)
     except media_svc.ParamError as e:
@@ -717,9 +724,14 @@ def t_generate_video(tc, w: Wk, a: dict) -> ToolOut:
     if not prompt:
         prompt = str(inputs.get("prompt") or "").strip()
     body = {"prompt": prompt, **{k: inputs[k] for k in VIDEO_PLAIN_KEYS if inputs.get(k) is not None}}
+    if inputs.get("quality") or inputs.get("aspect"):
+        body.pop("width", None), body.pop("height", None)
+        body.update(quality=inputs.get("quality"), aspect=inputs.get("aspect"), enhance_2k=bool(inputs.get("enhance_2k")))
     with scope(w) as (s, p, org, ws, sess):
         dfl = media_svc.option_defaults("video", m, 0, vmax)
     for k in ("width", "height", "frames", "fps", "steps", "guidance"):
+        if k in ("width", "height") and body.get("quality"):
+            continue
         if k in ("frames", "fps") and body.get("seconds") is not None:
             continue                                  # a length in seconds is converted by validate_params, at the model's own frame rate
         if body.get(k) is None and dfl.get(k) is not None:

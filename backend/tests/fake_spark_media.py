@@ -3,6 +3,8 @@
 bytes from the Sarness double. Prompts steer it: 'slow' never finishes, 'boom' fails, 'noon' answers 422 like the engine's request check."""
 import json
 import re
+import subprocess
+import tempfile
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -24,7 +26,7 @@ STATE: dict = {}
 def reset():
     STATE.clear()
     STATE.update(jobs={}, by_key={}, uploads={}, files={}, discards=[], submissions=[], profile_submissions=[], cancels=[], n=0, comfy=True, releases=[], upload_status=None,
-                 tools=None, tool_submissions=[])
+                 tools=None, tool_submissions=[], real_media=False, upscale_fail=False, upscale_calls=[])
 
 
 reset()
@@ -139,16 +141,66 @@ async def submit_profile(pid: str, request: Request):
                     raise HTTPException(422, "unknown upload: add the picture again")
     STATE["n"] += 1
     jid = f"{STATE['n']:012x}"
-    STATE["jobs"][jid] = {"id": jid, "client_key": key, "kind": "video", "model": pid, "status": "queued", "polls": 0, "simple": {}, "profile": pid, "error": None}
+    STATE["jobs"][jid] = {"id": jid, "client_key": key, "kind": "video", "model": pid, "status": "queued", "polls": 0, "simple": {}, "profile": pid, "error": None,
+                          "profile_inputs": body.get("inputs") or {}}
     STATE["profile_submissions"].append({"profile": pid, **(body.get("inputs") or {})})
     if key:
         STATE["by_key"][key] = jid
     return _doc(STATE["jobs"][jid])
 
 
+def _ff(*args, out_suffix):
+    d = tempfile.mkdtemp(prefix="fake-media-")
+    out = Path(d) / ("o" + out_suffix)
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", *args, str(out)], check=True)
+    data = out.read_bytes()
+    return data
+
+
+def real_png(w, h):
+    return _ff("-f", "lavfi", "-i", f"testsrc2=size={w}x{h}:rate=1", "-frames:v", "1", out_suffix=".png")
+
+
+def real_mp4(w, h, frames, fps, audio=True):
+    dur = frames / fps
+    args = ["-f", "lavfi", "-i", f"testsrc2=size={w}x{h}:rate={fps}:duration={dur}"]
+    if audio:
+        args += ["-f", "lavfi", "-i", f"sine=frequency=440:duration={dur}", "-c:a", "aac", "-shortest"]
+    return _ff(*args, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-frames:v", str(frames), out_suffix=".mp4")
+
+
+def _gen_upscale(j):
+    """The SeedVR2 profile: the input enlarged by ``scale`` (rounded to even sizes), silent like the real ComfyUI output, same frame rate and length."""
+    src = STATE["uploads"][j["profile_inputs"]["video"]]
+    scale = float(j["profile_inputs"].get("scale") or 2.0)
+    d = Path(tempfile.mkdtemp(prefix="fake-up-"))
+    (d / "in.mp4").write_bytes(src)
+    pr = json.loads(subprocess.run(["ffprobe", "-v", "error", "-print_format", "json", "-show_streams", str(d / "in.mp4")], capture_output=True, text=True, check=True).stdout)
+    v = next(x for x in pr["streams"] if x["codec_type"] == "video")
+    w, h = int(v["width"]), int(v["height"])
+    ow, oh = int(round(w * scale / 2)) * 2, int(round(h * scale / 2)) * 2
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(d / "in.mp4"), "-an", "-vf", f"scale={ow}:{oh}:flags=lanczos", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(d / "out.mp4")], check=True)
+    gid = f"{j['id']}-0"
+    STATE["files"][gid] = (d / "out.mp4").read_bytes()
+    STATE["upscale_calls"].append({"scale": scale, "in": [w, h], "out": [ow, oh]})
+    return {"id": gid, "file_id": gid, "type": "video", "width": ow, "height": oh, "seed": None}
+
+
 def _gen(j):
     if j.get("tool"):
         return _tool_gens(j)[0]
+    if j.get("profile") == "opensfield-video-upscale" and STATE["real_media"]:
+        return _gen_upscale(j)
+    if STATE["real_media"] and j["kind"] in ("image", "video") and not j.get("profile"):
+        sm = j["simple"]
+        w, h = int(sm.get("width") or 512), int(sm.get("height") or 512)
+        gid = f"{j['id']}-0"
+        if j["kind"] == "image":
+            STATE["files"][gid] = real_png(w, h)
+            return {"id": gid, "file_id": gid, "type": "image", "width": w, "height": h, "seed": sm.get("seed")}
+        fr, fps = int(sm.get("frames") or 13), int(sm.get("fps") or 24)
+        STATE["files"][gid] = real_mp4(w, h, fr, fps)
+        return {"id": gid, "file_id": gid, "type": "video", "width": w, "height": h, "seed": sm.get("seed"), "duration": round(fr / fps, 4), "fps": fps, "frames": fr}
     if j["kind"] == "image":
         data, typ, w, h, extra = fs.make_png(), "image", 4, 4, {}
     else:
@@ -183,7 +235,7 @@ def _doc(j):
             j.update(status="queued")
         elif j["polls"] <= 3:
             j.update(status="running", progress=0.25 * j["polls"])
-        elif "boom" in text:
+        elif "boom" in text or (j.get("profile") == "opensfield-video-upscale" and STATE["upscale_fail"]):
             j.update(status="failed", error="ComfyUI error: out of memory at /home/spark/opensfield/comfyui/x.py")
         else:
             j.update(status="completed", progress=1.0, generations=_tool_gens(j) if j.get("tool") else [_gen(j)])

@@ -32,7 +32,7 @@ MAX_REFS = 200                     # sanity cap on pictures kept in one project 
 MAX_SPEC_BYTES = 256 * 1024
 PREPARE_WAIT_S = 90.0              # generate waits this long for the prepared copy, then answers "preparing" and the caller asks again
 ASPECT_IDS = ("original", "16:9", "9:16", "1:1", "4:3", "3:4", "custom")
-RESOLUTION_IDS = ("original", "480p", "720p", "1080p", "1440p", "4k", "custom")
+RESOLUTION_IDS = ("original", "480p", "720p", "768p", "1080p", "1440p", "4k", "custom")
 TREATMENTS = ("crop", "pad", "stretch")
 KINDS = ("person", "vehicle", "animal", "object", "other")
 STATUS_RANK = {"ready": 0, "experimental": 1, "not_ready": 2, "unavailable": 3}
@@ -55,7 +55,7 @@ class StudioError(MediaError):
 def default_spec() -> dict:
     return {"version": SPEC_VERSION, "source_asset": None, "trim": None, "crop": None,
             "frame": {"aspect": "original", "ratio": None, "lock": True, "treatment": "crop"},
-            "resolution": {"preset": "original", "width": None, "height": None, "lock_aspect": True},
+            "resolution": {"preset": "original", "width": None, "height": None, "lock_aspect": True, "enhance_2k": False},
             "audio": "keep", "references": [], "mode": None,
             "subject": {"text": "", "kind": "person", "box": None, "points": []},
             "model": None, "settings": {}, "accept_experimental": False}
@@ -164,7 +164,7 @@ def normalize_spec(st, s, user_id: str, raw, *, check_model: bool = True) -> dic
         h = _num(r["height"], "resolution.height", studio_plan.MIN_SIDE, studio_plan.MAX_SIDE, integer=True) if r.get("height") is not None else None
         if preset == "custom" and w is None and h is None:
             raise StudioError(422, "invalid", "A custom size needs a width or a height.")
-        d["resolution"] = {"preset": preset, "width": w, "height": h, "lock_aspect": bool(r.get("lock_aspect", True))}
+        d["resolution"] = {"preset": preset, "width": w, "height": h, "lock_aspect": bool(r.get("lock_aspect", True)), "enhance_2k": bool(r.get("enhance_2k", False))}
     audio = raw.get("audio", "keep")
     if audio not in ("keep", "mute"):
         raise StudioError(422, "invalid", "audio must be keep or mute.")
@@ -777,6 +777,7 @@ async def generate(st, s, user, project: StudioProject, body: dict) -> dict:
     studio = {"version": 1, "project_id": project.id, "mode": spec["mode"], "operation": op, "subject": spec["subject"],
               "references": spec["references"], "prepared_asset": prepared.id if prepared is not None else None, "source_asset": spec["source_asset"],
               "requested_output": pln["output"]["requested"], "plan": pln, "accounting": accounting, "model": m.id}
+    res = resolution_block(spec, pln)
     s.commit()
     uploads: dict[str, list] = {}
     pick = ([prepared] if prepared is not None else []) + refs_rows
@@ -791,7 +792,7 @@ async def generate(st, s, user, project: StudioProject, body: dict) -> dict:
                 uploads.setdefault("refs", []).append((fh, mime, nm))
             jid = await media_svc.submit_profile(st, user, m, b, clean, uploads, save, time.time() + days * 86400 if days and days > 0 else None,
                                                  origin="studio", sources={"video": [prepared.id] if prepared is not None else [], "refs": [x["asset"] for x in sent]},
-                                                 extra_params={"studio": studio})
+                                                 extra_params={"studio": studio, **({"res": res} if res else {})})
     except AdapterError as e:
         raise StudioError(422 if e.status == 422 else 502, e.kind, str(e)) from e
     with st.db.session(write=True) as ws:
@@ -806,6 +807,19 @@ async def generate(st, s, user, project: StudioProject, body: dict) -> dict:
     job = media_svc.job_out(st, s, principal, s.get(MediaJob, jid))
     return {"job": jid, "job_detail": job, "prepared_asset": media_lib.asset_json(st, prepared) if prepared is not None else None, "accounting": accounting,
             "plan": pln, "forced_unsaved": not save}
+
+
+def resolution_block(spec: dict, pln: dict) -> dict | None:
+    """The shared quality + aspect description (media_res) of an OpenJutsu run: 768p or 1080p in one of the four shapes. The engine works at its own processing size; the
+    result is then brought to the asked-for size by the same pipeline as every other video (AI enlargement when it must be larger, a trim when it is the same)."""
+    from . import media_res
+    q = (spec.get("resolution") or {}).get("preset")
+    a = (spec.get("frame") or {}).get("aspect")
+    if q not in media_res.QUALITIES or a not in media_res.ASPECTS:
+        return None
+    nat = (pln.get("processing") or {})
+    return {"v": 1, "quality": q, "aspect": a, "enhance_2k": bool((spec.get("resolution") or {}).get("enhance_2k")), "stage": "generating",
+            "native": {"w": nat.get("width"), "h": nat.get("height")} if nat.get("width") else None, "plan": {"source": "openjutsu", "processing": nat.get("preset")}}
 
 
 # ======================================================================================================================

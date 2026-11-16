@@ -6,6 +6,7 @@
   import { toast } from '$lib/toast.svelte';
   import Icon from '$lib/components/Icon.svelte';
   import { openViewer } from '$lib/media/viewer.svelte';
+  import { STAGES, howMade, stageOf, variantLabel, variantsOf, type Variant } from '$lib/media/resolution';
 
   let { job: initial, kind, onchange, onuse, large = false }: { job: any; kind: 'image' | 'video'; onchange?: (job: any) => void; onuse?: (asset: any) => void; large?: boolean } = $props();
   let job = $state<any>(null);
@@ -52,6 +53,16 @@
     return [a.width && a.height ? `${a.width}×${a.height}` : null, a.duration ? `${Math.round(a.duration * 10) / 10} s` : p.frames && p.fps ? `${p.frames} frames at ${p.fps} fps` : null,
       p.steps ? `${p.steps} steps` : null, a.seed != null && a.seed >= 0 ? `seed ${a.seed}` : p.seed != null && p.seed >= 0 ? `seed ${p.seed}` : null].filter(Boolean).join(' · ');
   }
+  // a job made with a quality choice: the file asked for, the optional 2K copy and the original, one shown at a time
+  const vs = $derived(variantsOf(job?.assets));
+  const choices = $derived(vs.tagged ? ([vs.final && { id: 'final', a: vs.final }, vs.twok && { id: 'enhanced_2k', a: vs.twok }, vs.original && vs.original !== vs.final && { id: 'original', a: vs.original }].filter(Boolean) as { id: Variant; a: any }[]) : []);
+  let picked = $state<Variant>('final');
+  const shown = $derived(vs.tagged ? [choices.find((c) => c.id === picked)?.a ?? vs.final].filter(Boolean) : (job?.assets ?? []));
+  const stage = $derived(stageOf(job));
+  const enhancing = $derived(active && (stage === 'enhancing' || stage === 'finalizing'));
+  const wants = $derived(!!job?.params?.res && (job.params.res.enhance_2k || (job.params.res.plan?.scaling && !['exact', 'trim', 'fit'].includes(job.params.res.plan.scaling))));
+  const warn = $derived<string[]>(job?.params?.res?.post?.warnings ?? (job?.params?.res?.post?.error ? [job.params.res.post.error] : []));
+  const chip = (id: Variant, a: any) => (id === 'final' ? (a.params?.res?.quality ?? 'Result') : id === 'enhanced_2k' ? '2K' : 'Original') + ` · ${a.width}×${a.height}`;
   const pct = $derived(typeof job?.progress === 'number' && job.progress > 0 ? Math.round(job.progress * 100) : null);
 </script>
 
@@ -69,7 +80,11 @@
           {/if}
           <span class="tiny muted">{dur(job.elapsed_s ?? 0)} so far</span>
         </div>
-        <button class="btn sm" onclick={cancel} disabled={cancelling}><Icon name="stop" size={14} /> {cancelling ? 'Cancelling…' : 'Cancel'}</button>
+        {#if stage && wants}
+          <ol class="stages" aria-label="Stages">{#each STAGES.filter((x) => x.id !== 'complete') as x (x.id)}<li class:on={x.id === stage} aria-current={x.id === stage ? 'step' : undefined}>{x.label}</li>{/each}</ol>
+        {/if}
+        {#if enhancing}<p class="tiny muted">The original is ready below; the higher resolution is on its way.</p>{/if}
+        <button class="btn sm" onclick={cancel} disabled={cancelling}><Icon name="stop" size={14} /> {cancelling ? 'Cancelling…' : (enhancing ? 'Stop enhancing' : 'Cancel')}</button>
       </div>
     {:else if job.status === 'failed'}
       <div class="notice bad" role="alert"><div><strong>The {kind === 'image' ? 'picture' : 'video'} could not be generated.</strong> {job.error || 'The engine reported a failure without a reason.'}</div></div>
@@ -78,7 +93,13 @@
     {:else if !job.assets?.length}
       <p class="muted small">The engine finished without returning a file.</p>
     {/if}
-    {#each job.assets ?? [] as a (a.id)}
+    {#if choices.length > 1}
+      <div class="vs" role="radiogroup" aria-label="Which file">
+        {#each choices as c (c.id)}<button type="button" role="radio" aria-checked={picked === c.id} class:on={picked === c.id} onclick={() => (picked = c.id)}>{chip(c.id, c.a)}</button>{/each}
+      </div>
+    {/if}
+    {#if warn.length && !active}<p class="tiny warnline" role="status">{warn[0]}{job.params?.res?.post?.state === 'failed' ? ' The original is kept.' : ''}</p>{/if}
+    {#each shown as a (a.id)}
       <figure class="res">
         {#if a.kind === 'image' || a.mime?.startsWith('image/')}
           <button class="zoom" onclick={() => view(a)} aria-label="Open the picture larger">
@@ -91,6 +112,7 @@
         {/if}
         <figcaption>
           <span class="tiny muted">{[job.model, details(a)].filter(Boolean).join(' · ')}</span>
+          {#if vs.tagged && howMade(a)}<span class="tiny muted how" data-testid="how-made">{variantLabel(a)} — {howMade(a)}</span>{/if}
           <span class="acts">
             <a class="btn ghost sm" href={dl(a)} download><Icon name="download" size={14} /> Download</a>
             {#if onuse && a.saved}<button class="btn ghost sm" onclick={() => onuse?.(a)}><Icon name="edit" size={14} /> Use as source</button>{/if}
@@ -125,6 +147,12 @@
   .vbox { position: relative; } .exp { all: unset; position: absolute; right: 8px; top: 8px; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 7px; background: rgba(14, 15, 16, 0.7); color: #fff; cursor: pointer; opacity: 0; transition: opacity var(--fast) var(--ease); }
   .vbox:hover .exp, .exp:focus-visible { opacity: 1; } .exp:focus-visible { outline: 2px solid var(--accent); }
   /* the Images and Videos screens show the result large: it is what the person came for */
+  .stages { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; padding: 0; font-size: 13px; color: var(--fg-muted); }
+  .stages li.on { color: var(--fg); font-weight: 600; }
+  .vs { display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 3px; border: 1px solid var(--border); border-radius: var(--radius); width: fit-content; max-width: 100%; }
+  .vs button { all: unset; cursor: pointer; padding: 4px 10px; border-radius: calc(var(--radius) - 3px); font-size: 13px; }
+  .vs button.on { background: var(--bg-2); font-weight: 600; } .vs button:focus-visible { outline: 2px solid var(--accent); }
+  .warnline { margin: 0; color: var(--danger); } .how { flex-basis: 100%; }
   .mcard.large { max-width: none; }
   .large .ph { width: 100%; max-height: 60vh; min-height: 220px; }
   .large .res img, .large .res video { max-height: min(72vh, 900px); }

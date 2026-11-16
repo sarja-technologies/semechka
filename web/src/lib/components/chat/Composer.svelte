@@ -19,6 +19,8 @@
   import MediaAssetPicker from '$lib/components/media/MediaAssetPicker.svelte';
   import AttachMenu from '$lib/components/media/AttachMenu.svelte';
   import PresetOptions from './PresetOptions.svelte';
+  import ResolutionPicker from '$lib/components/media/ResolutionPicker.svelte';
+  import { defaultRes, planFor, resParams, type ResState } from '$lib/media/resolution';
   import { portraitSizes, tierOf, type PresetInfo } from '$lib/media/preset';
   import { trayFor, type AddContext } from '$lib/media/tray.svelte';
   import { autoAssign, currentOperation, evaluate, opLabel, plainSlots, profileSlots, type Slot } from '$lib/media/roles';
@@ -173,6 +175,12 @@
     lastM = mopt.id; const d = mopt.defaults ?? {};
     mp = { size: d.width && d.height ? `${d.width}x${d.height}` : '', seed: '', negative: '', steps: d.steps ? String(d.steps) : '', secs: secsTouched && mp.secs > 0 ? mp.secs : (d.seconds ?? mopt.duration?.default ?? 0), fpsOv: null };
   });
+  // quality + aspect ratio (+ 2K), the same two lists as on the Images and Videos screens; iPhone Photo keeps its own 9:16 sizes
+  let rs = $state<ResState>(defaultRes(null)), rsSet = false;
+  const resSpec = $derived<any>(op !== 'text' ? mediaOpts[op]?.resolution ?? null : null);
+  $effect(() => { if (resSpec && !rsSet) { rsSet = true; rs = defaultRes(resSpec); } });
+  const useRes = $derived(!!resSpec && !!mopt?.resolution && !presetOn && !prof);
+  const rplan = $derived(useRes ? planFor(mopt?.resolution, rs) : undefined);
   const vmax = $derived(mediaOpts.video?.video_max_seconds ?? null);
   // the length is asked for in SECONDS; the model's frame rate and valid frame counts are automatic (media/duration.ts mirrors the server's rules)
   const dplan = $derived(op === 'video' && mopt?.duration ? planDuration(mp.secs, mopt.duration, { fps: mp.fpsOv, maxSeconds: vmax }) : null);
@@ -180,7 +188,8 @@
   function mediaParams(): Record<string, unknown> {
     const out: Record<string, unknown> = {};
     // iPhone Photo is always 9:16: its own size list (the server checks the shape and the model's limits again)
-    const size = presetOn ? preset.size : mp.size;
+    const size = presetOn ? preset.size : useRes ? '' : mp.size;
+    if (useRes) Object.assign(out, resParams(rs));
     if (size) { const [w, h] = size.split('x').map(Number); out.width = w; out.height = h; }
     if (String(mp.seed).trim() !== '' && Number.isInteger(Number(mp.seed))) out.seed = Number(mp.seed);
     if (mp.negative.trim() && mopt?.negative_prompt && !presetOn) out.negative_prompt = mp.negative.trim();
@@ -289,7 +298,7 @@
   const promptRequired = $derived(!!textSpec?.required);
   const textTooLong = $derived(!!textSpec?.max_length && text.length > textSpec.max_length);
   const blocked = $derived(!modelId || tray.busy || tray.failed || tooLong || textTooLong || (op !== 'text' && (prof ? (!!pproblem || !!verdict.problems.length || (promptRequired && !text.trim()))
-    : (!text.trim() || (needSource && !hasImage) || presetNoText || (vmax && seconds > vmax + 1e-9) || (op === 'video' && !prof && !!mopt?.duration && !dplan) || !!verdict.problems.length))));
+    : (!text.trim() || (needSource && !hasImage) || presetNoText || (vmax && seconds > vmax + 1e-9) || (op === 'video' && !prof && !!mopt?.duration && !dplan) || (!!rplan && !rplan.supported) || !!verdict.problems.length))));
   const canSend = $derived(!busy && !blocked && (!!text.trim() || (op === 'text' && usedItems.length > 0) || (!!prof && usedItems.some((i) => i.kind === 'video'))));
   /** What the message carries, in the shape the thread sends. */
   const asAttachment = (i: (typeof tray.items)[number]): Attachment => i.legacy ?? { id: i.asset!.id, name: i.name, kind: i.kind === 'video' ? 'video' : 'image', mime: i.asset!.mime, size: i.asset!.size,
@@ -459,6 +468,8 @@
     <div class="settings" id="media-settings">
       {#if presetOn && presetInfo}
         <PresetOptions info={presetInfo} modelId={modelId} sizes={sizeChoices} bind:size={preset.size} bind:scenes={preset.scenes} onpick={(id) => (chosen.image = id)} disabled={busy} />
+      {:else if useRes && resSpec}
+        <div class="fld wide"><ResolutionPicker spec={resSpec} res={mopt.resolution} bind:value={rs} id="cmp-res" disabled={busy} /></div>
       {:else if sizes.length}
         <label class="fld"><span>Size</span><select class="input" bind:value={mp.size}>{#each sizes as s}<option value={s.v}>{s.label}</option>{/each}</select></label>
       {/if}

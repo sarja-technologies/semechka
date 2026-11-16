@@ -2,6 +2,7 @@
 // Everything shown comes from what the server published for the chosen model (/api/media/options); nothing is guessed from a model name.
 import { get, post, patch } from '$lib/api';
 import type { DurationSpec } from './duration';
+import type { ModelRes } from './resolution';
 
 export type Kind = 'image' | 'video';
 
@@ -11,7 +12,7 @@ export type MediaModel = {
   limits?: { resolutions?: number[][]; min_side?: number; max_side?: number; multiple?: number; steps?: number[]; [k: string]: any };
   defaults?: { width?: number; height?: number; steps?: number; seconds?: number; [k: string]: any };
   duration?: DurationSpec & { default: number };
-  profile?: any; description?: string | null; loaded?: boolean | null;
+  profile?: any; description?: string | null; loaded?: boolean | null; resolution?: ModelRes;
 };
 
 export type Choice = { v: string; label: string };

@@ -1119,7 +1119,12 @@ async def _generate_media(ctx: Ctx, c: Conversation, body: GenIn, regenerate: Me
     try:
         if src is not None:  # the engine reads source images from its own upload store
             ad = adapter_for(b, st)
-            ref = await ad.media_upload(src[1], src[0]["mime"], "source." + src[0]["mime"].split("/")[-1])
+            sdata, smime = src[1], src[0]["mime"]
+            if params.get("_res"):   # a quality + aspect was asked for: the picture is brought to that shape first (trimmed a little, or extended; never stretched)
+                from .. import media_post
+                sdata, smime, fit = await media_post.fit_source(st, sdata, smime, params["_res"]["aspect"], params["_res"].get("native"))
+                params["_res"]["source_fit"] = fit
+            ref = await ad.media_upload(sdata, smime, "source." + smime.split("/")[-1])
             params["reference_image" if kind == "image" else "start_image"] = ref
             if refs:  # the engine numbers the pictures in the order it receives them: the source first
                 params["extra_references"] = [await ad.media_upload(d[1], d[0]["mime"], f"reference-{n + 2}." + d[0]["mime"].split("/")[-1]) for n, d in enumerate(refs)]

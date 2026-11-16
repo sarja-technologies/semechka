@@ -12,7 +12,7 @@ import json
 
 PLAN_VERSION = 1
 ASPECTS = {"16:9": 16 / 9, "9:16": 9 / 16, "1:1": 1.0, "4:3": 4 / 3, "3:4": 3 / 4}
-RESOLUTION_EDGE = {"480p": 480, "720p": 720, "1080p": 1080, "1440p": 1440, "4k": 2160}
+RESOLUTION_EDGE = {"480p": 480, "720p": 720, "768p": 768, "1080p": 1080, "1440p": 1440, "4k": 2160}
 MIN_SIDE, MAX_SIDE, MAX_PIXELS = 64, 8192, 8192 * 4320
 COPY_VCODECS, COPY_ACODECS = {"h264"}, {None, "", "aac", "mp3"}
 MP4_LIKE = {"video/mp4"}

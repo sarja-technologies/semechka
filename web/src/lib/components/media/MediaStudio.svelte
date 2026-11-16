@@ -13,6 +13,8 @@
   import DurationControl from '$lib/components/media/DurationControl.svelte';
   import MediaAssetPicker from '$lib/components/media/MediaAssetPicker.svelte';
   import MediaThumb from '$lib/components/media/MediaThumb.svelte';
+  import ResolutionPicker from '$lib/components/media/ResolutionPicker.svelte';
+  import { defaultRes, planFor, resParams, type ResState } from '$lib/media/resolution';
   import { Upload, precheck } from '$lib/media/upload.svelte';
   import { planDuration } from '$lib/media/duration';
   import { handoff } from '$lib/media/handoff.svelte';
@@ -51,6 +53,11 @@
     secs = secsTouched && secs > 0 ? secs : (d.seconds ?? m.duration?.default ?? 0);
   });
   const sizes = $derived(sizeChoices(kind, model));
+  // quality + aspect ratio (+ 2K): the same choice on every screen; the Experimental screens keep the model's own raw sizes instead
+  let rs = $state<ResState>(defaultRes(null)), rsSet = false;
+  $effect(() => { const r = opts?.resolution; if (r && !rsSet) { rsSet = true; rs = defaultRes(r); } });
+  const useRes = $derived(!advanced && !!opts?.resolution && !!model?.resolution);
+  const rplan = $derived(useRes ? planFor(model?.resolution, rs) : undefined);
   const dplan = $derived(kind === 'video' && model?.duration ? planDuration(secs, model.duration, { fps, maxSeconds: vmax }) : null);
   const promptMax = $derived<number>(opts?.prompt_max ?? 4000);
 
@@ -81,13 +88,14 @@
   onMount(loadRecent);
 
   const why = $derived(blockReason({ kind, model, prompt, hasRef: !!ref || refBusy, refBusy, secondsOver: !!vmax && !!dplan && dplan.seconds > vmax + 1e-9,
-    noDuration: kind === 'video' && !!model?.duration && !dplan, tooLong: prompt.length > promptMax }));
+    noDuration: kind === 'video' && !!model?.duration && !dplan, tooLong: prompt.length > promptMax }) || (rplan && !rplan.supported ? rplan.reason ?? 'This model cannot make that shape.' : ''));
 
   async function generate() {
     if (why || running) return;
     err = ''; starting = true;
-    const media = mediaParams({ kind, size: advanced || kind === 'image' ? size : '', seed: advanced ? seed : '', negative: advanced ? negative : '', steps: advanced ? steps : '', guidance: advanced ? guidance : '',
+    const media = mediaParams({ kind, size: advanced ? size : '', seed: advanced ? seed : '', negative: advanced ? negative : '', steps: advanced ? steps : '', guidance: advanced ? guidance : '',
       seconds: dplan?.seconds ?? null, fps: advanced ? fps : null, model, editParams: !!ui.composer.edit_params });
+    if (useRes) Object.assign(media, resParams(rs));
     try {
       job = ref ? await startFromReference(uid, kind, modelId, prompt, ref.id, media) : await startFromWords(kind, modelId, prompt, media);
       stage?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
@@ -120,7 +128,9 @@
         {#if model?.description}<span class="hint tiny">{model.description}</span>{/if}
       </div>
 
-      {#if kind === 'image' && sizes.length}
+      {#if useRes && opts?.resolution}
+        <div class="field"><ResolutionPicker spec={opts.resolution} res={model?.resolution} bind:value={rs} id="st-res" /></div>
+      {:else if kind === 'image' && sizes.length}
         <div class="field">
           <label for="st-size">Shape</label>
           <select id="st-size" class="input" bind:value={size}>{#each sizes as s (s.v)}<option value={s.v}>{s.label}</option>{/each}</select>

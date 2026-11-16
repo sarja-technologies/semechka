@@ -13,7 +13,7 @@ from sqlalchemy import select
 
 from .. import imajutsu_presets as presets
 from .. import imajutsu_svc as isvc
-from .. import media_lib, media_svc, services
+from .. import media_lib, media_post, media_res, media_svc, services
 from ..adapters import AdapterError
 from ..deps import Ctx, current
 from ..media_models import MediaAsset, MediaJob
@@ -67,7 +67,9 @@ def options(kind: str, ctx: Ctx = Depends(current)):
     models = []
     for m, b in services.accessible_models(ctx.s, ctx.principal, ctx.st, kind):
         info = media_svc.media_info(m)
-        models.append({"id": m.id, "alias": m.alias, "display_name": display_name(m), "pinned": m.pinned, "external": services.is_external(m, b),
+        ai = media_post.ai_for(ctx.st, ctx.s, kind, b.id)
+        resolution = None if media_svc.profile_info(m) else media_res.options_table(kind, media_svc.caps_for(kind, m), ai=ai["available"], ai_name=ai["name"])
+        models.append({"resolution": resolution, "id": m.id, "alias": m.alias, "display_name": display_name(m), "pinned": m.pinned, "external": services.is_external(m, b),
                        "description": (m.meta or {}).get("description"), "negative_prompt": bool(info.get("negative_prompt")),
                        "modes": info.get("modes") or [], "audio": bool(info.get("audio")),
                        "references": int(info.get("references") or 0),
@@ -77,7 +79,7 @@ def options(kind: str, ctx: Ctx = Depends(current)):
                        "loaded": (m.meta or {}).get("loaded"),
                        "profile": media_svc.profile_info(m)})
     ephemeral = bool(_val(ctx, "privacy.ephemeral_allowed") and ctx.principal.can("chat.ephemeral"))
-    return {"kind": kind, "models": models, "ephemeral": ephemeral, "retention_days": _val(ctx, "privacy.chat_retention_days"),
+    return {"kind": kind, "resolution": media_res.public_spec(), "models": models, "ephemeral": ephemeral, "retention_days": _val(ctx, "privacy.chat_retention_days"),
             "prompt_max": media_svc.PROMPT_MAX, "video_max_seconds": vmax if kind == "video" else None,
             "caps": {"concurrent": _val(ctx, "media.max_concurrent_jobs"), "profile_upload_max_mb": _val(ctx, "media.profile_upload_max_mb"), "max_assets": _val(ctx, "media.max_assets"),
                      "daily": _val(ctx, "media.daily_generations") or None,
@@ -98,6 +100,9 @@ class JobIn(BaseModel):
     seed: int | None = None
     scheduler: str | None = None
     frames: int | None = None
+    quality: Literal["768p", "1080p"] | None = None   # with ``aspect``: the size the person gets (media_res); no width/height needed. Neither given = the older behaviour (explicit width/height or the model default)
+    aspect: Literal["16:9", "9:16", "4:3", "1:1"] | None = None
+    enhance_2k: bool = False                          # also make a 2K (1440p-class) copy with AI upscaling
     seconds: float | None = Field(default=None, gt=0, le=3600)   # length in SECONDS (video): converted to the nearest frame count the model accepts, at its own frame rate
     fps: int | None = None
     save: bool = True
