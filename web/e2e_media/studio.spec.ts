@@ -197,8 +197,9 @@ test('4 crop by dragging the frame; 9:16 sets and locks the shape; Crop, Pad and
   await tool(page, 'Aspect ratio');
   await page.getByRole('radiogroup', { name: 'Aspect ratio' }).getByRole('radio', { name: '9:16' }).click();
   await expect.poll(async () => { const k = (await spec(page)).crop; return k ? k.w / k.h : 0; }).toBeCloseTo(9 / 16, 1);
-  await expect(page.getByTestId('framing-preview')).toHaveAttribute('data-treatment', 'crop');
-  const ratio = +(await page.getByTestId('framing-preview').getAttribute('data-ratio'))!;
+  const fp = page.getByTestId('output').getByTestId('framing-preview');       // the Output block shows it under Quality / Aspect ratio; the Aspect ratio tool shows a second one
+  await expect(fp).toHaveAttribute('data-treatment', 'crop');
+  const ratio = +(await fp.getAttribute('data-ratio'))!;
   expect(ratio).toBeCloseTo(0.5625, 2);
   // the shape stays locked while the frame is resized
   await tool(page, 'Crop');
@@ -214,7 +215,7 @@ test('4 crop by dragging the frame; 9:16 sets and locks the shape; Crop, Pad and
   let plan = await planAfter(page, () => treatment.getByRole('radio', { name: 'Pad' }).click());
   expect(plan.frame.treatment).toBe('pad'); expect(plan.frame.pad).toBeTruthy(); expect(plan.frame.stretch).toBeUndefined();
   await expect(page.getByTestId('pipe-prepared')).toContainText('640×1138');
-  await expect(page.getByTestId('framing-preview')).toHaveAttribute('data-treatment', 'pad');
+  await expect(fp).toHaveAttribute('data-treatment', 'pad');
   plan = await planAfter(page, () => treatment.getByRole('radio', { name: /Stretch/ }).click());
   expect(plan.frame.treatment).toBe('stretch'); expect(plan.frame.stretch).toBeTruthy(); expect(plan.frame.pad).toBeUndefined();
   await expect(page.getByTestId('treatment-note')).toContainText('distorts');
@@ -236,8 +237,11 @@ test('5 resolution presets and a custom size with the shape locked or free; the 
   await startWith(page);
   await tool(page, 'Resolution');
   await expect(page.getByTestId('pipe-input')).toContainText('640×360');
-  await expect(page.getByTestId('pipe-memory')).toContainText('extrapolated from measured runs');   // not measured at 480p: said so, with the engine's own words
+  // a new project starts at 1080p: the model works at 768, a size no run has measured on this machine, and the page says so instead of inventing a number
+  await expect(page.getByTestId('pipe-memory')).toContainText('has not been measured');
   const res = page.getByRole('radiogroup', { name: 'Resolution' });
+  await res.getByRole('radio', { name: 'Original' }).click();
+  await expect(page.getByTestId('pipe-memory')).toContainText('extrapolated from measured runs');   // not measured at 480p: said so, with the engine's own words
   const plan = await planAfter(page, () => res.getByRole('radio', { name: '720p' }).click());
   expect(plan.output.requested).toMatchObject({ width: 1280, height: 720 });
   await expect(page.getByTestId('pipe-output')).toContainText('1280×720');
@@ -445,10 +449,11 @@ test('9 operation cards show the engine\'s status: ready, experimental needs an 
   // models: the one that makes video from a prompt is listed, greyed, with the reason; the editing model is chosen for us
   await stepTo(page, 'model');
   const models = page.getByTestId('models');
-  await expect(models.locator('[aria-disabled="true"]')).toContainText('cannot edit a video you give it');
+  const prompted = models.locator('[aria-disabled="true"]').filter({ hasText: 'fake-clip' });      // the engine also lists other video models (and the video upscaler): they are greyed the same way
+  await expect(prompted).toContainText('cannot edit a video you give it');
   await expect(models.locator('[aria-checked="true"]')).toContainText('openjutsu-minimax-h3');
-  await expect(models.locator('[aria-disabled="true"]').getByText('Cannot do this')).toBeVisible();
-  await models.locator('[aria-disabled="true"]').click({ force: true });
+  await expect(prompted.getByText('Cannot do this')).toBeVisible();
+  await prompted.click({ force: true });
   await expect(models.locator('[aria-checked="true"]')).toContainText('openjutsu-minimax-h3');
   // switching back to a ready mode drops the opt-in (it is per operation)
   await chooseMode(page, /^Subject replacement/);
@@ -693,6 +698,7 @@ test('15 a project from the Library video list: choose, continue earlier project
 
 test('16 two windows: a save from a stale window is not silently lost; the person chooses', async ({ page, context }) => {
   await startWith(page);
+  await expect.poll(async () => (await spec(page)).resolution.preset).toBe('1080p');    // the new project's starting choices are saved first: the second window must open the saved project
   const other = await context.newPage();
   await other.goto(page.url());
   await expect(other.getByTestId('panel')).toBeVisible();
@@ -726,6 +732,8 @@ test.describe('on a phone', () => {
     // every button and control in the panel is at least 44 px tall
     const small = await panel(page).locator('button:visible, input:visible, select:visible').evaluateAll((els) => els.filter((e) => { const b = e.getBoundingClientRect(); return b.height < 43.5 && !(e as HTMLInputElement).type?.match(/checkbox|radio|range/); }).map((e) => `${e.tagName} ${(e.textContent || (e as HTMLInputElement).ariaLabel || '').trim().slice(0, 30)} ${Math.round(e.getBoundingClientRect().height)}`));
     expect(small).toEqual([]);
+    await expect(page.getByTestId('out-note')).toContainText('1080×1920');      // the sentence under the lists follows the chosen shape (and is not the previous plan's)
+    await shot(panel(page), 'studio-17-prepare-output');
     await page.getByRole('button', { name: 'Prepare video' }).click();
     await expect(page.getByTestId('prep-done')).toBeVisible({ timeout: 60_000 });
     await stepTo(page, 'references');

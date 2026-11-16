@@ -256,5 +256,6 @@
   .out { display: grid; gap: 10px; margin-bottom: var(--s3); } .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; } .two :global(.input) { width: 100%; }
   .intro { padding: 4px 0; } .prep { border-top: 1px solid var(--border); }
   @media (max-width: 560px) { .cmp, .nums { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (pointer: coarse), (max-width: 560px) { .out :global(select.input) { min-height: 44px; } .chk { min-height: 44px; } }
   @media (max-width: 420px) { .two { grid-template-columns: 1fr; } }
 </style>

@@ -125,13 +125,13 @@ test('4 a finished video: the file asked for first, a 2K copy and the original, 
   expect(await radios.allTextContents()).toEqual(['1080p · 1920×1080', '2K · 2560×1440', 'Original · 1376×768']);
   await expect(radios.nth(0)).toHaveAttribute('aria-checked', 'true');
   const how = card.getByTestId('how-made');
-  await expect(how).toContainText('Made at 1376×768, then enlarged with SeedVR2 AI upscaling');
+  await expect(how).toContainText('Made at 1376×768, then enlarged with AI upscaling');
   await expect(card.locator('video')).toHaveAttribute('width', '1920');
   await expect(card.getByRole('link', { name: /Download/ })).toHaveAttribute('href', /\/api\/media\/assets\/ma_[0-9a-f]+\/content\?download=true/);
   await shot(page, 'rs-4-video-variants-1440');
   await radios.nth(1).click();
   await expect(radios.nth(1)).toHaveAttribute('aria-checked', 'true');
-  await expect(how).toContainText('enlarged with SeedVR2 AI upscaling');
+  await expect(how).toContainText('enlarged with AI upscaling');
   await expect(card.locator('video')).toHaveAttribute('width', '2560');
   await radios.nth(2).click();
   await expect(how).toContainText("model’s own result");
