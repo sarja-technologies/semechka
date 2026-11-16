@@ -6,7 +6,7 @@
   import { toast } from '$lib/toast.svelte';
   import Icon from '$lib/components/Icon.svelte';
   import { openViewer } from '$lib/media/viewer.svelte';
-  import { STAGES, howMade, stageOf, variantLabel, variantsOf, type Variant } from '$lib/media/resolution';
+  import { STAGES, howMade, stageOf, variantsOf, type Variant } from '$lib/media/resolution';
 
   let { job: initial, kind, onchange, onuse, large = false }: { job: any; kind: 'image' | 'video'; onchange?: (job: any) => void; onuse?: (asset: any) => void; large?: boolean } = $props();
   let job = $state<any>(null);
@@ -72,7 +72,7 @@
   <div class="mcard" class:large data-job={job.id} data-status={job.status}>
     {#if active}
       <div class="run" role="status" aria-live="polite">
-        <div class="ph" class:video={kind === 'video'} style:aspect-ratio={job.params?.width && job.params?.height ? `${job.params.width} / ${job.params.height}` : undefined}>
+        <div class="ph" class:video={kind === 'video'} class:slim={enhancing} style:aspect-ratio={!enhancing && job.params?.width && job.params?.height ? `${job.params.width} / ${job.params.height}` : undefined}>
           <span class="lbl">{job.status === 'queued' ? (job.queue_position ? `In the engine's queue, position ${job.queue_position}` : 'Waiting for the engine') : (job.progress_text || 'Generating')}</span>
           {#if job.status === 'running'}
             {#if pct !== null}<progress max="100" value={pct} aria-label="Progress">{pct}%</progress><span class="tiny muted">{pct}%</span>
@@ -112,7 +112,7 @@
         {/if}
         <figcaption>
           <span class="tiny muted">{[job.model, details(a)].filter(Boolean).join(' · ')}</span>
-          {#if vs.tagged && howMade(a)}<span class="tiny muted how" data-testid="how-made">{variantLabel(a)} — {howMade(a)}</span>{/if}
+          {#if vs.tagged && howMade(a)}<span class="tiny muted how" data-testid="how-made">{howMade(a)}</span>{/if}
           <span class="acts">
             <a class="btn ghost sm" href={dl(a)} download><Icon name="download" size={14} /> Download</a>
             {#if onuse && a.saved}<button class="btn ghost sm" onclick={() => onuse?.(a)}><Icon name="edit" size={14} /> Use as source</button>{/if}
@@ -131,6 +131,8 @@
   .ph { width: min(100%, 420px); aspect-ratio: 1; max-height: 320px; border: 1px dashed var(--border-strong); border-radius: var(--radius); background: var(--bg-2);
     display: grid; place-content: center; justify-items: center; gap: 8px; padding: 16px; text-align: center; }
   .ph.video { aspect-ratio: 16 / 9; }
+  /* the original is already below: while the higher resolution is made, the status is a short strip, not a second empty picture */
+  .mcard .ph.slim { aspect-ratio: auto; width: 100%; min-height: 0; max-height: none; padding: 12px 16px; }
   .lbl { font-size: 13px; font-weight: 500; }
   progress { width: 180px; accent-color: var(--accent); }
   /* indeterminate: a solid segment travelling along a track (the engine gave no number to show) */

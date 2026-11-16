@@ -2,8 +2,8 @@
   // Quality and Aspect ratio, and the optional "Enhance to 2K": the same three controls on every picture and video screen.
   // Everything shown comes from the server's plan for the chosen model (/api/media/options -> models[].resolution); nothing is computed here.
   import { aspectBlock, planFor, readout, type ModelRes, type ResSpec, type ResState } from '$lib/media/resolution';
-  let { spec, res = null, value = $bindable(), disabled = false, id = 'res', twok = true }: {
-    spec: ResSpec; res?: ModelRes; value: ResState; disabled?: boolean; id?: string; twok?: boolean;
+  let { spec, res = null, value = $bindable(), disabled = false, id = 'res', twok = true, onuser }: {
+    spec: ResSpec; res?: ModelRes; value: ResState; disabled?: boolean; id?: string; twok?: boolean; onuser?: (what: 'quality' | 'aspect' | '2k') => void;
   } = $props();
 
   const plan = $derived(planFor(res, value));
@@ -20,19 +20,19 @@
   <div class="two">
     <div class="field">
       <label for={`${id}-q`}>Quality</label>
-      <select id={`${id}-q`} class="input" bind:value={value.quality} {disabled} data-testid="res-quality">
+      <select id={`${id}-q`} class="input" bind:value={value.quality} {disabled} onchange={() => onuser?.('quality')} data-testid="res-quality">
         {#each spec.qualities as q (q.id)}<option value={q.id}>{q.label}</option>{/each}
       </select>
     </div>
     <div class="field">
       <label for={`${id}-a`}>Aspect ratio</label>
-      <select id={`${id}-a`} class="input" bind:value={value.aspect} {disabled} data-testid="res-aspect">
+      <select id={`${id}-a`} class="input" bind:value={value.aspect} {disabled} onchange={() => onuser?.('aspect')} data-testid="res-aspect">
         {#each spec.aspects as a (a.id)}<option value={a.id} disabled={!!blocked(a.id)} title={blocked(a.id)}>{a.label}</option>{/each}
       </select>
     </div>
   </div>
   {#if twok}
-    <label class="chk"><input type="checkbox" bind:checked={value.enhance2k} {disabled} data-testid="res-2k" /> Enhance to 2K</label>
+    <label class="chk"><input type="checkbox" bind:checked={value.enhance2k} {disabled} onchange={() => onuser?.('2k')} data-testid="res-2k" /> Enhance to 2K</label>
   {/if}
   {#if text}<p class="tiny note" class:warn={plan && !plan.supported} role="status" data-testid="res-note">{text}</p>{/if}
 </div>

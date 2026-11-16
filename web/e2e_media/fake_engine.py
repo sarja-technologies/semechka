@@ -30,10 +30,90 @@ RESULT = _out.read_bytes()
 fs.make_mp4 = lambda: RESULT
 
 
+# A widescreen video model and the engine's SeedVR2 video upscaler, for the Quality / Aspect ratio / Enhance to 2K screens (resolution-screens.spec.ts). The files the double serves are
+# small and have no relation to the sizes it announces: media_post probes the real file and brings it to the asked size, which is exactly what the specs look at.
+FAKE_WIDE = {"id": "fake-wide", "name": "Fake Wide", "category": "video", "family": "fakevideo", "supported": True, "license": "Apache-2.0", "description": "Test video model with widescreen sizes.",
+             "loaded": False, "vram_mb": 2000, "size": 456, "capabilities": {"modes": ["t2v", "i2v"], "negative_prompt": False, "audio": True},
+             "defaults": {"steps": 8, "guidance": 1.0, "width": 1376, "height": 768, "frames": 49, "fps": 24},
+             "limits": {"steps": [4, 40], "guidance": [0, 8], "frames": [25, 97], "frame_step": 24, "fps": [24, 24],
+                        "resolutions": [[1376, 768], [768, 1376], [1024, 768], [768, 768]], "multiple": 32}}
+
+
+def upscale_profile() -> dict:
+    return {"id": "opensfield-video-upscale", "name": "Video upscale (SeedVR2)", "category": "video", "family": "seedvr2", "official": True,
+            "readiness": {"state": "ready", "ready": True, "reason": None}, "residency": {"state": "unloaded"}, "memory": {"estimate_mb": 30000},
+            "inputs_schema": {"video": {"type": "file", "kind": "video", "required": True, "label": "Source video"},
+                              "scale": {"type": "float", "min": 1.0, "max": 4.0, "default": 2.0, "label": "Scale"},
+                              "seed": {"type": "int", "min": 0, "max": 2147483647, "default": 0}},
+            "capabilities": {"operations": ["upscale"]}, "notes": "SeedVR2 video upscale.", "backend": "comfyui"}
+
+
+def _clip(w: int, h: int, audio: bool) -> bytes:
+    out = _tmp / f"clip-{w}x{h}-{int(audio)}.mp4"
+    cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=size={w}x{h}:rate=24:duration=2"]
+    if audio:
+        cmd += ["-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-c:a", "aac", "-shortest"]
+    subprocess.run([*cmd, "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out)], check=True)
+    return out.read_bytes()
+
+
+_PNGS: dict = {}
+
+
+def _png(w: int, h: int) -> bytes:
+    """A real picture of the size the job asked for (the classic double returns a 4×4 stand-in)."""
+    if (w, h) not in _PNGS:
+        out = _tmp / f"pic-{w}x{h}.png"
+        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=size={w}x{h}:rate=1", "-frames:v", "1", str(out)], check=True)
+        _PNGS[(w, h)] = out.read_bytes()
+    return _PNGS[(w, h)]
+
+
+WIDE_RESULT = _clip(1376, 768, True)       # what 'Fake Wide' makes: its own size, with sound (like H3)
+UPSCALED = _clip(2560, 1440, False)         # what the SeedVR2 profile returns: bigger, silent (like ComfyUI's output)
+HOLD = {"upscale": False}
+_advance = fs._advance
+
+
+def _hold_upscale(j):
+    """While ``HOLD['upscale']`` is on, the SeedVR2 job stays running at 40 % (so a spec can look at the 'Enhancing resolution' stage)."""
+    if HOLD["upscale"] and j["status"] not in ("completed", "failed", "cancelled") and any(
+            x["job"] == j["id"] and x["profile"] == "opensfield-video-upscale" for x in fs.STATE["profile_submissions"]):
+        j.update(status="running", progress=0.4, progress_text="Upscaling, step 4 of 10")
+        return
+    before = j["status"]
+    _advance(j)
+    sm = j.get("simple") or {}
+    if before != "completed" and j["status"] == "completed" and j["kind"] == "image" and sm.get("width") and sm.get("height") and j["id"] not in fs.STATE["runs"]:
+        fs.STATE["files"][f"f_{j['id']}"] = _png(int(sm["width"]), int(sm["height"]))
+    if before != "completed" and j["status"] == "completed" and j["kind"] == "video":
+        fid = f"f_{j['id']}"
+        if any(x["job"] == j["id"] and x["profile"] == "opensfield-video-upscale" for x in fs.STATE["profile_submissions"]):
+            fs.STATE["files"][fid] = UPSCALED
+        elif (j.get("simple") or {}).get("model") == "fake-wide":
+            fs.STATE["files"][fid] = WIDE_RESULT
+
+
+fs._advance = _hold_upscale
+
+
+def add_models():
+    if not any(m["id"] == "fake-wide" for m in fs.MODELS):
+        clip = next(m for m in fs.MODELS if m["id"] == "fake-clip")
+        # 'Fake Narrow' keeps the classic double's own two small sizes: none of the four shapes (the model that cannot be asked for anything). 'Fake Clip' gains widescreen sizes so the older
+        # specs, which press Generate with the default 1080p 16:9, still make a video; it still cannot make 4:3 or 1:1.
+        narrow = json.loads(json.dumps(clip))
+        narrow.update(id="fake-narrow", name="Fake Narrow")
+        clip["limits"]["resolutions"] = [*clip["limits"]["resolutions"], [1280, 720], [720, 1280]]
+        fs.MODELS.extend([FAKE_WIDE, narrow])
+
+
 def setup():
     fs.reset()
     fs.use_imajutsu()
-    fs.STATE["profiles"] = [fs.openjutsu_entry(DEF)]
+    add_models()
+    fs.STATE["profiles"] = [fs.openjutsu_entry(DEF), upscale_profile()]
+    HOLD["upscale"] = False
     defaults()
 
 
@@ -61,8 +141,15 @@ def reset():
     fs.reset()
     fs.use_imajutsu()
     fs.STATE["profiles"] = profiles
+    HOLD["upscale"] = False
     defaults()
     return {"ok": True}
+
+
+@fs.app.post("/__control/hold_upscale")
+def hold_upscale(on: int = 1):
+    HOLD["upscale"] = bool(on)
+    return {"hold": HOLD["upscale"]}
 
 
 app = fs.app

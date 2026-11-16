@@ -20,7 +20,7 @@
   import AttachMenu from '$lib/components/media/AttachMenu.svelte';
   import PresetOptions from './PresetOptions.svelte';
   import ResolutionPicker from '$lib/components/media/ResolutionPicker.svelte';
-  import { defaultRes, planFor, resParams, type ResState } from '$lib/media/resolution';
+  import { defaultRes, nearestAspect, planFor, resParams, type ResState } from '$lib/media/resolution';
   import { portraitSizes, tierOf, type PresetInfo } from '$lib/media/preset';
   import { trayFor, type AddContext } from '$lib/media/tray.svelte';
   import { autoAssign, currentOperation, evaluate, opLabel, plainSlots, profileSlots, type Slot } from '$lib/media/roles';
@@ -201,6 +201,10 @@
   const presetOn = $derived(preset.on && op === 'image' && !prof && !!presetInfo);
   const useRes = $derived(!!resSpec && !!mopt?.resolution && !presetOn && !prof);
   const rplan = $derived(useRes ? planFor(mopt?.resolution, rs) : undefined);
+  // an attached picture sets the starting shape to its own (until the person chooses another): nothing is trimmed or extended by surprise
+  let aspectTouched = false;
+  const srcAsset = $derived(tray.ready.find((i) => i.kind === 'image')?.asset);
+  $effect(() => { const a = op !== 'text' ? nearestAspect(srcAsset?.width, srcAsset?.height) : null; if (a && !aspectTouched) rs.aspect = a; });
   const needSource = $derived(op !== 'text' && !presetOn && mopt && mopt.modes?.length && !mopt.modes.some((x: string) => (op === 'image' ? x === 'txt2img' : x === 't2v' || x === 'ti2v')));
   const cannotUseSource = $derived(op !== 'text' && !presetOn && hasImage && mopt && mopt.modes?.length && !mopt.modes.some((x: string) => (op === 'image' ? x === 'edit' || x === 'img2img' : x === 'i2v' || x === 'ti2v')));
 
@@ -469,7 +473,7 @@
       {#if presetOn && presetInfo}
         <PresetOptions info={presetInfo} modelId={modelId} sizes={sizeChoices} bind:size={preset.size} bind:scenes={preset.scenes} onpick={(id) => (chosen.image = id)} disabled={busy} />
       {:else if useRes && resSpec}
-        <div class="fld wide"><ResolutionPicker spec={resSpec} res={mopt.resolution} bind:value={rs} id="cmp-res" disabled={busy} /></div>
+        <div class="fld wide"><ResolutionPicker spec={resSpec} res={mopt.resolution} bind:value={rs} id="cmp-res" disabled={busy} onuser={(w) => { if (w === 'aspect') aspectTouched = true; }} /></div>
       {:else if sizes.length}
         <label class="fld"><span>Size</span><select class="input" bind:value={mp.size}>{#each sizes as s}<option value={s.v}>{s.label}</option>{/each}</select></label>
       {/if}

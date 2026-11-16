@@ -76,10 +76,17 @@ export function howMade(a: any): string {
   if (!r) return '';
   const from = r.from?.w && r.from?.h ? `${r.from.w}×${r.from.h}` : '';
   if (r.variant === 'original') return 'The model’s own result, as it came out.';
-  if (r.method === 'seedvr2') return `Made at ${from || 'the model’s size'}, then enlarged with SeedVR2 AI upscaling.`;
+  if (r.method === 'seedvr2') return `Made at ${from || 'the model’s size'}, then enlarged with AI upscaling.`;
   if (r.scaling === 'up_plain') return `Made at ${from || 'the model’s size'}, then resized (no new detail).`;
   if (r.scaling === 'down') return `Made at ${from || 'the model’s size'}, then scaled down.`;
   if (r.scaling === 'trim') return `Made natively${from ? ` at ${from}` : ''}; a sliver at the edge was trimmed to fit the shape.`;
   if (r.scaling === 'fit') return `Made natively${from ? ` at ${from}` : ''}; adjusted by less than 3 % to the exact size.`;
   return 'Made natively at this size.';
+}
+
+/** The one of the four shapes closest to a picture's own shape: what a picture that is edited or animated starts from, so nothing is trimmed or extended until the person asks. */
+export function nearestAspect(w?: number | null, h?: number | null): string | null {
+  if (!w || !h) return null;
+  const shapes: [string, number][] = [['16:9', 16 / 9], ['9:16', 9 / 16], ['4:3', 4 / 3], ['1:1', 1]];
+  return shapes.reduce((best, s) => (Math.abs(Math.log(w / h / s[1])) < Math.abs(Math.log(w / h / best[1])) ? s : best))[0];
 }

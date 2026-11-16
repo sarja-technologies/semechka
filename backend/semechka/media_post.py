@@ -202,12 +202,12 @@ def ai_for(st, s, kind: str, backend_id: str) -> dict:
     """What AI enlarging is available for pictures/videos of this backend (cheap, used for the page and to plan)."""
     if kind == "video":
         v = video_upscaler(st, s, backend_id)
-        return {"available": bool(v), "name": "SeedVR2", "multiplier": bool(v and v["scale"]), "max_scale": v["max_scale"] if v else None}
+        return {"available": bool(v), "name": "", "multiplier": bool(v and v["scale"]), "max_scale": v["max_scale"] if v else None}
     from . import opensfield_upscale as ou
     c = ou._CAPS.get("value") or {}
     e = ou.engine_info(c, "seedvr2") if c else None
     # unknown yet (never asked): assume it is there, the real answer comes when the work starts and the result is labelled by what really happened
-    return {"available": True if not c else bool(c.get("reachable") and e and e.get("ready")), "name": "SeedVR2", "multiplier": True, "max_scale": media_res.MAX_AI_FACTOR}
+    return {"available": True if not c else bool(c.get("reachable") and e and e.get("ready")), "name": "", "multiplier": True, "max_scale": media_res.MAX_AI_FACTOR}
 
 
 # ---- entry from media_svc ----------------------------------------------------------------------------------------------------

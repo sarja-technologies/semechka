@@ -42,7 +42,7 @@
       s.edit((x) => { x.finish = { quality: q, aspect: a, enhance_2k: z }; x.aspect = a === '4:3' ? { id: 'custom', w: 4, h: 3 } : { id: a, w: ASPECTS.find((e) => e.id === a)?.w ?? null, h: ASPECTS.find((e) => e.id === a)?.h ?? null }; x.size = { native: null, output: null }; });
     });
   });
-  const finHow = (m?: string) => (m === 'up_ai' ? 'AI upscale (SeedVR2)' : m === 'up_plain' ? 'resized, no new detail' : m === 'down' ? 'scaled down' : m ? 'native, nothing scaled' : '');
+  const finHow = (m?: string) => (m === 'up_ai' ? 'AI upscale' : m === 'up_plain' ? 'resized, no new detail' : m === 'down' ? 'scaled down' : m ? 'native, nothing scaled' : '');
   function otherSize() { s.edit((x) => { x.finish = null; }); }
   function backToQuality() { s.edit((x) => { x.finish = { quality: '1080p', aspect: '16:9', enhance_2k: false }; x.aspect = { id: '16:9', w: 16, h: 9 }; x.size = { native: null, output: null }; }); }
 

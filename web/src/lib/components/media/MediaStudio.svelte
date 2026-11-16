@@ -14,7 +14,7 @@
   import MediaAssetPicker from '$lib/components/media/MediaAssetPicker.svelte';
   import MediaThumb from '$lib/components/media/MediaThumb.svelte';
   import ResolutionPicker from '$lib/components/media/ResolutionPicker.svelte';
-  import { defaultRes, planFor, resParams, type ResState } from '$lib/media/resolution';
+  import { defaultRes, nearestAspect, planFor, resParams, type ResState } from '$lib/media/resolution';
   import { Upload, precheck } from '$lib/media/upload.svelte';
   import { planDuration } from '$lib/media/duration';
   import { handoff } from '$lib/media/handoff.svelte';
@@ -56,6 +56,9 @@
   // quality + aspect ratio (+ 2K): the same choice on every screen; the Experimental screens keep the model's own raw sizes instead
   let rs = $state<ResState>(defaultRes(null)), rsSet = false;
   $effect(() => { const r = opts?.resolution; if (r && !rsSet) { rsSet = true; rs = defaultRes(r); } });
+  // a picture to edit or animate sets the starting shape to its own (until the person chooses another), so nothing is trimmed or extended by surprise
+  let aspectTouched = false;
+  $effect(() => { const a = nearestAspect(ref?.width, ref?.height); if (a && !aspectTouched) rs.aspect = a; });
   const useRes = $derived(!advanced && !!opts?.resolution && !!model?.resolution);
   const rplan = $derived(useRes ? planFor(model?.resolution, rs) : undefined);
   const dplan = $derived(kind === 'video' && model?.duration ? planDuration(secs, model.duration, { fps, maxSeconds: vmax }) : null);
@@ -129,7 +132,7 @@
       </div>
 
       {#if useRes && opts?.resolution}
-        <div class="field"><ResolutionPicker spec={opts.resolution} res={model?.resolution} bind:value={rs} id="st-res" /></div>
+        <div class="field"><ResolutionPicker spec={opts.resolution} res={model?.resolution} bind:value={rs} id="st-res" onuser={(w) => { if (w === 'aspect') aspectTouched = true; }} /></div>
       {:else if kind === 'image' && sizes.length}
         <div class="field">
           <label for="st-size">Shape</label>

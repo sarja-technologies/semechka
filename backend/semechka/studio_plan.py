@@ -277,7 +277,7 @@ def _finish_note(nat, req, twok, sc: str, sc_top: str, ai: bool) -> str:
     """media_res.describe, except that a big enlargement without AI is not called slight."""
     from . import media_res
     if ai or sc != "up_plain":
-        return media_res.describe(nat, req, twok, sc, sc_top, ai, "SeedVR2")
+        return media_res.describe(nat, req, twok, sc, sc_top, ai, "")
     n, t = f"{nat[0]}×{nat[1]}", f"{req[0]}×{req[1]}"
     big = max(req[0] / nat[0], req[1] / nat[1]) > 1.05
     base = f"Made at {n}; {t} is that picture {'enlarged' if big else 'resized slightly'} by ordinary resizing, which adds size but no new detail."

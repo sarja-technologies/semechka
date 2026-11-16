@@ -203,7 +203,11 @@ test('8 reordering decides which picture is edited and which are references', as
   await page.getByRole('button', { name: /^Edit picture/ }).click();
   await expect(page.locator('figure.res img')).toBeVisible({ timeout: 30_000 });
   const s = (await subs(page)).at(-1);
-  expect(s.pictures[0].sha256).toBe(sha(F.b)); expect(s.pictures[1].sha256).toBe(sha(F.a));
+  // order: the JPEG (portrait-b) is the picture to change, the PNG (portrait-a) the reference. The reference goes as it is; the picture to change is first brought to the shape asked for
+  // (500×700 starts at 9:16 and a fifth of it is trimmed), so its bytes are no longer the file's own (docs/RESOLUTION.md, 'A picture the person supplies').
+  expect(s.pictures[0].mime).toBe('image/jpeg'); expect(s.pictures[1].mime).toBe('image/png');
+  expect(s.pictures[1].sha256).toBe(sha(F.a));
+  expect(s.pictures[0].sha256).not.toBe(sha(F.b));
 });
 
 test('9 iPhone Photo in the chat: only with Picture selected, 9:16 720x1280, the shared prompt builder, the routed model, clearly labelled', async ({ page }) => {

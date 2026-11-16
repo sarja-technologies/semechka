@@ -169,7 +169,7 @@ def classify(native: tuple[int, int], out: tuple[int, int], kind: str) -> tuple[
     return "up_ai", factor
 
 
-def plan(kind: str, caps: dict, quality: str | None, aspect: str | None, enhance_2k: bool = False, *, ai: bool = True, ai_name: str = "SeedVR2") -> dict:
+def plan(kind: str, caps: dict, quality: str | None, aspect: str | None, enhance_2k: bool = False, *, ai: bool = True, ai_name: str = "") -> dict:
     """The page's and the server's view of one choice. ``ai``: whether an AI upscaler is available for this kind (changes the wording and the method only)."""
     q, a = parse(quality, aspect)
     tgt = target_size(a, q)
@@ -192,7 +192,7 @@ def plan(kind: str, caps: dict, quality: str | None, aspect: str | None, enhance
     nat = native_for(caps, a, q)
     if nat is None:
         names = sorted({f"{w}×{h}" for w, h in (caps.get("sizes") or [])})
-        out.update(supported=False, reason=f"This model cannot make {a} ({ASPECTS[a][0].lower()}) pictures"
+        out.update(supported=False, reason=f"This model cannot make {a} ({ASPECTS[a][0].lower()}) {'videos' if kind == 'video' else 'pictures'}"
                    + (f"; the shapes it makes are {', '.join(names[:8])}." if names else "."))
         return out
     top = twok or tgt
@@ -208,7 +208,7 @@ def plan(kind: str, caps: dict, quality: str | None, aspect: str | None, enhance
 def describe(nat, tgt, twok, sc_t: str, sc_top: str, ai: bool, ai_name: str) -> str:
     n = f"{nat[0]}×{nat[1]}"
     t = f"{tgt[0]}×{tgt[1]}"
-    how_ai = f"AI upscaling ({ai_name})" if ai else "ordinary resizing (no new detail)"
+    how_ai = ("AI upscaling" + (f" ({ai_name})" if ai_name else "")) if ai else "ordinary resizing (no new detail)"
     if twok:
         z = f"{twok[0]}×{twok[1]}"
         base = {"exact": f"Made natively at {t}", "trim": f"Made natively at {n}, trimmed to {t}", "fit": f"Made natively at {n}, adjusted to {t}"}.get(sc_t, f"Made at {n}, then {t} comes from {how_ai}")
