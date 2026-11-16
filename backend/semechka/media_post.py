@@ -517,7 +517,8 @@ async def _enhance_image(st, job_id: str, src: Path, tmp: Path, fp: dict) -> Pat
     caps = await ou.capabilities()
     eng = ou.engine_info(caps, "seedvr2")
     if not caps.get("configured") or not caps.get("reachable") or not eng or not eng.get("ready"):
-        raise _EnhanceFailed(caps.get("reason") or "AI upscaling is not ready on the Spark.")
+        log.info("picture upscaler unavailable: %s", caps.get("reason"))
+        raise _EnhanceFailed("AI upscaling is not available on this server right now.")
     data = src.read_bytes()
     big = top["w"] * top["h"] > 24_000_000
     fmt = "JPEG" if (src.suffix.lower() in (".jpg", ".jpeg") or big) else "PNG"

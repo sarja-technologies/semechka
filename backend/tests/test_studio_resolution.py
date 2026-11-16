@@ -113,5 +113,5 @@ def test_the_plan_promises_ai_only_when_the_engine_has_it():
     spec = {"frame": {"aspect": "16:9", "treatment": "crop"}, "resolution": {"preset": "1080p", "enhance_2k": True}}
     with_ai = sp.plan(src, spec, lim, ai=True)["output"]["finish"]
     no_ai = sp.plan(src, spec, lim, ai=False)["output"]["finish"]
-    assert with_ai["ai"] and with_ai["scaling"] == "up_ai" and "SeedVR2" in with_ai["note"] and with_ai["twok"] == {"width": 2560, "height": 1440}
+    assert with_ai["ai"] and with_ai["scaling"] == "up_ai" and "AI upscaling" in with_ai["note"] and with_ai["twok"] == {"width": 2560, "height": 1440}
     assert not no_ai["ai"] and no_ai["scaling"] == "up_plain" and "SeedVR2" not in no_ai["note"]
