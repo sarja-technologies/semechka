@@ -393,6 +393,7 @@ Never start a second heavy job while one runs; `wait_job` for it, or `cancel_job
 ## Plain video models (text or image to video)
 `generate_video` with `{"model": "<id>", "prompt": "...", "inputs": {"width": 512, "height": 320, "seconds": 4}, "out": "artifacts/clip.mp4"}`. Give the length in **seconds**: the server picks the nearest length the model supports at its own frame rate (`list_models` shows each video model's `duration` limits). `frames` and `fps` still work for exact control.
 Use only sizes and frame counts the model lists (`list_models` shows its limits). To animate a picture add `"start_image": "path/in/work.png"` to `inputs`.
+**Reference pictures** (MiniMax H3 reference-to-video): add `"reference_images": ["a.png", "b.png", ...]` to `inputs` (1 to 9 files in /work; `list_models` shows how many the model takes in its `references`). The model sees them as `<Picture 1>`, `<Picture 2>` ... in the order given, so name them in the prompt, e.g. `"<Picture 1> walks through <Picture 2> wearing the coat from <Picture 3>"` (the words "Image 1" are understood too). A picture the prompt never names may be ignored by the model. `start_image` (a first frame) and `reference_images` cannot be used together; every file is sent or the call is refused.
 
 ## OpenJutsu profile (replace the main person of a video)
 Use the profile model (its `profile` field is set) with your files in /work:

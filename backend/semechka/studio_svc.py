@@ -309,14 +309,16 @@ async def project_json(st, s, user, p: StudioProject, *, summary: bool = False) 
     return out
 
 
-def create_project(st, s, user, source_asset: str, title: str | None) -> StudioProject:
-    spec = normalize_spec(st, s, user.id, {"source_asset": source_asset})
+def create_project(st, s, user, source_asset: str | None, title: str | None) -> StudioProject:
+    """A project starts from a source video, or from nothing for an operation that makes a video from pictures and words (reference to video)."""
+    spec = normalize_spec(st, s, user.id, {"source_asset": source_asset} if source_asset else {})
     if not spec["source_asset"]:
-        raise StudioError(422, "invalid", "Choose a source video.")
-    name = _text(title, "The title", 120)
-    if not name:
-        a = s.get(MediaAsset, spec["source_asset"])
-        name = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", media_lib.display_name(media_lib.meta_of(st, a), "video", a.id)) or "Untitled project"
+        name = _text(title, "The title", 120) or "Reference to video"
+    else:
+        name = _text(title, "The title", 120)
+        if not name:
+            a = s.get(MediaAsset, spec["source_asset"])
+            name = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", media_lib.display_name(media_lib.meta_of(st, a), "video", a.id)) or "Untitled project"
     p = StudioProject(user_id=user.id, title_enc=st.vault.encrypt(name, "media"), spec_enc=_enc(st, spec), state_enc=_enc(st, {"jobs": []}))
     s.add(p)
     s.flush()
@@ -396,28 +398,65 @@ def pick_profile_model(st, s, principal, spec: dict):
     return None, None, None
 
 
+def no_video_mode(prof: dict | None, spec: dict) -> dict | None:
+    """The chosen mode when it makes a video from pictures and words alone (the engine says needs.video = false), else None."""
+    mode = mode_table(prof).get(spec.get("mode")) if prof else None
+    return mode if mode and (mode.get("needs") or {}).get("video") is False else None
+
+
+def virtual_source(spec: dict) -> dict:
+    """The stand-in 'source' of a mode that takes no video: a frame of the chosen shape, so the same plan computes the size the model works at and how the
+    result reaches the size that was asked for. Nothing is read, prepared or sent."""
+    f = spec.get("frame") or {}
+    ratio = f.get("ratio") if f.get("aspect") == "custom" else studio_plan.ASPECTS.get(f.get("aspect") or "")
+    ratio = ratio if isinstance(ratio, (int, float)) and 0.2 <= ratio <= 5 else 16 / 9
+    w, h = (1920, studio_plan.even(1920 / ratio)) if ratio >= 1 else (studio_plan.even(1920 * ratio), 1920)
+    secs = (spec.get("settings") or {}).get("seconds")
+    return {"id": None, "width": w, "height": h, "duration": float(secs) if isinstance(secs, (int, float)) and not isinstance(secs, bool) and secs > 0 else 2.5,
+            "rotation": 0, "fps": 24, "audio": False, "vcodec": "h264", "acodec": None, "mime": "video/mp4"}
+
+
 async def build_plan(st, s, user, spec: dict, *, estimate: bool = True) -> dict:
     """The plan for a spec plus the things the caller needs next ({"plan", "source", "model", "backend", "profile"}). No side effects (key frames are cached)."""
-    if not spec.get("source_asset"):
-        raise StudioError(422, "invalid", "Choose a source video first.")
-    a = asset_facts(st, s, user.id, spec["source_asset"], "video", "The source video")
-    meta = media_lib.meta_of(st, a)
-    media = meta.get("media") or {}
     principal = services.load_principal(s, user)
     m, b, prof = pick_profile_model(st, s, principal, spec)
+    nov = no_video_mode(prof, spec)
+    if nov is not None or not spec.get("source_asset"):
+        if nov is None:
+            raise StudioError(422, "invalid", "Choose a source video first.")
+        a, facts = None, None
+        src = virtual_source(spec)
+    else:
+        a = asset_facts(st, s, user.id, spec["source_asset"], "video", "The source video")
+        meta = media_lib.meta_of(st, a)
+        media = meta.get("media") or {}
+        src = {"id": a.id, "width": a.width, "height": a.height, "duration": a.duration, "rotation": media.get("rotation"), "fps": media.get("fps"),
+               "audio": bool(media.get("audio")), "vcodec": media.get("codec"), "acodec": media.get("audio_codec"), "mime": a.mime}
+        facts = None
+        if src["rotation"] is None:  # an upload from before rotation was recorded
+            facts = await source_facts(st, a)
+            src["rotation"] = facts["rotation"]
     limits = (prof or {}).get("limits")
-    src = {"id": a.id, "width": a.width, "height": a.height, "duration": a.duration, "rotation": media.get("rotation"), "fps": media.get("fps"),
-           "audio": bool(media.get("audio")), "vcodec": media.get("codec"), "acodec": media.get("audio_codec"), "mime": a.mime}
-    facts = None
-    if src["rotation"] is None:  # an upload from before rotation was recorded
-        facts = await source_facts(st, a)
-        src["rotation"] = facts["rotation"]
     from . import media_post
     ai = bool(media_post.ai_for(st, s, "video", b.id)["available"]) if b is not None else True      # does this engine have an AI video upscaler (said in the plan's words)
     pln = studio_plan.plan(src, spec, limits, ai=ai)
-    if pln["trim"].get("needs_keyframes"):
+    if pln["trim"].get("needs_keyframes") and a is not None:
         facts = facts or await source_facts(st, a)
         pln = studio_plan.plan(src, spec, limits, keyframes=facts["keyframes"], ai=ai)
+    if nov is not None:
+        pln["prepare"] = {"mode": "none", "ops": {}, "key": None}
+        pln["no_video"] = True
+        shapes = [str(v) for v in ((prof or {}).get("inputs_schema", {}).get("aspect") or {}).get("values", [])]
+        asp = (spec.get("frame") or {}).get("aspect") or "original"
+        if shapes and asp not in ("original", *shapes):
+            pln["errors"].append(f"{nov.get('label') or 'This'} makes {', '.join(shapes)}; choose one of those shapes.")
+        mx = (limits or {}).get("max_seconds")
+        secs = (spec.get("settings") or {}).get("seconds")
+        if mx and isinstance(secs, (int, float)) and not isinstance(secs, bool) and secs > float(mx):
+            pln["errors"].append(f"{nov.get('label') or 'This'} makes at most {float(mx):g} seconds; you asked for {float(secs):g}.")
+    why = subject_problem(spec, prof, mode_table(prof).get(spec.get("mode")))
+    if why:
+        pln["errors"].append(why)
     if estimate and pln.get("processing") and m is not None and b is not None and not pln["errors"]:
         await _estimate(st, b, m, pln, spec)
     return {"plan": pln, "source": a, "model": m, "backend": b, "profile": prof}
@@ -458,6 +497,8 @@ async def prepare(st, s, user, spec: dict) -> dict:
     pln, a = r["plan"], r["source"]
     if pln["errors"]:
         raise StudioError(422, "plan_errors", " ".join(pln["errors"]), {"plan": pln})
+    if a is None:           # an operation that takes no video has nothing to prepare
+        return {"task": None, "reused": True, "asset": None, "identity": True, "plan": pln}
     if pln["prepare"]["mode"] == "none":
         return {"task": None, "reused": True, "asset": media_lib.asset_json(st, a), "identity": True, "plan": pln}
     key = pln["prepare"]["key"]
@@ -506,6 +547,31 @@ def slim_validated(v) -> dict | None:
     return {k: v[k] for k in ("at", "job", "subject_kind") if isinstance(v, dict) and k in v} or None
 
 
+def subject_limit(prof: dict | None, mode: dict | None) -> dict | None:
+    """How long the subject description may be for this mode on this engine: the smallest limit among the engine inputs that receive the text.
+    -> {"max_length": 120, "keys": ["target", "prompt"], "label": "What to replace"} or None when nothing receives the text or no limit is published."""
+    if not prof or not mode:
+        return None
+    schema = prof.get("inputs_schema") or {}
+    op = mode.get("operation")
+    keys = [k for k in TEXT_KEYS.get(op, ()) if k in schema and (not schema[k].get("operations") or op in schema[k]["operations"])]
+    lims = [(media_svc.text_limit(schema[k]), k) for k in keys if schema[k].get("max_length")]
+    if not lims:
+        return None
+    n, k = min(lims)
+    return {"max_length": n, "keys": keys, "label": media_svc.field_name(k, schema[k])}
+
+
+def subject_problem(spec: dict, prof: dict | None, mode: dict | None) -> str | None:
+    """A plain sentence when the described subject is longer than the engine takes for this mode, else None. Never shortens anything."""
+    lim = subject_limit(prof, mode)
+    text = ((spec.get("subject") or {}).get("text") or "").strip()
+    if lim and len(text) > lim["max_length"]:
+        return (f"The description of the subject is {len(text)} characters; {mode.get('label') or 'this operation'} takes up to {lim['max_length']} "
+                f"(the model looks for it in the video). Shorten it by {len(text) - lim['max_length']}.")
+    return None
+
+
 def editing_rows(st, s, principal):
     return [(m, b, pr) for m, b in services.accessible_models(s, principal, st, "video") if (pr := media_svc.profile_info(m))]
 
@@ -548,6 +614,7 @@ def capabilities(st, s, principal) -> dict:
             mrow["models"].append({"model_id": m.id, "alias": m.alias, "family": entry["family"], "status": status, "reason": reason,
                                    "needs": mode.get("needs"), "reference_policy": ((prof.get("reference_policy") or {}).get(mode.get("operation"))),
                                    "limits": prof.get("limits"), "subject_selection": prof.get("subject_selection"), "operations": prof.get("operations") or [],
+                                   "subject_limit": subject_limit(prof, mode),
                                    "validated": slim_validated(mode.get("validated"))})
             if status in ("ready", "experimental"):
                 entry["modes"].append(mid)
@@ -642,9 +709,17 @@ def build_inputs(spec: dict, mode: dict, prof: dict, plan: dict, sent: list[dict
         if op == "advanced_swap":
             lines = [(r["label"] or text) for r in sent] if sent else [text]
             if keys:
-                inputs["roles"] = "\n".join(lines)[:int(schema["roles"].get("max_length", 800))]
+                joined = "\n".join(lines)
+                lim_ = media_svc.text_limit(schema["roles"])
+                if len(joined) > lim_:
+                    raise StudioError(422, "subject_too_long", f"{media_svc.field_name('roles', schema['roles'])} (the labels of your pictures, one per line) come to {len(joined)} characters; "
+                                                                  f"this takes up to {lim_}. Shorten the labels or the description by {len(joined) - lim_}.")
+                inputs["roles"] = joined
                 sent_fields.append("text")
         elif keys:
+            why = subject_problem({"subject": {"text": text}}, prof, mode)
+            if why:
+                raise StudioError(422, "subject_too_long", why)
             for k in keys:
                 inputs[k] = text
             sent_fields.append("text")
@@ -677,6 +752,10 @@ def build_inputs(spec: dict, mode: dict, prof: dict, plan: dict, sent: list[dict
         inputs["resolution"] = f"{edge}p"      # said both ways so the engine's default size can never disagree with the plan
     if "short_edge" not in schema and not named:
         raise StudioError(422, "no_size", f"This engine cannot be told to work at {edge}p.")
+    if needs.get("video") is False and "aspect" in schema:
+        asp = (spec.get("frame") or {}).get("aspect") or "original"
+        if asp in [str(v) for v in schema["aspect"].get("values", [])]:
+            inputs["aspect"] = asp
     if "accept_experimental" in schema and (mode_status_ == "experimental" or accepted):
         inputs["accept_experimental"] = True
     for k, v in (spec.get("settings") or {}).items():
@@ -697,8 +776,6 @@ async def generate(st, s, user, project: StudioProject, body: dict) -> dict:
             pr.spec_enc = _enc(st, spec)
             pr.updated_at = max(time.time(), pr.updated_at + 1e-3)
     accepted = bool(body.get("accept_experimental", spec.get("accept_experimental")))
-    if not spec.get("source_asset"):
-        raise StudioError(422, "invalid", "Choose a source video first.")
     if not spec.get("model"):
         raise StudioError(422, "no_model", "Choose a model first.")
     if not spec.get("mode"):
@@ -777,7 +854,7 @@ async def generate(st, s, user, project: StudioProject, body: dict) -> dict:
     accounting = {"sent_to_engine": sent, "not_used": not_used, "subject": subject_acc, "operation": op, "mode": spec["mode"],
                   "inputs_sent": {k: v for k, v in clean.items()}}
     studio = {"version": 1, "project_id": project.id, "mode": spec["mode"], "operation": op, "subject": spec["subject"],
-              "references": spec["references"], "prepared_asset": prepared.id if prepared is not None else None, "source_asset": spec["source_asset"],
+              "references": spec["references"], "prepared_asset": prepared.id if prepared is not None else None, "source_asset": spec["source_asset"] if needs_video else None,
               "requested_output": pln["output"]["requested"], "plan": pln, "accounting": accounting, "model": m.id}
     res = resolution_block(spec, pln)
     s.commit()

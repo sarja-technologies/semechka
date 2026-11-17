@@ -551,6 +551,8 @@ class GenIn(BaseModel):
     attachments: list[str] = Field(default_factory=list, max_length=10)  # ids from POST /attachments, or ma_ results
     media: dict | None = None  # image/video parameters (width, height, steps, frames, fps, seed, negative_prompt...)
     source_id: str | None = None  # image/video: the picture to edit or animate (an attachment or a generated image)
+    # video: pictures that are REFERENCES (reference-to-video), in the order shown: <Picture 1> .. <Picture N> in the prompt. Not combined with source_id (a first frame).
+    references: list[str] = Field(default_factory=list, max_length=12)
     # image: the shared "iPhone Photo" preset (Imajutsu's prompt builder, 9:16, routed wording); the other attachments are reference pictures
     preset: Literal["iphone_photo"] | None = None
     scenes: list[str] = Field(default_factory=list, max_length=12)
@@ -1028,6 +1030,7 @@ async def _generate_media(ctx: Ctx, c: Conversation, body: GenIn, regenerate: Me
         old = s.get(MediaJob, (regenerate.meta or {}).get("job_id") or "")
         source_id = (regenerate.meta or {}).get("source")
         ref_ids = list((regenerate.meta or {}).get("refs") or [])
+        as_refs = bool((regenerate.meta or {}).get("ref_mode"))
         preset = ((regenerate.meta or {}).get("preset") or {})
         preset_id, scenes = body.preset or preset.get("id"), list(body.scenes or preset.get("scenes") or [])
         if body.media is not None:
@@ -1043,6 +1046,19 @@ async def _generate_media(ctx: Ctx, c: Conversation, body: GenIn, regenerate: Me
         source_id = body.source_id or next(iter(pics), None)
         # every other picture of the message goes along as a reference picture (kind image only; the model must take them)
         ref_ids = [i for i in dict.fromkeys(pics) if i != source_id] if kind == "image" else []
+        as_refs = False
+        if kind == "video":
+            # video: the pictures are EITHER a first frame (one picture) OR references for reference-to-video (all of them, in order). None is dropped.
+            want = [i for i in dict.fromkeys(body.references) if i.startswith(("at_", "ma_"))]
+            if body.references and len(want) != len(body.references):
+                raise HTTPException(422, {"code": "invalid", "message": "A reference picture is not valid."})
+            allp = list(dict.fromkeys(pics))
+            if not want and len(allp) >= 2:
+                want = allp
+            if want:
+                if body.source_id and body.source_id not in want:
+                    raise HTTPException(422, {"code": "invalid", "message": "A first frame and reference pictures cannot be combined: use one or the other."})
+                as_refs, ref_ids, source_id = True, want, None
         preset_id, scenes = body.preset, list(body.scenes)
         media_in = dict(body.media or {})
         model_id = body.model_id
@@ -1054,7 +1070,18 @@ async def _generate_media(ctx: Ctx, c: Conversation, body: GenIn, regenerate: Me
     if preset_id and (source_id or ref_ids):
         raise HTTPException(422, {"code": "unsupported", "message": "iPhone Photo makes a new picture from words; it does not use attached pictures. "
                                                                     "Remove them or switch the preset off."})
-    if source_id:
+    if kind == "video" and as_refs:
+        cap = media_svc.video_ref_cap(m)
+        if cap < 1:
+            raise HTTPException(422, {"code": "unsupported", "message": f"{m.alias} cannot use reference pictures. Choose a model that can (for example MiniMax H3), or attach one starting picture."})
+        if len(ref_ids) > cap:
+            raise HTTPException(422, {"code": "too_many_pictures", "message": f"{m.alias} takes at most {cap} reference pictures; {len(ref_ids)} are attached. Remove {len(ref_ids) - cap}."})
+        for rid in ref_ids:
+            got = chat_svc.load_source(st, s, ctx.user.id, rid)
+            if got is None or got[0]["kind"] != "image":
+                raise HTTPException(404, {"code": "not_found", "message": "A reference image was not found."})
+            refs.append(got)
+    elif source_id:
         src = chat_svc.load_source(st, s, ctx.user.id, source_id)
         if src is None or src[0]["kind"] != "image":
             raise HTTPException(404, {"code": "not_found", "message": "The source image was not found."})
@@ -1095,6 +1122,10 @@ async def _generate_media(ctx: Ctx, c: Conversation, body: GenIn, regenerate: Me
         atts = _claim(ctx, body.attachments, c)
         if source_id and source_id not in [a["id"] for a in atts]:
             atts += _claim(ctx, [source_id], c)
+        if as_refs:
+            miss = [r for r in ref_ids if r not in [a["id"] for a in atts]]
+            if miss:
+                atts += _claim(ctx, miss, c)
         um = _new_user_message(ctx, c, parent, prompt, [a["id"] for a in atts], kind)
         if preset_meta:  # so editing the message later keeps the preset
             um.meta = {**(um.meta or {}), "preset": {"id": preset_meta["id"], "scenes": preset_meta["scenes"]}}
@@ -1105,6 +1136,8 @@ async def _generate_media(ctx: Ctx, c: Conversation, body: GenIn, regenerate: Me
         meta["source"] = source_id
     if ref_ids:
         meta["refs"] = ref_ids
+    if as_refs:
+        meta["ref_mode"] = True
     if preset_meta:
         meta["preset"] = {"id": preset_meta["id"], "label": preset_meta["label"], "scenes": preset_meta["scenes"]}
     am = Message(conversation_id=c.id, parent_id=parent_id, role="assistant", kind=kind, model_id=m.id, status="pending",
@@ -1128,8 +1161,11 @@ async def _generate_media(ctx: Ctx, c: Conversation, body: GenIn, regenerate: Me
             params["reference_image" if kind == "image" else "start_image"] = ref
             if refs:  # the engine numbers the pictures in the order it receives them: the source first
                 params["extra_references"] = [await ad.media_upload(d[1], d[0]["mime"], f"reference-{n + 2}." + d[0]["mime"].split("/")[-1]) for n, d in enumerate(refs)]
+        if as_refs:  # reference-to-video: every picture goes to the model, in the order shown (the engine names them <Picture 1> ..)
+            ad = adapter_for(b, st)
+            params["extra_references"] = [await ad.media_upload(d[1], d[0]["mime"], f"reference-{n + 1}." + d[0]["mime"].split("/")[-1]) for n, d in enumerate(refs)]
         await media_svc.submit(st, ctx.user, kind, m, b, params, True, expires, job_id=job_id, conversation_id=c.id,
-                               message_id=am_id)
+                               message_id=am_id, **({"extra_params": {"references": [{"image": n + 1, "asset": rid} for n, rid in enumerate(ref_ids)]}} if as_refs else {}))
     except AdapterError as e:
         am = s.get(Message, am_id)
         am.status, am.meta = "error", {**meta, "error": str(e)[:300]}

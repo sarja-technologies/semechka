@@ -188,6 +188,8 @@ def model_row(st, m: Model, b: Backend, info: dict, current: str | None) -> dict
             row["defaults"], row["limits"] = dfl, {k: v for k, v in lim.items() if k in ("steps", "min_side", "max_side", "multiple", "frames", "fps", "resolutions", "frame_step")}
             if mi.get("negative_prompt"):
                 row["negative_prompt"] = True
+            if kind == "video" and media_svc.video_ref_cap(m):
+                row["references"] = media_svc.video_ref_cap(m)       # reference_images: how many pictures it takes
             if "frames" in lim:                       # the length in seconds (what to ask for: "seconds"), at the model's own frame rate
                 from . import video_duration
                 row["duration"] = {k: v for k, v in video_duration.spec(lim, dfl).items() if k in ("fps", "min", "max", "step", "default", "options")}
@@ -740,14 +742,33 @@ def t_generate_video(tc, w: Wk, a: dict) -> ToolOut:
         params = media_svc.validate_params("video", m, body, vmax)
     except media_svc.ParamError as e:
         raise ToolError(str(e)) from None
+    ref_files: list[tuple[bytes, str, str]] = []
+    rels = inputs.get("reference_images")
+    if rels is not None:
+        if not isinstance(rels, list) or not rels or not all(isinstance(x, str) and x.strip() for x in rels):
+            raise ToolError("inputs.reference_images must be a list of 1 or more file paths in /work.")
+        if inputs.get("start_image"):
+            raise ToolError("Use start_image (one first frame) or reference_images (reference pictures), not both.")
+        cap = media_svc.video_ref_cap(m)
+        if cap < 1:
+            raise ToolError(f"{m.alias} cannot use reference pictures. Pick a model whose list_models entry shows references (for example MiniMax H3).")
+        if len(rels) > cap:
+            raise ToolError(f"{m.alias} takes at most {cap} reference pictures; {len(rels)} were given. Remove {len(rels) - cap}.")
+        name = name or w.container()
+        for rel in rels:
+            d, mime = _read_source(w, name, norm_path(rel, allow_empty=False), "inputs.reference_images", kinds=("image/",))
+            ref_files.append((d, mime, rel.rsplit("/", 1)[-1]))
     start = None
     if inputs.get("start_image"):
         name = name or w.container()
         start = _read_source(w, name, norm_path(str(inputs["start_image"]), allow_empty=False), "inputs.start_image", kinds=("image/",))
-    key = request_key("video", m.id, {**params, "out": out}, {"start": hashlib.sha256(start[0]).hexdigest()} if start else None)
+    key = request_key("video", m.id, {**params, "out": out}, {"start": hashlib.sha256(start[0]).hexdigest()} if start
+                      else {"refs": [hashlib.sha256(x[0]).hexdigest() for x in ref_files]} if ref_files else None)
     again = None if a_bool(a, "regenerate") else same_request(w, key)
     if again is not None:
         return again
+    if ref_files:
+        params["extra_references"] = [bridge(_upload(w, b, d, mime, nm), 180) for d, mime, nm in ref_files]
     if start:
         params["start_image"] = bridge(_upload(w, b, start[0], start[1], str(inputs["start_image"]).rsplit("/", 1)[-1]), 180)
     with scope(w) as (s, p, org, ws, sess):

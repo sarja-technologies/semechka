@@ -15,6 +15,7 @@ from .. import imajutsu_presets as presets
 from .. import imajutsu_svc as isvc
 from .. import media_lib, media_post, media_res, media_svc, services
 from ..adapters import AdapterError
+from ..backends_svc import adapter_for
 from ..deps import Ctx, current
 from ..media_models import MediaAsset, MediaJob
 from ..models import Backend, Model
@@ -72,7 +73,8 @@ def options(kind: str, ctx: Ctx = Depends(current)):
         models.append({"resolution": resolution, "id": m.id, "alias": m.alias, "display_name": display_name(m), "pinned": m.pinned, "external": services.is_external(m, b),
                        "description": (m.meta or {}).get("description"), "negative_prompt": bool(info.get("negative_prompt")),
                        "modes": info.get("modes") or [], "audio": bool(info.get("audio")),
-                       "references": int(info.get("references") or 0),
+                       "references": int(info.get("references") or 0), "mode_pictures": info.get("mode_pictures") or {},
+                       **({"ref_cap": media_svc.video_ref_cap(m)} if kind == "video" else {}),       # reference pictures a video model takes for reference-to-video (0 = none)
                        "schedulers": info.get("schedulers") or [], "limits": info.get("limits") or {},
                        "defaults": media_svc.option_defaults(kind, m, size, vmax),
                        **({"duration": media_svc.duration_spec(m, vmax)} if kind == "video" and media_svc.has_duration(m) else {}),
@@ -108,6 +110,8 @@ class JobIn(BaseModel):
     save: bool = True
     preset: Literal["iphone_photo"] | None = None  # image only: the shared preset (prompt builder, 9:16, routed wording); see preset_params
     scenes: list[str] = Field(default_factory=list, max_length=12)
+    # video: library pictures (ma_ ids) used as REFERENCES, in order: the model sees them as <Picture 1> .. <Picture N>. Models that cannot take that many refuse; none is dropped.
+    references: list[str] = Field(default_factory=list, max_length=12)
 
 
 def admit_job(ctx: Ctx, save: bool, kind: str) -> bool:
@@ -248,11 +252,30 @@ async def create_job(body: JobIn, ctx: Ctx = Depends(current)):
     req = body.model_dump()
     if body.preset:
         req, _meta = await preset_params(ctx, body.kind, m, body.prompt, req, body.scenes)
+    refs: list[tuple[dict, bytes]] = []
+    ref_ids = list(dict.fromkeys(body.references))
+    if ref_ids:
+        from .. import chat_svc
+        cap = media_svc.video_ref_cap(m) if body.kind == "video" else 0
+        if cap < 1:
+            raise HTTPException(422, {"code": "unsupported", "message": f"{m.alias} cannot use reference pictures." if body.kind == "video"
+                                      else "Reference pictures for a video are the only kind sent here."})
+        if len(ref_ids) > cap:
+            raise HTTPException(422, {"code": "too_many_pictures", "message": f"{m.alias} takes at most {cap} reference pictures; {len(ref_ids)} were sent. Remove {len(ref_ids) - cap}."})
+        for rid in ref_ids:
+            got = chat_svc.load_source(st, s, ctx.user.id, rid) if rid.startswith(("ma_", "at_")) else None
+            if got is None or got[0]["kind"] != "image":
+                raise HTTPException(422, {"code": "asset_missing", "message": "A reference picture is not a picture in your library."})
+            refs.append(got)
     params = check_params(ctx, body.kind, m, req)
     s.commit()  # release the request transaction before the service opens its own
     try:
+        if refs:
+            ad = adapter_for(b, st)
+            params["extra_references"] = [await ad.media_upload(d[1], d[0]["mime"], f"reference-{n + 1}." + d[0]["mime"].split("/")[-1]) for n, d in enumerate(refs)]
         jid = await media_svc.submit(st, ctx.user, body.kind, m, b, params, save,
-                                     time.time() + days * 86400 if days and days > 0 else None)
+                                     time.time() + days * 86400 if days and days > 0 else None,
+                                     **({"extra_params": {"references": [{"image": n + 1, "asset": rid} for n, rid in enumerate(ref_ids)]}} if refs else {}))
     except AdapterError as e:
         raise _backend_error(e) from e
     await media_svc.refresh(st, jid)

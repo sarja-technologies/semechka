@@ -76,7 +76,7 @@ def capabilities(ctx: Ctx = Depends(current)):
 
 # ---- projects ----------------------------------------------------------------------------------------------------------------------
 class ProjectIn(BaseModel):
-    source_asset: str
+    source_asset: str | None = None      # absent for an operation that makes a video from pictures and words alone (reference to video)
     title: str | None = Field(default=None, max_length=200)
 
 

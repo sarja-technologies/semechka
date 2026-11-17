@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from pathlib import Path
@@ -73,6 +74,20 @@ def clean_text(v) -> str:
 
 def media_info(m: Model) -> dict:
     return (m.meta or {}).get("media") or {}
+
+
+def video_ref_cap(m: Model) -> int:
+    """How many reference pictures a plain video model takes for reference-to-video (its ``r2v`` mode), from what the engine published: 0 = none."""
+    info = media_info(m)
+    if "r2v" not in (info.get("modes") or []):
+        return 0
+    n = (info.get("mode_pictures") or {}).get("r2v")
+    if not isinstance(n, int) or isinstance(n, bool):
+        n = info.get("references")
+    return max(0, min(int(n), MAX_VIDEO_REFS)) if isinstance(n, int) and not isinstance(n, bool) else 0
+
+
+MAX_VIDEO_REFS = 9           # MiniMax H3 Ref2VA: nine pictures (the ComfyUI node's own limit); a model may take fewer
 
 
 def _clamp(v, lo, hi):
@@ -238,6 +253,42 @@ def profile_info(m: Model) -> dict | None:
     return media_info(m).get("profile")
 
 
+def _operation(prof: dict, schema: dict, inputs: dict) -> str | None:
+    op = inputs.get("operation") or (schema.get("operation") or {}).get("default")
+    if op:
+        return str(op)
+    ops = (prof.get("capabilities") or {}).get("operations") or prof.get("operations") or []
+    return str(ops[0]) if len(ops) == 1 else None
+
+
+def _ref_cap(prof: dict, schema: dict, inputs: dict) -> int | None:
+    """How many reference pictures the engine really uses for this operation (its published reference_policy), or None when it does not say."""
+    pol = (prof.get("reference_policy") or {}).get(_operation(prof, schema, inputs) or "")
+    v = pol.get("active_max") if isinstance(pol, dict) else None
+    return int(v) if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+
+
+def _op_words(prof: dict, schema: dict, inputs: dict) -> str:
+    op = _operation(prof, schema, inputs) or "this"
+    return "Reference to video" if op == "reference_video" else op.replace("_", " ").capitalize()
+
+
+def field_name(name: str, spec: dict | None) -> str:
+    """The words a person knows an engine input by: its published label without the "(operation)" hint, or the key."""
+    label = str((spec or {}).get("label") or "").strip()
+    label = re.sub(r"\s*\([^)]*\)\s*$", "", label).strip() or name.replace("_", " ")
+    return label[:1].upper() + label[1:]
+
+
+def too_long_message(name: str, spec: dict | None, n: int, limit: int) -> str:
+    """"Who is replaced is 134 characters; this takes up to 120. Shorten it by 14." (the field in the engine's own words, never the bare key)."""
+    return f"{field_name(name, spec)} is {n} characters; this takes up to {limit}. Shorten it by {n - limit}."
+
+
+def text_limit(spec: dict | None) -> int:
+    return min(int((spec or {}).get("max_length", PROMPT_MAX)), PROMPT_MAX)
+
+
 def validate_profile_inputs(m: Model, inputs: dict, files: dict[str, list[tuple[str, int]]], max_bytes: int) -> dict:
     """Check a profile request against the schema THE ENGINE published for it (the engine validates again): returns the plain inputs.
     ``files`` maps an input name to [(mime, size)]. A profile that is not ready is refused with the engine's own reason."""
@@ -267,6 +318,11 @@ def validate_profile_inputs(m: Model, inputs: dict, files: dict[str, list[tuple[
                 raise ParamError(f"'{name}' is required: add the file.")
             if len(got) > (int(spec.get("max_files", 9)) if spec.get("multi") else 1):
                 raise ParamError(f"'{name}' takes " + (f"at most {spec.get('max_files', 9)} files." if spec.get("multi") else "one file."))
+            cap = _ref_cap(prof, schema, inputs) if name == "refs" else None
+            if cap is not None and len(got) > cap:
+                n = len(got)
+                raise ParamError(f"{field_name(name, spec)}: {_op_words(prof, schema, inputs)} uses up to {cap} picture{'s' if cap != 1 else ''}, and {n} {'is' if n == 1 else 'are'} attached. "
+                                 f"Remove {n - cap} of them.")
             for mime, size in got:
                 if not mime.startswith(FILE_MIMES):
                     raise ParamError(f"'{name}' must be a video or a picture (got {mime or 'unknown type'}).")
@@ -284,8 +340,8 @@ def validate_profile_inputs(m: Model, inputs: dict, files: dict[str, list[tuple[
             continue
         if t == "string":
             v = str(v).strip()
-            if len(v) > min(int(spec.get("max_length", PROMPT_MAX)), PROMPT_MAX):
-                raise ParamError(f"'{name}' is too long.")
+            if len(v) > text_limit(spec):
+                raise ParamError(too_long_message(name, spec, len(v), text_limit(spec)))
         elif t in ("int", "float"):
             if isinstance(v, bool) or not isinstance(v, (int, float)):
                 raise ParamError(f"'{name}' must be a number.")
