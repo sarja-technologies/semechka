@@ -57,7 +57,7 @@
   });
 
   const saveText = $derived({ idle: '', dirty: 'Unsaved changes…', saving: 'Saving…', saved: 'All changes saved', error: 'Not saved', conflict: 'Not saved' }[s.saveState]);
-  const stepIdx = $derived(STEPS.findIndex((x) => x.id === s.step));
+  const stepIdx = $derived(s.steps.findIndex((x) => x.id === s.step));
 </script>
 
 <svelte:head><title>OpenJutsu Studio</title></svelte:head>
@@ -96,7 +96,7 @@
         <StudioStepper {s} />
         <div class="grid" data-current-step={s.step}>
           <div class="stagecol"><VideoStage {s} /></div>
-          <section class="panel" aria-label={`Step ${stepIdx + 1}: ${STEPS[stepIdx]?.label}`} data-testid="panel">
+          <section class="panel" aria-label={`Step ${stepIdx + 1}: ${s.steps[stepIdx]?.label}`} data-testid="panel">
             {#if s.step === 'video'}<StepVideo {s} />
             {:else if s.step === 'prepare'}<StepPrepare {s} />
             {:else if s.step === 'references'}<StepReferences {s} />

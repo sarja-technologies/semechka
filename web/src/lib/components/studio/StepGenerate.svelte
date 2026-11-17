@@ -16,7 +16,7 @@
   const out = $derived(s.plan?.output?.requested);
   const proc = $derived(s.plan?.processing);
   const fin = $derived(s.plan?.output?.finish);
-  const name = (r: { label: string; asset: string }, i: number) => r.label || s.assets[r.asset]?.name || `Picture ${i + 1}`;
+  const name = (r: { label: string; asset: string }, i: number) => r.label || s.assets[r.asset]?.name || `Image ${i + 1}`;
   const start = async () => { await s.runGenerate(); };
 </script>
 
@@ -32,13 +32,14 @@
     <div><dt>Operation</dt><dd>{s.mode ? `${s.mode.label}${s.mode.status === 'experimental' ? ' (experimental)' : ''}` : 'Not chosen'} · {s.entry?.alias ?? s.caps?.models.find((m) => m.model_id === sp.model)?.alias ?? 'no model'}</dd></div>
     <div><dt>Video</dt><dd data-testid="sum-video">{#if !s.usesVideo}Not used by this operation
       {:else}{s.source?.name ?? 'Video'}: {sp.trim ? `${fmtDuration(sp.trim.start, true)} to ${fmtDuration(sp.trim.end, true)} (${fmtSecs(s.keptSeconds)})` : `the whole ${fmtSecs(s.duration)}`}, {sp.frame.aspect === 'original' ? 'its own shape' : `${ratioWords(fr.ratio)} (${sp.frame.treatment})`}{#if s.plan?.prepared}, {s.plan.prepared.width}×{s.plan.prepared.height}{/if}{/if}</dd></div>
+    {#if !s.usesVideo}<div><dt>Description</dt><dd data-testid="sum-prompt">{String(sp.settings.prompt ?? '').trim() || 'None yet'}</dd></div>{/if}
     {#if s.usesVideo}<div><dt>Subject</dt><dd data-testid="sum-subject">{sp.subject.text.trim() ? `“${sp.subject.text.trim()}” (${sp.subject.kind})` : 'No description'}{sp.subject.box ? ', box marked' : ''}{sp.subject.points.length ? `, ${sp.subject.points.length} point${sp.subject.points.length === 1 ? '' : 's'}` : ''}</dd></div>{/if}
     <div><dt>Result size</dt><dd data-testid="sum-size">{out ? `${out.width}×${out.height}` : 'not worked out yet'}{proc ? `; the model works at ${proc.width}×${proc.height}` : ''}{#if fin?.twok}; 2K copy {fin.twok.width}×{fin.twok.height}{/if}{#if fin} <span class="muted">{s.plan?.output?.note}</span>{/if}</dd></div>
   </dl>
   <h4>Pictures sent, in this order</h4>
   {#if used.length}
     <ol class="pics" data-testid="sum-used">
-      {#each used as u (u.i)}<li><span class="th"><MediaThumb id={u.r.asset} kind="image" name={name(u.r, u.i)} ratio="1 / 1" /></span><span class="n">{u.st.order}</span><span class="cap" title={name(u.r, u.i)}>{name(u.r, u.i)}{u.r.subject ? ` · target ${u.r.subject}` : ''}</span></li>{/each}
+      {#each used as u (u.i)}<li><span class="th"><MediaThumb id={u.r.asset} kind="image" name={name(u.r, u.i)} ratio="1 / 1" /></span><span class="n">{s.mode?.operation === 'reference_video' ? `Image ${u.st.order}` : u.st.order}</span><span class="cap" title={name(u.r, u.i)}>{name(u.r, u.i)}{u.r.subject ? ` · target ${u.r.subject}` : ''}</span></li>{/each}
     </ol>
   {:else}<p class="st-note" data-testid="sum-none">No pictures are sent.</p>{/if}
   {#if kept.length}

@@ -56,7 +56,7 @@ export type Policy = { min: number; active_max: number };
 
 export type ModelEntry = {
   model_id: string; alias?: string; family?: string; status: Status; reason?: string;
-  needs?: any; reference_policy?: any; limits?: any; subject_selection?: any; operations?: string[]; [k: string]: any;
+  needs?: any; reference_policy?: any; limits?: any; subject_selection?: any; operations?: string[]; subject_limit?: { max_length: number; keys?: string[]; label?: string } | null; [k: string]: any;
 };
 export type ModeEntry = {
   id: string; label: string; operation: string; fixed_inputs?: Record<string, any>; subject_kinds?: string[]; status: Status; reason?: string;

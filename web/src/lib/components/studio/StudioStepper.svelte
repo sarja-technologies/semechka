@@ -1,7 +1,7 @@
 <script lang="ts">
   // The six steps in one slim row. Each shows what has been decided, so the row is also a summary of the project.
   import Icon from '$lib/components/Icon.svelte';
-  import { STEPS, type Studio } from '$lib/studio/store.svelte';
+  import type { Studio } from '$lib/studio/store.svelte';
   import { RESOLUTIONS, fmtSecs, ratioWords, framing } from '$lib/studio/spec';
   let { s }: { s: Studio } = $props();
   const sp = $derived(s.spec);
@@ -28,8 +28,8 @@
 </script>
 
 <nav class="stp" aria-label="Steps" bind:this={nav}>
-  <ol>
-    {#each STEPS as st, i (st.id)}
+  <ol style:--n={s.steps.length}>
+    {#each s.steps as st, i (st.id)}
       <li>
         <button type="button" class:on={s.step === st.id} class:done={done[st.id]} aria-current={s.step === st.id ? 'step' : undefined} disabled={!s.project && st.id !== 'video'} onclick={() => (s.step = st.id)} data-step={st.id}>
           <span class="no" aria-hidden="true">{#if done[st.id] && s.step !== st.id}<Icon name="check" size={12} />{:else}{i + 1}{/if}</span>
@@ -42,7 +42,7 @@
 
 <style>
   .stp { overflow-x: auto; scrollbar-width: thin; padding: 0 0 4px; min-width: 0; }
-  ol { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(6, minmax(112px, 1fr)); gap: 6px; min-width: 700px; }
+  ol { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(var(--n, 6), minmax(112px, 1fr)); gap: 6px; min-width: calc(var(--n, 6) * 118px); }
   button { all: unset; box-sizing: border-box; width: 100%; display: flex; align-items: center; gap: 9px; padding: 7px 10px; min-height: 48px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--card-bg); cursor: pointer;
     transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease); }
   button:hover:not(:disabled) { background: var(--hover); } button:focus-visible { outline: 2px solid var(--m-ring); outline-offset: 2px; } button:disabled { opacity: .5; cursor: not-allowed; }

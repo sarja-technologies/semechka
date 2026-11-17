@@ -65,6 +65,7 @@
   const chip = (id: Variant, a: any) => (id === 'final' ? (a.params?.res?.quality ?? 'Result') : id === 'enhanced_2k' ? '2K' : 'Original') + ` · ${a.width}×${a.height}`;
   /** the pictures this video was made from, as the person numbered them (reference-to-video): Image 1, Image 2 ... */
   const refs = $derived<{ image: number; asset: string }[]>(Array.isArray(job?.params?.references) ? job.params.references.filter((r: any) => r && typeof r.asset === 'string') : []);
+  const refSrc = (id: string) => (id.startsWith('at_') ? `/api/chat/attachments/${id}/content` : src({ id }));
   const pct = $derived(typeof job?.progress === 'number' && job.progress > 0 ? Math.round(job.progress * 100) : null);
 </script>
 
@@ -103,8 +104,8 @@
     {#if refs.length}
       <ul class="refs" aria-label="Reference pictures used" data-testid="job-refs">
         {#each refs as r (r.image)}
-          <li><button type="button" class="rth" onclick={() => openViewer({ id: r.asset, kind: 'image', mime: 'image/png', name: `Image ${r.image}`, origin: 'upload' } as any)} title={`Image ${r.image}`} aria-label={`Image ${r.image}: open`}>
-            <img src={src({ id: r.asset })} alt="" loading="lazy" /><span>Image {r.image}</span></button></li>
+          <li><button type="button" class="rth" onclick={() => openViewer({ id: r.asset, kind: 'image', mime: 'image/png', name: `Image ${r.image}`, origin: 'upload', url: refSrc(r.asset) } as any)} title={`Image ${r.image}`} aria-label={`Image ${r.image}: open`}>
+            <img src={refSrc(r.asset)} alt="" loading="lazy" /><span>Image {r.image}</span></button></li>
         {/each}
       </ul>
     {/if}

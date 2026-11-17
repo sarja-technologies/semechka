@@ -6,7 +6,7 @@
   import SettingsFields from './SettingsFields.svelte';
   import { STATUS_LABEL } from '$lib/studio/caps';
   import { SELECTION_FIELDS, BECOMES_FIELDS } from '$lib/studio/schema';
-  import { RESOLUTIONS, ratioWords, framing } from '$lib/studio/spec';
+  import { MAIN_ASPECTS, QUALITIES, RESOLUTIONS, ratioWords, framing } from '$lib/studio/spec';
   import type { Studio } from '$lib/studio/store.svelte';
   let { s }: { s: Studio } = $props();
   const ch = $derived(s.choices);
@@ -37,22 +37,44 @@
 
   <section class="st-sec" aria-label="Output">
     <h3>Output</h3>
+    {#if !s.usesVideo}
+      <div class="two">
+        <div class="st-field"><label for="nv-q">Quality</label>
+          <select id="nv-q" class="input" value={s.spec.resolution.preset} onchange={(e) => s.edit((sp) => { sp.resolution = { ...sp.resolution, preset: e.currentTarget.value, enhance_2k: false }; })} data-testid="out-quality">
+            {#each QUALITIES as q (q)}<option value={q}>{q}</option>{/each}
+            <option value="480p">480p (fastest)</option>
+          </select></div>
+        <div class="st-field"><label for="nv-a">Aspect ratio</label>
+          <select id="nv-a" class="input" value={s.spec.frame.aspect === 'original' ? '16:9' : s.spec.frame.aspect} onchange={(e) => s.edit((sp) => { sp.frame = { ...sp.frame, aspect: e.currentTarget.value, ratio: null, treatment: 'crop' }; })} data-testid="out-aspect">
+            {#each MAIN_ASPECTS as a (a.id)}<option value={a.id}>{a.label}</option>{/each}
+            <option value="3:4">3:4 · Tall</option>
+          </select></div>
+      </div>
+      {@const twokOk = (QUALITIES as readonly string[]).includes(s.spec.resolution.preset) && MAIN_ASPECTS.some((a) => a.id === s.spec.frame.aspect)}
+      <label class="chk" title={twokOk ? '' : 'Needs 768p or 1080p and one of the four aspect ratios.'}><input type="checkbox" checked={!!s.spec.resolution.enhance_2k && twokOk} disabled={!twokOk}
+        onchange={(e) => s.edit((sp) => { sp.resolution.enhance_2k = e.currentTarget.checked; })} data-testid="out-2k" /> Enhance to 2K</label>
+      <SettingsFields {s} only={['seconds', 'seed']} label="Output settings" />
+      <PipelineReadout {s} />
+    {:else}
     <p class="st-note" data-testid="output-summary">Shape {s.spec.frame.aspect === 'original' ? `as the video (${ratioWords(fr.ratio)})` : ratioWords(fr.ratio)}{fr.treatment !== 'crop' && s.spec.frame.aspect !== 'original' ? `, ${fr.treatment === 'pad' ? 'padded with black bars' : 'stretched'}` : ''} · {res}{s.spec.trim ? ` · ${s.keptSeconds.toFixed(1)} s` : ''}. <button type="button" class="linkish" onclick={() => { s.step = 'prepare'; s.tool = 'resolution'; }}>Change in Prepare</button></p>
     <PipelineReadout {s} />
     <SettingsFields {s} only={['seed', 'clip_seconds']} label="Output settings" />
+    {/if}
   </section>
 
   {#if hasAdvanced}
     <details class="st-details">
       <summary>Advanced settings</summary>
       <div class="st-in"><p class="st-note">Settings the engine offers for this operation. The defaults are fine for most videos.</p>
-        <SettingsFields {s} skip={['seed', 'clip_seconds', ...SELECTION_FIELDS, ...BECOMES_FIELDS]} label="Advanced settings" /></div>
+        <SettingsFields {s} skip={['seed', 'clip_seconds', 'seconds', ...SELECTION_FIELDS, ...BECOMES_FIELDS]} label="Advanced settings" /></div>
     </details>
   {/if}
 {/if}
 <div class="st-foot"><button type="button" class="btn" onclick={() => (s.step = 'operation')}>Back</button><button type="button" class="btn primary" onclick={() => (s.step = 'generate')}>Continue to Generate <Icon name="chevron" size={14} /></button></div>
 
 <style>
+  .chk { display: flex; align-items: center; gap: 8px; min-height: 34px; cursor: pointer; margin-bottom: var(--s2, 8px); }
+  .two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: var(--s3); }
   .models { display: grid; gap: 8px; margin-bottom: var(--s3); }
   .model { all: unset; box-sizing: border-box; display: grid; gap: 3px; padding: 10px 12px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--card-bg); cursor: pointer; transition: border-color var(--fast) var(--ease), background var(--fast) var(--ease); }
   .model:hover:not(.off) { background: var(--hover); } .model.on { border-color: var(--m-ring); box-shadow: 0 0 0 1px var(--m-ring) inset; background: var(--m-ring-soft); } .model:focus-visible { outline: 2px solid var(--m-ring); outline-offset: 2px; }

@@ -83,6 +83,14 @@ export class Studio {
   get states() { return refStates(this.spec.references, this.policy.active_max); }
   get used() { return usedCount(this.spec.references, this.policy.active_max); }
   get usesVideo() { return !this.mode || needsVideo(this.mode); }
+  /** A project that starts from pictures and words alone (reference to video): there is no video to choose or prepare, so those two steps are not shown. */
+  get noVideo() { return !!this.project && !this.spec.source_asset && !this.usesVideo; }
+  get steps() { return this.noVideo ? STEPS.filter((x) => x.id !== 'video' && x.id !== 'prepare') : STEPS; }
+  /** How long the description of the subject may be for this operation on this model (the engine's own limit), or null. */
+  get subjectLimit(): { max_length: number; label?: string } | null { return (this.entry?.subject_limit as any) ?? null; }
+  get subjectOver() { const l = this.subjectLimit; const n = this.spec.subject.text.trim().length; return l && n > l.max_length ? n - l.max_length : 0; }
+  /** The prompt of an operation that takes no video (the engine's own input, limited by the engine). */
+  get promptSpec(): { max_length?: number; required?: boolean; label?: string } | null { return !this.usesVideo ? (this.schema?.prompt ?? null) : null; }
   get maxSeconds() { return maxSourceSeconds(this.caps, this.entry); }
   get checkable() { return canCheck(this.mode, this.entry, this.caps); }
   get sw() { return this.source?.width || this.plan?.input?.width || 0; }
@@ -109,6 +117,12 @@ export class Studio {
     if (m && this.usesVideo && this.maxSeconds && this.keptSeconds > this.maxSeconds + 0.01 && !(this.plan?.errors ?? []).some((x) => /takes up to/.test(x))) b.push({ text: `The video part is ${this.keptSeconds.toFixed(1)} s and this model takes up to ${this.maxSeconds} s. Trim it shorter.`, step: 'prepare' });
     if (m && this.used < this.policy.min) b.push({ text: this.policy.min === 1 ? 'Add a reference picture and mark it Active.' : `Use at least ${this.policy.min} reference pictures (${this.used} in use).`, step: 'references' });
     if (m && needsSubject(m) && !s.subject.text.trim()) b.push({ text: 'Say what in the video should be replaced, in a few words.', step: 'operation' });
+    if (m && this.usesVideo && this.subjectOver) b.push({ text: `The description of the subject is ${this.subjectOver} character${this.subjectOver === 1 ? '' : 's'} too long: ${this.subjectLimit!.max_length} is the most this operation takes.`, step: 'operation' });
+    if (m && !this.usesVideo) {
+      const ps = this.promptSpec, pt = String(s.settings.prompt ?? '').trim();
+      if (ps?.required && !pt) b.push({ text: 'Describe the video you want.', step: 'operation' });
+      else if (ps?.max_length && pt.length > ps.max_length) b.push({ text: `The description is ${pt.length - ps.max_length} characters too long: ${ps.max_length} is the most this takes.`, step: 'operation' });
+    }
     if (this.prep.state === 'running') b.push({ text: 'The video is still being prepared.', step: 'prepare' });
     for (const e of this.plan?.errors ?? []) b.push({ text: e, step: 'prepare' });
     return b;
@@ -290,6 +304,27 @@ export class Studio {
     } catch (e) { this.notice = errText(e); return false; }
   }
 
+  /** Start a project with no video: pictures and words make the video (reference to video). Picks that operation and its model when the server offers one. */
+  async startFromPictures(): Promise<boolean> {
+    const m = (this.caps?.modes ?? []).find((x) => x.id === 'reference_to_video' && runnable(x.status));
+    if (!m) { this.notice = 'Making a video from pictures is not available on this server right now.'; return false; }
+    try {
+      const p = await api.createProject(null, 'Pictures to video');
+      this.adopt(p);
+      this.edit((sp) => {
+        sp.mode = m.id;
+        const ch = choicesFor(this.caps, m);
+        sp.model = (ch.find((c) => c.supported && c.status === 'ready') ?? ch.find((c) => c.supported))?.model.model_id ?? null;
+        sp.frame = { ...sp.frame, aspect: '16:9', ratio: null, treatment: 'crop' };
+        sp.resolution = { ...sp.resolution, preset: '768p', enhance_2k: false };
+      });
+      this.ensureSchema();
+      this.refreshProjects();
+      this.step = 'references';
+      return true;
+    } catch (e) { this.notice = errText(e); return false; }
+  }
+
   private maxMb() { return app.me?.ui?.composer?.media_upload_max_mb ?? 512; }
 
   /** Route dropped, pasted or chosen files: videos start a project, pictures become references. */
@@ -301,7 +336,7 @@ export class Studio {
       const why = precheck(f, this.maxMb());
       if (why) { this.notice = why; continue; }
       const isVideo = /^video\//.test(f.type) || /\.(mp4|m4v|mov|webm|mkv|avi)$/i.test(f.name);
-      if (!isVideo && !this.project) { this.notice = 'Add the video first. Pictures go in the References step.'; continue; }
+      if (!isVideo && !this.project) { this.notice = 'Add the video first, or choose “Make a video from pictures”. Pictures go in the References step.'; continue; }
       const u = new Upload(f, false);
       this.batchOf.set(u, batch);
       this.uploads = [...this.uploads, u];

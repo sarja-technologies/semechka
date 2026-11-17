@@ -13,7 +13,7 @@ export const loadCaps = (): Promise<Caps> => get('/api/studio/capabilities').the
   });
   return caps;
 });
-export const createProject = (source_asset: string, title?: string): Promise<Project> => post('/api/studio/projects', { source_asset, ...(title ? { title } : {}) });
+export const createProject = (source_asset: string | null, title?: string): Promise<Project> => post('/api/studio/projects', { ...(source_asset ? { source_asset } : {}), ...(title ? { title } : {}) });
 export const listProjects = (): Promise<ProjectSummary[]> => get('/api/studio/projects');
 export const getProject = (id: string): Promise<Project> => get(`/api/studio/projects/${id}`);
 export const saveProject = (id: string, spec: Spec, expected_updated_at?: number | string): Promise<Project> =>

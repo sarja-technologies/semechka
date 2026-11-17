@@ -22,6 +22,9 @@
     </div>
     <input bind:this={input} type="file" accept="video/*,.mkv,.mov" hidden onchange={chosen} aria-label="Choose a video file" />
     <UploadRows {s} kind="video" />
+    {#if s.caps?.modes?.some((m) => m.id === 'reference_to_video' && (m.status === 'ready' || m.status === 'experimental'))}
+      <button type="button" class="linkish" onclick={() => s.startFromPictures()} data-testid="start-pictures">No video? Make one from up to nine pictures</button>
+    {/if}
     {#if s.notice}<p class="st-note warn" role="status">{s.notice}</p>{/if}
   </div>
   {#if s.projects.length}

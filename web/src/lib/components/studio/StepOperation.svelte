@@ -21,9 +21,21 @@
   const usedRefs = $derived(s.spec.references.map((r, i) => ({ r, i, st: s.states[i] })).filter((x) => x.st.used));
   const status = $derived(m?.status);
 
+  let promptBox: HTMLTextAreaElement | undefined = $state();
+  /** Write <Picture N> into the description at the caret. */
+  function tag(n: number) {
+    const cur = String(s.spec.settings.prompt ?? ''), a = promptBox?.selectionStart ?? cur.length, b = promptBox?.selectionEnd ?? cur.length;
+    const pre = cur.slice(0, a), post = cur.slice(b), t = `<Picture ${n}>`;
+    const lead = pre && !/\s$/.test(pre) ? ' ' : '', tail = post && !/^\s/.test(post) ? ' ' : '';
+    s.edit((sp) => { sp.settings = { ...sp.settings, prompt: pre + lead + t + tail + post }; });
+    const at = (pre + lead + t + tail).length;
+    requestAnimationFrame(() => { promptBox?.focus(); promptBox?.setSelectionRange(at, at); });
+  }
   function pickMode(id: string, ok: boolean) { if (ok) s.chooseMode(id); }
   function clearMarks() { s.edit((sp) => { sp.subject.box = null; sp.subject.points = []; }); }
   function setKind(k: string) { s.edit((sp) => { sp.subject.kind = k as any; }); }
+  const lim = $derived(s.subjectLimit);
+  const n = $derived(sub.text.trim().length);
   const canCheck = $derived(s.checkable && !!s.project && (sub.text.trim().length > 0 || marks > 0) && !s.checking);
 </script>
 
@@ -54,13 +66,36 @@
 
 {#if m}
   <div class="pair">
+    {#if !s.usesVideo && s.promptSpec}
+      {@const ps = s.promptSpec}
+      {@const pt = String(s.spec.settings.prompt ?? '')}
+      <section class="side" aria-label="The video you want" data-testid="prompt-section">
+        <h3><Icon name="video" size={15} /> The video you want</h3>
+        <label class="st-field"><span>Describe the video</span>
+          <textarea class="input" rows="5" value={pt} bind:this={promptBox} aria-label="Describe the video" aria-describedby="prompt-limit" aria-invalid={!!ps.max_length && pt.trim().length > ps.max_length}
+            oninput={(e) => s.edit((sp) => { sp.settings = { ...sp.settings, prompt: e.currentTarget.value }; })} data-testid="prompt-input"></textarea></label>
+        {#if usedRefs.length}
+          <div class="chips" role="group" aria-label="Name a picture in your description">
+            {#each usedRefs as u (u.i)}<button type="button" class="chip" onclick={() => tag(u.st.order)} title={`Writes <Picture ${u.st.order}> in your description`} data-testid={`prompt-chip-${u.st.order}`}>Image {u.st.order}</button>{/each}
+          </div>
+        {/if}
+        <p class="st-note lim" class:bad={!!ps.max_length && pt.trim().length > ps.max_length} id="prompt-limit" role="status">
+          Write <code>&lt;Picture 1&gt;</code>, <code>&lt;Picture 2&gt;</code> where each picture should appear. A picture you never name may be ignored.
+          {#if ps.max_length}<span class="cnt" data-testid="prompt-count">{pt.trim().length} / {ps.max_length}</span>{/if}</p>
+      </section>
+    {/if}
     {#if s.usesVideo}
       <section class="side" aria-label="In your video" data-testid="subject-section">
         <h3><Icon name="video" size={15} /> In your video</h3>
         <p class="st-note">What should change? Describe it in a few words.</p>
         <label class="st-field"><span>{needsSubject(m) ? 'Describe the subject' : 'Describe the subject (optional)'}</span>
-          <input class="input" value={sub.text} maxlength="200" placeholder={`e.g. ${kind.example}`} aria-label="Subject description"
-            oninput={(e) => s.edit((sp) => { sp.subject.text = e.currentTarget.value; })} /></label>
+          <input class="input" value={sub.text} placeholder={`e.g. ${kind.example}`} aria-label="Subject description" aria-invalid={!!s.subjectOver} aria-describedby={lim ? 'subj-limit' : undefined}
+            oninput={(e) => s.edit((sp) => { sp.subject.text = e.currentTarget.value; })} data-testid="subject-input" /></label>
+        {#if lim}
+          <p class="st-note lim" class:bad={!!s.subjectOver} id="subj-limit" data-testid="subject-limit" role="status">
+            The model looks for this in the video, so keep it short: up to {lim.max_length} characters.
+            <span class="cnt" data-testid="subject-count">{n} / {lim.max_length}</span>{#if s.subjectOver} Shorten it by {s.subjectOver}.{/if}</p>
+        {/if}
         <div class="st-seg" role="radiogroup" aria-label="Kind of subject">
           {#each KINDS as k (k.id)}<button type="button" role="radio" aria-checked={sub.kind === k.id} onclick={() => setKind(k.id)} title={tested.length && !tested.includes(k.id) ? 'Not tested with this operation' : ''}>{k.label}</button>{/each}
         </div>
@@ -100,7 +135,7 @@
       <p class="st-note">What it should become.</p>
       {#if usedRefs.length}
         <ol class="mini" data-testid="used-refs">
-          {#each usedRefs as u (u.i)}<li><span class="th"><MediaThumb id={u.r.asset} kind="image" name={u.r.label || `Picture ${u.i + 1}`} ratio="1 / 1" /></span><span class="n">{u.st.order}</span></li>{/each}
+          {#each usedRefs as u (u.i)}<li><span class="th"><MediaThumb id={u.r.asset} kind="image" name={u.r.label || `Image ${u.i + 1}`} ratio="1 / 1" /></span><span class="n">{u.st.order}</span></li>{/each}
         </ol>
       {:else}
         <p class="st-note">{s.policy.active_max === 0 ? `${m.label} does not use pictures.` : 'No picture is in use yet.'}</p>
@@ -122,6 +157,11 @@
   .mode.on .desc { color: var(--fg-2); }
   .desc { font-size: 12px; color: var(--fg-muted); line-height: 1.4; } .desc em { font-style: normal; display: block; color: var(--fg-2); margin-top: 2px; }
   .exp { margin-bottom: var(--s3); align-items: flex-start; } .exp :global(svg) { flex: none; margin-top: 2px; color: var(--warn); } .chk { display: flex; align-items: center; gap: 8px; margin-top: 8px; min-height: 34px; cursor: pointer; }
+  .lim .cnt { margin-left: 6px; font-variant-numeric: tabular-nums; color: var(--fg-2); } .lim.bad, .lim.bad .cnt { color: var(--danger); }
+  code { font: 12px/1 var(--mono, monospace); padding: 1px 4px; border-radius: 4px; background: var(--card-bg); }
+  textarea.input { resize: vertical; min-height: 96px; }
+  .chips { display: flex; gap: 5px; flex-wrap: wrap; } .chip { all: unset; box-sizing: border-box; cursor: pointer; padding: 2px 10px; min-height: 26px; display: inline-flex; align-items: center; border-radius: 13px; border: 1px solid var(--border-strong); font-size: 12px; font-weight: 500; }
+  .chip:hover { background: var(--hover); border-color: var(--m-ring); } .chip:focus-visible { outline: 2px solid var(--m-ring); outline-offset: 1px; }
   .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; align-items: start; }
   .side { display: grid; gap: 8px; padding: 12px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--m-card); min-width: 0; }
   .side :global(.btn) { justify-self: start; }

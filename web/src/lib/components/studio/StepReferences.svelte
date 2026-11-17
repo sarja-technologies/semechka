@@ -36,7 +36,8 @@
   function dstart(e: DragEvent, i: number) { dragFrom = i; e.dataTransfer?.setData('application/x-semechka-studio-ref', String(i)); if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move'; }
   function dover(e: DragEvent, i: number) { if (dragFrom === null || !e.dataTransfer?.types.includes('application/x-semechka-studio-ref')) return; e.preventDefault(); over = i; }
   function ddrop(e: DragEvent, i: number) { if (dragFrom === null) return; e.preventDefault(); e.stopPropagation(); const from = dragFrom; dragFrom = over = null; if (from !== i) { s.moveRef(from, i); live = `Moved to position ${i + 1} of ${refs.length}.`; } }
-  const label = (i: number) => s.refAsset(refs[i])?.name ?? `Picture ${i + 1}`;
+  const label = (i: number) => s.refAsset(refs[i])?.name ?? `Image ${i + 1}`;
+  const tagged = $derived(s.mode?.operation === 'reference_video');
 </script>
 
 <div class="st-h">
@@ -53,6 +54,9 @@
   <span class="count tiny" role="status" data-testid="ref-count">{#if !refs.length}No pictures yet{:else if known}{s.used} of {refs.length} used in this run{:else}{refs.length} added{/if}</span>
 </div>
 
+{#if tagged && s.used}
+  <p class="st-note" data-testid="ref-tag-note">Name them in your prompt as {#each Array.from({ length: s.used }, (_, k) => k + 1) as n, k (n)}<code>&lt;Picture {n}&gt;</code>{k < s.used - 1 ? ', ' : ''}{/each}: Image 1 is <code>&lt;Picture 1&gt;</code>, and so on, in the order shown.</p>
+{/if}
 {#if known && min > 0 && s.used < min}
   <p class="st-note warn" role="status" data-testid="ref-min">{s.mode?.label} needs {min === 1 ? 'a picture' : `at least ${noun(min)}`} that is marked Used. {s.used} {s.used === 1 ? 'is' : 'are'} used now.</p>
 {/if}
@@ -64,11 +68,11 @@
     {@const a = s.refAsset(r)}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
     <li class="tile" class:off={known && !st.used} class:over={over === i} class:drag={dragFrom === i} data-ref-index={i} tabindex="0" draggable="true"
-      aria-label={`${label(i)}. ${known ? (st.used ? `Used in this run, number ${st.order}.` : st.note + '.') : r.active ? 'Active.' : 'Not active.'} Alt plus arrow keys moves it.`}
+      aria-label={`${label(i)}. ${known ? (st.used ? `Used in this run, ${tagged ? 'Image' : 'number'} ${st.order}.` : st.note + '.') : r.active ? 'Active.' : 'Not active.'} Alt plus arrow keys moves it.`}
       ondragstart={(e) => dstart(e, i)} ondragend={() => (dragFrom = over = null)} ondragover={(e) => dover(e, i)} ondragleave={() => over === i && (over = null)} ondrop={(e) => ddrop(e, i)} onkeydown={(e) => key(e, i)}>
       <div class="pic">
         <button type="button" class="view" onclick={() => open(i)} aria-label={`Preview ${label(i)}`}><MediaThumb id={r.asset} kind="image" name={label(i)} ratio="1 / 1" /></button>
-        {#if known && st.used}<span class="num" aria-hidden="true">{st.order}</span>{/if}
+        {#if known && st.used}<span class="num" aria-hidden="true">{tagged ? `Image ${st.order}` : st.order}</span>{/if}
         <button type="button" class="rm" onclick={() => s.removeRef(i)} aria-label={`Remove ${label(i)}`} title="Remove from this project"><Icon name="x" size={12} /></button>
         <span class="mv">
           <button type="button" onclick={() => relocate(i, i - 1)} disabled={i === 0} aria-label={`Move ${label(i)} earlier`}><Icon name="chevron" size={13} /></button>
@@ -77,7 +81,7 @@
       </div>
       <div class="meta">
         {#if known}
-          <span class="st-badge wrap" class:ok={st.used} data-testid={st.used ? 'badge-used' : 'badge-unused'}>{st.used ? `Used in this run · ${st.order}` : st.note}</span>
+          <span class="st-badge wrap" class:ok={st.used} data-testid={st.used ? 'badge-used' : 'badge-unused'}>{st.used ? (tagged ? `Used as Image ${st.order}` : `Used in this run · ${st.order}`) : st.note}</span>
         {:else}<span class="st-badge">{r.active ? 'Active' : 'Off'}</span>{/if}
         <label class="use"><input type="checkbox" checked={known ? st.used : r.active} onchange={(e) => toggle(i, e.currentTarget.checked, e.currentTarget)} aria-label={`Use ${label(i)} in this run`} /> <span>Use</span></label>
         <input class="input lbl" value={r.label} placeholder="Label (optional)" maxlength="80" aria-label={`Label for ${label(i)}`} oninput={(e) => s.edit((sp) => { sp.references[i].label = e.currentTarget.value; })} />
@@ -116,6 +120,7 @@
 <div class="st-foot"><button type="button" class="btn" onclick={() => (s.step = 'prepare')}>Back</button><button type="button" class="btn primary" onclick={() => (s.step = 'operation')}>Continue to Operation <Icon name="chevron" size={14} /></button></div>
 
 <style>
+  code { font: 12px/1 var(--mono, monospace); padding: 1px 4px; border-radius: 4px; background: var(--m-card); }
   .bar { margin-bottom: var(--s3); } .count { margin-left: auto; color: var(--fg-muted); font-variant-numeric: tabular-nums; }
   .gal { list-style: none; margin: 0 0 var(--s3); padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 12px; }
   .tile { display: grid; gap: 6px; align-content: start; outline: none; transition: opacity var(--fast) var(--ease); }
