@@ -423,7 +423,7 @@ test('9 operation cards show the engine\'s status: ready, experimental needs an 
   await expect(card('motion_transfer')).toHaveAttribute('data-status', 'unavailable');
   await expect(card('motion_transfer')).toHaveAttribute('aria-disabled', 'true');
   await expect(card('motion_transfer')).toContainText('no motion-transfer graph is installed on this engine');
-  await expect(card('reference_to_video')).toHaveAttribute('aria-disabled', 'true');
+  await expect(card('reference_to_video')).toHaveAttribute('data-status', 'ready');        // the engine double now publishes the reference profile (nine pictures, no video)
   await expect(card('video_restyling')).toContainText('restyling has not been wired or tested');
   // unavailable is not selectable
   await card('motion_transfer').click({ force: true });
