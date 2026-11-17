@@ -87,7 +87,8 @@
     // a no-save conversation reads its pictures from memory the older way
     legacyImages: thread.ephemeral && op === 'text', slots: () => slots,
     // reference-to-video takes a fixed number of pictures: one more is refused when it is added, with the reason, not attached and ignored
-    imageLimit: refCap >= 2 ? refCap : undefined, imageLimitNote: `${alias} takes at most ${refCap} reference pictures.`
+    get imageLimit() { return refCap >= 2 ? refCap : undefined; },
+    get imageLimitNote() { return `${alias} takes at most ${refCap} reference pictures.`; }
   });
 
   export function addFiles(list: FileList | File[]) {

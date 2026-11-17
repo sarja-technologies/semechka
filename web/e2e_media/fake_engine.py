@@ -50,6 +50,29 @@ def upscale_profile() -> dict:
             "capabilities": {"operations": ["upscale"]}, "notes": "SeedVR2 video upscale.", "backend": "comfyui"}
 
 
+def reference_profile() -> dict:
+    """The engine's second OpenJutsu profile, 'openjutsu-reference-video' (MiniMax H3 reference-to-video, up to nine pictures, no source video)."""
+    e = fs.openjutsu_entry(DEF)
+    e.update(id="openjutsu-reference-video", name="OpenJutsu Reference")
+    e["capabilities"] = {"operations": ["reference_video"]}
+    e["operation_status"] = {"reference_video": {"status": "ready", "reason": None, "feature": "openjutsu.reference-video"}}
+    e["inputs_schema"] = {
+        "refs": {"type": "file", "kind": "image", "multi": True, "required": True, "max_files": 64, "label": "Reference pictures", "operations": ["reference_video"]},
+        "prompt": {"type": "string", "required": True, "max_length": 2000, "label": "Prompt", "operations": ["reference_video"]},
+        "aspect": {"type": "enum", "values": ["16:9", "9:16", "1:1", "4:3", "3:4"], "default": "16:9", "label": "Aspect ratio", "operations": ["reference_video"]},
+        "resolution": {"type": "enum", "values": ["480p", "576p", "736p", "768p"], "default": "736p", "label": "Short edge of the output", "operations": ["reference_video"]},
+        "short_edge": {"type": "int", "min": 0, "max": 4096, "step": 32, "label": "Custom short edge", "operations": ["reference_video"]},
+        "seconds": {"type": "float", "min": 2.0, "max": 15.0, "default": 2.5, "label": "Length in seconds", "operations": ["reference_video"]},
+        "seed": {"type": "int", "min": 0, "max": 4294967295, "label": "Seed", "operations": ["reference_video"]},
+        "accept_experimental": {"type": "bool", "default": False, "label": "Run although this profile has no validation record", "operations": ["reference_video"]}}
+    e["limits"] = {"resolutions": {"presets": ["480p", "576p", "736p", "768p"], "max_short_edge": 768, "step": 32}, "max_source_seconds": None, "max_seconds": 15, "fps": 24,
+                   "memory": {"measured": [], "estimate_mb": 86016}, "timing": {"measured": []}}
+    e["reference_policy"] = {"reference_video": {"min": 1, "active_max": 9}}
+    e["modes"] = [{"id": "reference_to_video", "label": "Reference to video", "operation": "reference_video", "fixed_inputs": {}, "subject_kinds": ["person", "animal", "object", "vehicle", "other"],
+                   "needs": {"video": False, "refs": {"min": 1, "active_max": 9}, "subject_text": False}, "status": "ready", "reason": None, "profile": "openjutsu-reference-video"}]
+    return e
+
+
 def _clip(w: int, h: int, audio: bool) -> bytes:
     out = _tmp / f"clip-{w}x{h}-{int(audio)}.mp4"
     cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=size={w}x{h}:rate=24:duration=2"]
@@ -107,14 +130,18 @@ def add_models():
         narrow = json.loads(json.dumps(clip))
         narrow.update(id="fake-narrow", name="Fake Narrow")
         clip["limits"]["resolutions"] = [*clip["limits"]["resolutions"], [1280, 720], [720, 1280]]
-        fs.MODELS.extend([FAKE_WIDE, narrow])
+        # 'Fake Ref' is a video model with MiniMax H3's reference-to-video: first-frame i2v takes one picture, r2v takes up to nine (the 0.13.2 engine contract)
+        ref = json.loads(json.dumps(clip))
+        ref.update(id="fake-ref", name="Fake Ref")
+        ref["capabilities"] = {**ref["capabilities"], "modes": ["t2v", "i2v", "r2v"], "references": 9}
+        fs.MODELS.extend([FAKE_WIDE, narrow, ref])
 
 
 def setup():
     fs.reset()
     fs.use_imajutsu()
     add_models()
-    fs.STATE["profiles"] = [fs.openjutsu_entry(DEF), upscale_profile()]
+    fs.STATE["profiles"] = [fs.openjutsu_entry(DEF), upscale_profile(), reference_profile()]
     HOLD["upscale"] = False
     defaults()
 
@@ -134,7 +161,7 @@ def state():
             "uploads": {k: {"size": len(v), "sha256": hashlib.sha256(v).hexdigest(), "name": (fs.STATE["upload_meta"].get(k) or {}).get("name"),
                             "mime": (fs.STATE["upload_meta"].get(k) or {}).get("mime")} for k, v in fs.STATE["uploads"].items()},
             "control": {k: fs.STATE[k] for k in fs._CTRL_KEYS}, "estimates": fs.STATE["estimates"],
-            "image_submissions": fs.STATE["image_submissions"], "model_estimates": fs.STATE["model_estimates"]}
+            "image_submissions": fs.STATE["image_submissions"], "model_estimates": fs.STATE["model_estimates"], "video_submissions": [x for x in fs.STATE["submissions"] if x.get("kind") == "video"]}
 
 
 @fs.app.post("/__reset")
