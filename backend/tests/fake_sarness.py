@@ -609,7 +609,8 @@ def _scripted(prof: dict) -> bool:
 
 
 def _op_of(prof: dict, inputs: dict) -> str:
-    return inputs.get("operation") or ((prof.get("inputs_schema") or {}).get("operation") or {}).get("default") or "swap"
+    ops = (prof.get("capabilities") or {}).get("operations") or []
+    return inputs.get("operation") or ((prof.get("inputs_schema") or {}).get("operation") or {}).get("default") or (ops[0] if len(ops) == 1 else "swap")
 
 
 def _short_edge_of(prof: dict, inputs: dict) -> int:

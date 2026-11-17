@@ -141,3 +141,28 @@ def png(color="red", w=64, h=64, d=None) -> bytes:
 def sha(b: bytes) -> str:
     import hashlib
     return hashlib.sha256(b).hexdigest()
+
+
+def reference_entry() -> dict:
+    """The engine's second OpenJutsu profile, ``openjutsu-reference-video`` (MiniMax H3 reference-to-video, up to 9 pictures, no source video), as the real
+    engine publishes it (app/openjutsu/profile_reference.json)."""
+    e = profile_entry()
+    e.update(id="openjutsu-reference-video", name="OpenJutsu Reference")
+    e["capabilities"] = {"operations": ["reference_video"]}
+    e["operation_status"] = {"reference_video": {"status": "ready", "reason": None, "feature": "openjutsu.reference-video"}}
+    e["inputs_schema"] = {
+        "refs": {"type": "file", "kind": "image", "multi": True, "required": True, "max_files": 64, "label": "Reference pictures", "operations": ["reference_video"]},
+        "prompt": {"type": "string", "required": True, "max_length": 2000, "label": "Prompt", "operations": ["reference_video"]},
+        "aspect": {"type": "enum", "values": ["16:9", "9:16", "1:1", "4:3", "3:4"], "default": "16:9", "label": "Aspect ratio", "operations": ["reference_video"]},
+        "resolution": {"type": "enum", "values": ["480p", "576p", "736p", "768p"], "default": "736p", "label": "Short edge of the output", "operations": ["reference_video"]},
+        "short_edge": {"type": "int", "min": 0, "max": 4096, "step": 32, "label": "Custom short edge", "operations": ["reference_video"]},
+        "seconds": {"type": "float", "min": 2.0, "max": 15.0, "default": 2.5, "label": "Length in seconds", "operations": ["reference_video"]},
+        "seed": {"type": "int", "min": 0, "max": 4294967295, "label": "Seed", "operations": ["reference_video"]},
+        "accept_experimental": {"type": "bool", "default": False, "label": "Run although this profile has no validation record", "operations": ["reference_video"]}}
+    e["limits"] = {"resolutions": {"presets": ["480p", "576p", "736p", "768p"], "max_short_edge": 768, "step": 32}, "max_source_seconds": None, "max_seconds": 15, "fps": 24,
+                   "memory": {"measured": [], "estimate_mb": 86016}, "timing": {"measured": []}}
+    e["reference_policy"] = {"reference_video": {"min": 1, "active_max": 9}}
+    e["modes"] = [{"id": "reference_to_video", "label": "Reference to video", "operation": "reference_video", "fixed_inputs": {},
+                   "subject_kinds": ["person", "animal", "object", "vehicle", "other"], "needs": {"video": False, "refs": {"min": 1, "active_max": 9}, "subject_text": False},
+                   "status": "ready", "reason": None, "profile": "openjutsu-reference-video"}]
+    return e

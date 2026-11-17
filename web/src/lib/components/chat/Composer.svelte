@@ -85,7 +85,9 @@
   const cx = $derived<AddContext>({
     maxMb, ephemeral: thread.ephemeral, media: canMedia, legacy: canAttach ? (f: File) => thread.attach(f) : undefined, limit: 12,
     // a no-save conversation reads its pictures from memory the older way
-    legacyImages: thread.ephemeral && op === 'text', slots: () => slots
+    legacyImages: thread.ephemeral && op === 'text', slots: () => slots,
+    // reference-to-video takes a fixed number of pictures: one more is refused when it is added, with the reason, not attached and ignored
+    imageLimit: refCap >= 2 ? refCap : undefined, imageLimitNote: `${alias} takes at most ${refCap} reference pictures.`
   });
 
   export function addFiles(list: FileList | File[]) {
@@ -212,6 +214,13 @@
   const alias = $derived<string>(model?.label ?? model?.alias ?? 'This model');
   const sees = $derived(!model || (model.capabilities ?? []).includes('vision'));
   const takes = $derived<number>(Number(mopt?.references) || 0);
+  // MiniMax H3 reference-to-video: how many pictures the model takes as references (0 = it has no such mode). One picture is a first frame unless the person says
+  // it is a reference; two or more are always references. A first frame and references exclude each other, so there is a single mode at a time.
+  const refCap = $derived<number>(op === 'video' && !prof && !presetOn ? Number(mopt?.ref_cap) || 0 : 0);
+  let picUse = $state<'frame' | 'refs'>('frame');
+  const imgCount = $derived(tray.items.filter((i) => i.kind === 'image' && !i.error).length);
+  const refMode = $derived(refCap >= 2 && imgCount >= 1 && (imgCount >= 2 || picUse === 'refs'));
+  $effect(() => { if (imgCount === 0 || imgCount >= 2) picUse = 'frame'; });
   // ---- the iPhone Photo option of the picture operation ----------------------------------------------------------
   let presetTried = false, pendingPreset = $state(false);
   $effect(() => {
@@ -251,7 +260,7 @@
   }
   $effect(() => { if (presetInfo && pendingPreset) { pendingPreset = false; untrack(() => setPreset(true)); } });
 
-  const slots = $derived<Slot[]>(prof ? profileSlots(prof, operation) : presetOn ? [] : plainSlots(op, { needSource: !!needSource, canUseSource: !cannotUseSource, vision: true, refs: takes, alias }));
+  const slots = $derived<Slot[]>(prof ? profileSlots(prof, operation) : presetOn ? [] : plainSlots(op, { needSource: !!needSource, canUseSource: !cannotUseSource, vision: true, refs: refMode ? refCap : takes, alias, refMode }));
   const noSlotWhy = $derived<{ image?: string }>(prof ? {} : presetOn ? { image: 'iPhone Photo makes a new picture from words, so it does not use pictures.' }
     : op === 'text' ? {} : op === 'image' ? { image: `${alias} makes pictures from words only; it cannot edit pictures.` } : { image: `${alias} cannot animate a picture.` });
   /** a chat model that cannot see pictures still gets the message with its attachments, but only their names: said on each thumbnail */
@@ -296,6 +305,18 @@
     return () => clearTimeout(saveT);
   });
 
+  /** Write <Picture N> in the prompt at the caret (or in place of the selection): the tag every H3 path understands. */
+  function insertTag(n: number) {
+    const tag = `<Picture ${n}>`;
+    const a = box?.selectionStart ?? text.length, b = box?.selectionEnd ?? text.length;
+    const pre = text.slice(0, a), post = text.slice(b);
+    const lead = pre && !/\s$/.test(pre) ? ' ' : '', tail = post && !/^\s/.test(post) ? ' ' : '';
+    text = pre + lead + tag + tail + post;
+    const at = (pre + lead + tag + tail).length;
+    autosize();
+    tick().then(() => { box?.focus(); box?.setSelectionRange(at, at); });
+  }
+
   // ---- sending -----------------------------------------------------------------------------------------------
   const busy = $derived(thread.busy);
   const tooLong = $derived(text.length > ui.composer.max_chars);
@@ -311,13 +332,14 @@
     if (!canSend) return;
     // only what the chosen operation uses goes with the message; the rest stays where it is until the operation changes back
     // in an ordinary picture request the picture to change comes first and the reference pictures follow in the order shown
-    const sent = usedItems.filter((i) => (op === 'text' ? i.kind !== 'video' : prof ? true : i.role === 'source' || (op === 'image' && i.role === 'ref')))
+    const sent = usedItems.filter((i) => (op === 'text' ? i.kind !== 'video' : prof ? true : i.role === 'source' || ((op === 'image' || op === 'video') && i.role === 'ref')))
       .sort((a, b) => (op === 'image' && !prof ? Number(b.role === 'source') - Number(a.role === 'source') : 0));
     const byRole: Record<string, string[]> = {};
     if (prof) for (const i of sent) if (i.asset && i.role) (byRole[i.role] ??= []).push(i.asset.id);
     const turn: Turn = { content: text.trim(), attachments: sent.map(asAttachment), operation: op, modelId,
       modelLabel: model?.label ?? model?.alias ?? 'Assistant', media: op !== 'text' ? mediaParams() : undefined,
-      sourceId: op !== 'text' && !prof ? sent.find((i) => i.kind === 'image')?.asset?.id ?? sent.find((i) => i.kind === 'image')?.legacy?.id ?? null : null,
+      sourceId: op !== 'text' && !prof && !(op === 'video' && refMode) ? sent.find((i) => i.kind === 'image')?.asset?.id ?? sent.find((i) => i.kind === 'image')?.legacy?.id ?? null : null,
+      references: op === 'video' && !prof && refMode ? sent.filter((i) => i.role === 'ref').map((i) => i.asset?.id ?? i.legacy?.id).filter((x): x is string => !!x) : undefined,
       label: prof ? `${operation ? opLabel(operation) : 'Edit'} · ${prof.name ?? model?.alias ?? 'editing'}` : undefined,
       preset: presetOn ? { id: 'iphone_photo', scenes: [...preset.scenes] } : undefined,
       webSearch: op === 'text' ? webFor(model) : undefined,
@@ -384,9 +406,22 @@
     {/if}
     {#if tray.items.length || (prof && emptySlots.length)}
       <div class="trayrow">
-        <MediaAttachmentTray {tray} {slots} {verdict} {operation} onreplace={replace} onadd={prof && canMedia ? () => (pickerOpen = true) : undefined} empty={prof ? emptySlots : []} onslot={chooseFor}
+        <MediaAttachmentTray {tray} {slots} {verdict} {operation} onreplace={replace} onadd={prof && canMedia ? () => (pickerOpen = true) : undefined} empty={prof || refMode ? emptySlots : []} onslot={chooseFor}
           useLabel={prof ? 'Use as source' : 'Use edited version'} compact={!prof} {tags} onmoved={prof ? undefined : moved} />
       </div>
+    {/if}
+    {#if prof && slots.some((x) => x.numbered)}
+      {@const nref = tray.items.filter((i) => i.role === slots.find((x) => x.numbered)!.input && verdict.state[i.key] === 'used').length}
+      {#if nref}
+        <div class="refnote" role="status" data-testid="ref-note">
+          <span class="muted">Name the pictures in your prompt where they should appear:</span>
+          <span class="refchips" role="group" aria-label="Name a reference picture in your prompt">
+            {#each Array.from({ length: nref }, (_, k) => k + 1) as n (n)}
+              <button type="button" class="rchip" onclick={() => insertTag(n)} title={`Writes <Picture ${n}> in your prompt`} data-testid={`ref-chip-${n}`}>Image {n}</button>
+            {/each}
+          </span>
+        </div>
+      {/if}
     {/if}
     {#if attNote || tray.notes.length || attProblem || verdict.notes.length}
       <div class="tnotes" role="status" aria-live="polite">
@@ -407,6 +442,24 @@
       {#if canAttach || canMedia}<button type="button" class="linkish under" onclick={choose}>Add a picture</button>{/if}</span></p>
     {:else if !prof && cannotUseSource}
     <p class="hint capnote" role="status"><Icon name="warn" size={14} /> <span>{alias} {op === 'image' ? 'makes pictures from words only' : 'cannot animate a picture'}, so the attached {usedPics > 1 ? 'pictures are' : 'picture is'} not used. Choose a model that can {op === 'image' ? 'edit pictures' : 'animate'} or remove {usedPics > 1 ? 'them' : 'it'}.</span></p>
+    {:else if op === 'video' && !prof && refMode}
+    <div class="refnote" role="status" data-testid="ref-note">
+      <span class="muted">{alias} takes up to {refCap} reference pictures. Name them in your prompt where they should appear:</span>
+      <span class="refchips" role="group" aria-label="Name a reference picture in your prompt">
+        {#each Array.from({ length: Math.min(imgCount, refCap) }, (_, k) => k + 1) as n (n)}
+          <button type="button" class="rchip" onclick={() => insertTag(n)} title={`Writes <Picture ${n}> in your prompt`} data-testid={`ref-chip-${n}`}>Image {n}</button>
+        {/each}
+      </span>
+    </div>
+    {:else if op === 'video' && !prof && refCap >= 2 && imgCount === 1}
+    <div class="refnote" role="status">
+      <span class="muted">Use this picture as</span>
+      <span class="seg" role="radiogroup" aria-label="How to use this picture">
+        <button type="button" role="radio" aria-checked={picUse === 'frame'} class:on={picUse === 'frame'} onclick={() => (picUse = 'frame')} data-testid="use-frame">First frame</button>
+        <button type="button" role="radio" aria-checked={picUse === 'refs'} class:on={picUse === 'refs'} onclick={() => (picUse = 'refs')} data-testid="use-ref">Reference</button>
+      </span>
+      <span class="muted">Add more pictures to use them as references.</span>
+    </div>
     {:else if op === 'image' && !prof && hasImage && takes > 1 && sentCount === 1}
     <p class="hint capnote soft" role="status"><Icon name="info" size={14} /> <span>{alias} edits the first picture. You can add up to {takes - 1} more as references and call them image 2, image 3 in your words.</span></p>
     {/if}
@@ -501,6 +554,7 @@
     <span class="spacer"></span>
     {#if retention}<span class="tiny muted">{retention}</span>{/if}
     <button class="linkish tiny" onclick={onprotect}>How is this handled?</button>
+    {#if prof && textSpec?.max_length && text.length > textSpec.max_length * 0.7}<span class="tiny" class:err={textTooLong} role="status" data-testid="text-count">{(textSpec.label ?? 'Prompt').replace(/\s*\([^)]*\)\s*$/, '')}: {text.length.toLocaleString()} / {textSpec.max_length.toLocaleString()}{textTooLong ? `. Shorten it by ${(text.length - textSpec.max_length).toLocaleString()}.` : ''}</span>{/if}
     {#if text.length > ui.composer.max_chars * 0.8}<span class="tiny" class:err={tooLong}>{text.length.toLocaleString()} / {ui.composer.max_chars.toLocaleString()}</span>{/if}
   </div>
 </div>
@@ -518,6 +572,16 @@
   .box:focus-within { border-color: var(--border-strong); box-shadow: var(--shadow-sm), 0 0 0 1px var(--border-strong); }
   textarea { all: unset; box-sizing: border-box; width: 100%; min-height: 44px; max-height: 240px; overflow-y: auto; padding: 4px 0; line-height: 1.5; color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; }
   textarea::placeholder { color: var(--fg-muted); }
+  .refnote { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 12.5px; padding: 0 2px; }
+  .refchips { display: inline-flex; flex-wrap: wrap; gap: 5px; }
+  .rchip { all: unset; box-sizing: border-box; cursor: pointer; padding: 2px 9px; min-height: 24px; display: inline-flex; align-items: center; border-radius: 12px; border: 1px solid var(--border-strong); color: var(--fg); font-size: 12px; font-weight: 500;
+    transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease); }
+  .rchip:hover { background: var(--hover); border-color: var(--m-ring); } .rchip:focus-visible { outline: 2px solid var(--m-ring); outline-offset: 1px; }
+  .refnote .seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; }
+  .refnote .seg button { all: unset; box-sizing: border-box; cursor: pointer; padding: 3px 10px; min-height: 24px; font-size: 12px; font-weight: 500; color: var(--fg-muted); }
+  .refnote .seg button + button { border-left: 1px solid var(--border-strong); }
+  .refnote .seg button.on { background: var(--hover); color: var(--fg); } .refnote .seg button:focus-visible { outline: 2px solid var(--m-ring); outline-offset: -2px; }
+  @media (pointer: coarse) { .rchip, .refnote .seg button { min-height: 32px; } }
   textarea:disabled { cursor: not-allowed; }
   .bar { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-left: -6px; }
   .round { all: unset; box-sizing: border-box; display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 999px; cursor: pointer; flex: none;

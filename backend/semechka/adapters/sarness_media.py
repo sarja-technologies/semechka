@@ -21,7 +21,7 @@ _PATH = re.compile(r"(?:/[\w.@+\-]+){3,}")
 _IMAGE_KEYS = ("model", "prompt", "negative_prompt", "width", "height", "steps", "guidance", "seed", "scheduler",
                "reference_image", "denoise", "extra_references", "mask_image", "loras", "upscale", "batch_size")
 _VIDEO_KEYS = ("model", "prompt", "negative_prompt", "width", "height", "frames", "fps", "steps", "guidance", "seed",
-               "flow_shift", "start_image")
+               "flow_shift", "start_image", "extra_references")
 
 
 def clean_error(text) -> str:

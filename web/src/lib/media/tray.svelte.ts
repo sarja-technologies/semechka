@@ -32,6 +32,9 @@ export type AddContext = {
   /** pictures go the older way (a no-save conversation reads them from memory) while videos still go to the library */
   legacyImages?: boolean;
   limit?: number;
+  /** a model that takes at most this many pictures (reference-to-video: 9): one more is refused here, with the reason, rather than attached and ignored */
+  imageLimit?: number;
+  imageLimitNote?: string;
   slots: () => Slot[];
 };
 
@@ -62,6 +65,9 @@ export class Tray {
     const refused: string[] = [];
     for (const f of files) {
       if (this.items.length >= (cx.limit ?? 12)) { refused.push(`At most ${cx.limit ?? 12} files per message.`); break; }
+      if (cx.imageLimit && ((f.type || '').startsWith('image/') || /\.(png|jpe?g|webp|gif|avif|heic)$/i.test(f.name)) && this.items.filter((i) => i.kind === 'image').length >= cx.imageLimit) {
+        refused.push(cx.imageLimitNote ?? `At most ${cx.imageLimit} pictures can be used here.`); continue;
+      }
       if (cx.media && isMedia(f) && !(cx.legacyImages && cx.legacy && (f.type || '').startsWith('image/'))) {
         const why = precheck(f, cx.maxMb);
         if (why) { refused.push(why); continue; }

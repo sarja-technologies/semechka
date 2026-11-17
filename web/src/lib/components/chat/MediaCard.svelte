@@ -63,6 +63,8 @@
   const wants = $derived(!!job?.params?.res && (job.params.res.enhance_2k || (job.params.res.plan?.scaling && !['exact', 'trim', 'fit'].includes(job.params.res.plan.scaling))));
   const warn = $derived<string[]>(job?.params?.res?.post?.warnings ?? (job?.params?.res?.post?.error ? [job.params.res.post.error] : []));
   const chip = (id: Variant, a: any) => (id === 'final' ? (a.params?.res?.quality ?? 'Result') : id === 'enhanced_2k' ? '2K' : 'Original') + ` · ${a.width}×${a.height}`;
+  /** the pictures this video was made from, as the person numbered them (reference-to-video): Image 1, Image 2 ... */
+  const refs = $derived<{ image: number; asset: string }[]>(Array.isArray(job?.params?.references) ? job.params.references.filter((r: any) => r && typeof r.asset === 'string') : []);
   const pct = $derived(typeof job?.progress === 'number' && job.progress > 0 ? Math.round(job.progress * 100) : null);
 </script>
 
@@ -98,6 +100,14 @@
         {#each choices as c (c.id)}<button type="button" role="radio" aria-checked={picked === c.id} class:on={picked === c.id} onclick={() => (picked = c.id)}>{chip(c.id, c.a)}</button>{/each}
       </div>
     {/if}
+    {#if refs.length}
+      <ul class="refs" aria-label="Reference pictures used" data-testid="job-refs">
+        {#each refs as r (r.image)}
+          <li><button type="button" class="rth" onclick={() => openViewer({ id: r.asset, kind: 'image', mime: 'image/png', name: `Image ${r.image}`, origin: 'upload' } as any)} title={`Image ${r.image}`} aria-label={`Image ${r.image}: open`}>
+            <img src={src({ id: r.asset })} alt="" loading="lazy" /><span>Image {r.image}</span></button></li>
+        {/each}
+      </ul>
+    {/if}
     {#if warn.length && !active}<p class="tiny warnline" role="status">{warn[0]}{job.params?.res?.post?.state === 'failed' ? ' The original is kept.' : ''}</p>{/if}
     {#each shown as a (a.id)}
       <figure class="res">
@@ -127,6 +137,9 @@
 
 <style>
   .mcard { display: grid; gap: 8px; max-width: min(100%, 560px); }
+  .refs { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+  .rth { all: unset; box-sizing: border-box; cursor: zoom-in; display: grid; gap: 2px; width: 56px; font-size: 11px; color: var(--fg-muted); text-align: center; }
+  .rth img { width: 56px; height: 56px; object-fit: cover; border-radius: 8px; border: 1px solid var(--border); } .rth:hover img { border-color: var(--border-strong); } .rth:focus-visible { outline: 2px solid var(--m-ring); outline-offset: 2px; }
   .run { display: grid; gap: 8px; justify-items: start; }
   .ph { width: min(100%, 420px); aspect-ratio: 1; max-height: 320px; border: 1px dashed var(--border-strong); border-radius: var(--radius); background: var(--bg-2);
     display: grid; place-content: center; justify-items: center; gap: 8px; padding: 16px; text-align: center; }

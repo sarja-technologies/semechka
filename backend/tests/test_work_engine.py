@@ -535,3 +535,50 @@ def test_a_restart_during_a_generation_reconnects_to_the_same_engine_job(we, st,
     assert len(FS.STATE["submissions"]) == 1            # not started again
     r = last_result(we, sid)
     assert r["ok"] is True and "Wrote /work/artifacts/l.png" in r["output"]
+
+
+# ---- H3 reference pictures (docs/H3_MULTI_REFERENCE.md) ----------------------------------------------------------------------
+@pytest.fixture
+def ref_clip(we):
+    clip = next(m for m in FS.MODELS if m["id"] == "fake-clip")
+    was = dict(clip["capabilities"])
+    clip["capabilities"] = {**was, "modes": ["t2v", "i2v", "r2v"], "references": 9}
+    bid = we.get("/api/admin/backends").json()[0]["id"]
+    assert we.post(f"/api/admin/backends/{bid}/sync").status_code in (200, 202)
+    yield clip
+    clip["capabilities"] = was
+
+
+def test_generate_video_with_reference_images_sends_every_picture_in_order(ref_clip, we, st):
+    sid = new_session(we)
+    run(st, we, sid, L.tool("work_write_file", path="inputs/x.txt", content="x"))
+    from .test_h3_references import pics
+    data = pics(4)
+    for i, d in enumerate(data):
+        workspace_file(st, sid, f"inputs/r{i}.png").write_bytes(d)
+    L.reset()
+    run(st, we, sid, L.tool("list_models", kind="video"),
+        L.tool("generate_video", model="fake-clip", prompt="<Picture 1> and <Picture 4>", inputs={"frames": 17, "fps": 16, "reference_images": [f"inputs/r{i}.png" for i in (3, 0, 1, 2)]}, out="artifacts/refs.mp4"))
+    listing, ok = results(we, sid)[-2:]
+    assert next(r for r in models_in(listing["output"]) if r["alias"] == "fake-clip")["references"] == 9
+    assert ok["ok"], ok
+    sub = FS.STATE["submissions"][-1]
+    assert [FS.STATE["uploads"][u] for u in sub["extra_references"]] == [data[3], data[0], data[1], data[2]] and "start_image" not in sub
+
+
+def test_reference_images_are_checked_before_anything_is_sent(ref_clip, we, st):
+    sid = new_session(we)
+    run(st, we, sid, L.tool("work_write_file", path="inputs/x.txt", content="x"))
+    from .test_h3_references import pics
+    for i, d in enumerate(pics(10)):
+        workspace_file(st, sid, f"inputs/r{i}.png").write_bytes(d)
+    L.reset()
+    base = {"frames": 17, "fps": 16}
+    run(st, we, sid,
+        L.tool("generate_video", model="fake-clip", prompt="x", inputs={**base, "reference_images": [f"inputs/r{i}.png" for i in range(10)]}),
+        L.tool("generate_video", model="fake-clip", prompt="x", inputs={**base, "reference_images": ["inputs/r0.png"], "start_image": "inputs/r1.png"}),
+        L.tool("generate_video", model="fake-clip", prompt="x", inputs={**base, "reference_images": []}),
+        L.tool("generate_video", model="fake-clip", prompt="x", inputs={**base, "reference_images": ["inputs/x.txt"]}))
+    many, both, empty, notpic = results(we, sid)[-4:]
+    assert "at most 9" in many["error"] and "not both" in both["error"] and "list of 1 or more" in empty["error"] and notpic["ok"] is False
+    assert FS.STATE["submissions"] == []

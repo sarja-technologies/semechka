@@ -27,7 +27,14 @@
   const optionsFor = (it: TrayItem) => slots.filter((s) => s.kind === it.kind);
   const asAsset = (it: TrayItem): Asset | null => it.asset ?? (it.legacy ? { id: it.legacy.id, kind: it.kind === 'video' ? 'video' : 'image', mime: it.legacy.mime, size: it.legacy.size, name: it.name, width: it.legacy.width, height: it.legacy.height,
     url: `/api/chat/attachments/${it.legacy.id}/content` } : null);
+  /** the number of a picture among the numbered pictures of its slot (Image 1, Image 2 ...), 0 when its slot does not number them */
+  const imageNo = (it: TrayItem) => {
+    const sl = slotOf(it);
+    if (!sl?.numbered || stateOf(it) === 'unused' || it.error) return 0;
+    return tray.items.filter((x) => x.role === it.role && stateOf(x) !== 'unused' && !x.error).indexOf(it) + 1;
+  };
   const ordinal = (it: TrayItem) => {
+    if (slotOf(it)?.numbered) return 0;          // a numbered slot says "Image N" on the card itself
     if (compact) { const used = tray.items.filter((x) => x.kind === it.kind && stateOf(x) !== 'unused' && !x.error); return used.length > 1 && stateOf(it) !== 'unused' ? used.indexOf(it) + 1 : 0; }
     const same = tray.items.filter((x) => x.role === it.role && stateOf(x) !== 'unused'); return same.length > 1 ? same.indexOf(it) + 1 : 0;
   };
@@ -35,7 +42,7 @@
   const why = (it: TrayItem) => verdict?.why?.[it.key] ?? '';
   const slotOf = (it: TrayItem) => slots.find((x) => x.input === it.role);
   /** compact card label: the part it plays, or "Not used" */
-  const short = (it: TrayItem) => (stateOf(it) === 'unused' ? 'Not used' : tags[it.key] ?? slotOf(it)?.short ?? '');
+  const short = (it: TrayItem) => (stateOf(it) === 'unused' ? 'Not used' : tags[it.key] ?? (imageNo(it) ? `${slotOf(it)!.numbered} ${imageNo(it)}` : slotOf(it)?.short ?? ''));
   const caption = (it: TrayItem) => {
     const s = stateOf(it);
     if (s === 'unused' && why(it)) return `Not used. ${why(it)}`;
@@ -136,10 +143,15 @@
   {/each}
   {#each empty as sl (sl.input)}
     <div role="listitem" class="slotwrap">
-      <button type="button" class="slot" class:need={sl.min > 0} onclick={() => onslot?.(sl)} aria-label={`Add ${sl.label.toLowerCase()}${sl.min > 0 ? ' (required)' : ' (optional)'}: choose a file or drop one here`}>
-        <Icon name={sl.kind === 'video' ? 'video' : 'image'} size={22} />
-        <strong>{sl.label}</strong>
-        <span>{sl.min > 0 ? 'Required' : 'Optional'} · click or drop</span>
+      <button type="button" class="slot" class:need={sl.min > 0} onclick={() => onslot?.(sl)} aria-label={compact ? `Add ${sl.label.toLowerCase()}s: choose files or drop them here` : `Add ${sl.label.toLowerCase()}${sl.min > 0 ? ' (required)' : ' (optional)'}: choose a file or drop one here`}>
+        {#if compact}
+          <Icon name="plus" size={18} />
+          <strong>Add</strong>
+        {:else}
+          <Icon name={sl.kind === 'video' ? 'video' : 'image'} size={22} />
+          <strong>{sl.label}</strong>
+          <span>{sl.min > 0 ? 'Required' : 'Optional'} · click or drop</span>
+        {/if}
       </button>
     </div>
   {/each}
@@ -204,6 +216,7 @@
   .compact .rm { opacity: 1; width: 20px; height: 20px; border-radius: 10px; right: 3px; top: 3px; } .compact .tools { left: 3px; top: 3px; }
   .compact .t { width: 20px; height: 20px; } .compact .grip { display: none; }
   .compact .ord { left: 3px; bottom: 3px; }
+  .compact .slot { width: 76px; height: 76px; border-radius: 9px; } .compact .slot strong { font-size: 11.5px; }
   .cap { display: block; font-size: 11px; line-height: 1.2; color: var(--fg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; }
   .cap.off { color: var(--warn); }
   @media (pointer: coarse) { .compact .rm { width: 26px; height: 26px; border-radius: 13px; } .compact .t { width: 26px; height: 26px; } .clr { min-height: 32px; display: inline-flex; align-items: center; } }

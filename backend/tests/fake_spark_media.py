@@ -1,6 +1,7 @@
 """A test double for the Spark media engine's HTTP protocol (docs/MEDIA_ENGINE.md section 4). The catalog it serves is a REAL capture of the engine's
 ``GET /v1/capabilities`` (fixtures/spark_media_caps.json, 2026-11-10); jobs are scripted: queued -> running (two polls) -> completed, with real PNG/MP4-looking
 bytes from the Sarness double. Prompts steer it: 'slow' never finishes, 'boom' fails, 'noon' answers 422 like the engine's request check."""
+import hashlib
 import json
 import re
 import subprocess
@@ -26,7 +27,7 @@ STATE: dict = {}
 def reset():
     STATE.clear()
     STATE.update(jobs={}, by_key={}, uploads={}, files={}, discards=[], submissions=[], profile_submissions=[], cancels=[], n=0, comfy=True, releases=[], upload_status=None,
-                 tools=None, tool_submissions=[], real_media=False, upscale_fail=False, upscale_hang=False, upscale_calls=[])
+                 tools=None, tool_submissions=[], real_media=False, upscale_fail=False, upscale_hang=False, upscale_calls=[], h3_refs=None)
 
 
 reset()
@@ -51,7 +52,11 @@ def system():
 
 @app.get("/v1/capabilities", dependencies=[Depends(auth)])
 def capabilities():
-    return CAPS if STATE["tools"] is None else {**CAPS, "tools": STATE["tools"]}
+    caps = CAPS if STATE["tools"] is None else {**CAPS, "tools": STATE["tools"]}
+    n = STATE.get("h3_refs")
+    if n:        # the engine's 0.13.2 contract: minimax-h3 reference-to-video takes 1..n pictures (n = 9), first-frame i2v takes one
+        caps = {**caps, "models": [{**m, "references": n, "mode_pictures": {"t2v": 0, "i2v": 1, "r2v": n}} if m["id"] == "minimax-h3" else m for m in caps["models"]]}
+    return caps
 
 
 @app.post("/v1/tools/{tid}/jobs", status_code=202, dependencies=[Depends(auth)])
@@ -117,10 +122,21 @@ async def submit(request: Request):
     for k in ("reference_image", "mask_image", "start_image", "end_image"):
         if simple.get(k) and simple[k] not in STATE["uploads"]:
             raise HTTPException(422, "unknown upload: add the picture again")
+    refs = simple.get("extra_references")
+    if refs is not None:
+        for u in refs:
+            if u not in STATE["uploads"]:
+                raise HTTPException(422, "unknown upload: add the picture again")
+        if m["id"] == "minimax-h3":
+            cap = STATE.get("h3_refs")
+            if simple.get("start_image"):
+                raise HTTPException(422, "minimax-h3: a first frame (start_image) and reference pictures cannot be combined.")
+            if (cap and not 1 <= len(refs) <= cap) or (not cap and len(refs) != 2):
+                raise HTTPException(422, f"minimax-h3 takes {'1 to %d' % cap if cap else 'exactly 2'} reference pictures; got {len(refs)}.")
     STATE["n"] += 1
     jid = f"{STATE['n']:012x}"
     STATE["jobs"][jid] = {"id": jid, "client_key": key, "kind": kind, "model": m["id"], "status": "queued", "polls": 0, "simple": simple, "profile": None, "error": None}
-    STATE["submissions"].append({"kind": kind, **simple})
+    STATE["submissions"].append({"kind": kind, **simple, **({"_refs_sha": [hashlib.sha256(STATE["uploads"][u]).hexdigest() for u in simple["extra_references"]]} if simple.get("extra_references") else {})})
     if key:
         STATE["by_key"][key] = jid
     return _doc(STATE["jobs"][jid])

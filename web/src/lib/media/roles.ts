@@ -6,24 +6,31 @@ export type Slot = { input: string; label: string; kind: 'video' | 'image'; mult
   /** one or two words for a compact card ("To edit", "Reference") */
   short?: string;
   /** extra files beyond `max` are kept and shown as "not used", with this reason, instead of blocking the message (the ordinary chat; an editing profile blocks) */
-  soft?: boolean; softWhy?: string };
+  soft?: boolean; softWhy?: string;
+  /** the pictures of this slot are named by number in the prompt (<Picture 1> ...): the cards read "Image 1", "Image 2" ... */
+  numbered?: string };
 export type Item = { key: string; kind: 'image' | 'video' | 'file'; name: string; role: string | null };
 
 type Schema = Record<string, any>;
-export type Profile = { id?: string; family?: string; name?: string; inputs_schema?: Schema; operations?: string[] } | null | undefined;
+export type Profile = { id?: string; family?: string; name?: string; inputs_schema?: Schema; operations?: string[]; reference_policy?: Record<string, { min?: number; active_max?: number }> } | null | undefined;
 
 const OP_LABEL: Record<string, string> = { swap: 'Swap', advanced_swap: 'Advanced swap', object_edit: 'Object edit', check_mask: 'Check mask' };
 export const opLabel = (op: string) => OP_LABEL[op] ?? op.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
 
 /** How many reference pictures each OpenJutsu operation takes (the engine's own wording for the "refs" input). */
-const OPENJUTSU_REFS: Record<string, [number, number]> = { swap: [1, 1], advanced_swap: [1, 4], object_edit: [0, 1], check_mask: [0, 0] };
+const OPENJUTSU_REFS: Record<string, [number, number]> = { swap: [1, 1], advanced_swap: [1, 4], object_edit: [0, 1], check_mask: [0, 0], reference_video: [1, 9] };
+
+/** How many reference pictures MiniMax H3 reference-to-video takes at most (the model's own limit; a model may publish fewer). */
+export const H3_MAX_REFS = 9;
 
 /** The engine names the family; older servers do not pass it on, so the profile's own id or name is read too. */
 export const isOpenJutsu = (p: Profile) => !!p && (p.family === 'openjutsu' || /openjutsu/i.test(`${p.id ?? ''} ${p.name ?? ''}`));
 
 export function currentOperation(profile: Profile, values: Record<string, any>): string | null {
   const s = profile?.inputs_schema?.operation;
-  return s ? (values.operation ?? s.default ?? s.values?.[0] ?? null) : null;
+  if (s) return values.operation ?? s.default ?? s.values?.[0] ?? null;
+  const ops = profile?.operations ?? [];
+  return ops.length === 1 ? ops[0] : null;       // a profile with one operation (reference to video) has no operation choice
 }
 
 const singular = (l: string) => l.replace(/ies$/, 'y').replace(/(picture|image|video|file)s$/i, '$1');
@@ -36,19 +43,32 @@ export function profileSlots(profile: Profile, operation: string | null): Slot[]
     if (operation && spec.operations && !spec.operations.includes(operation)) continue;
     const multi = !!spec.multi;
     let min = spec.required ? 1 : 0, max = multi ? Number(spec.max_files ?? 9) : 1;
-    if (isOpenJutsu(profile) && input === 'refs' && operation && OPENJUTSU_REFS[operation]) [min, max] = OPENJUTSU_REFS[operation];
+    if (input === 'refs' && operation) {
+      // what the engine really uses for this operation (its reference_policy) wins over the generous "accepted" count; the table is the fallback for older engines
+      const pol = profile?.reference_policy?.[operation];
+      if (pol && typeof pol.active_max === 'number') [min, max] = [Number(pol.min ?? min), pol.active_max];
+      else if (isOpenJutsu(profile) && OPENJUTSU_REFS[operation]) [min, max] = OPENJUTSU_REFS[operation];
+      else if (max > H3_MAX_REFS && operation === 'reference_video') max = H3_MAX_REFS;
+    }
     if (max === 0) continue;
     const kind = spec.kind === 'image' ? 'image' : 'video';
+    const numbered = input === 'refs' && operation === 'reference_video' ? 'Image' : undefined;
     out.push({ input, label: singular(spec.label ?? input.replace(/_/g, ' ')).replace(/^./, (c) => c.toUpperCase()), kind, multi: max > 1, max, min,
-      hint: spec.description });
+      hint: spec.description, ...(numbered ? { numbered, short: 'Image' } : {}) });
   }
   return out;
 }
 
 /** Slots for an ordinary request. A picture request takes a source picture and, when the model reports room for more (``refs`` = how many pictures it takes in all),
  *  reference pictures; a chat message takes pictures for a model that can see. Extra pictures are never dropped silently: they stay in the tray, marked "not used". */
-export function plainSlots(op: 'text' | 'image' | 'video', opts: { needSource: boolean; canUseSource: boolean; vision: boolean; refs?: number; alias?: string }): Slot[] {
+export function plainSlots(op: 'text' | 'image' | 'video', opts: { needSource: boolean; canUseSource: boolean; vision: boolean; refs?: number; alias?: string; refMode?: boolean }): Slot[] {
   const who = opts.alias || 'This model';
+  // reference-to-video (MiniMax H3): the pictures are references, named Image 1 ... Image N in the prompt. A first frame and references exclude each other, so in this
+  // mode there is only the reference slot; a picture can never be dropped silently, because the slot is not soft: one too many is a visible problem.
+  if (op === 'video' && opts.refMode && (opts.refs ?? 0) >= 1) {
+    const cap = Math.min(opts.refs!, H3_MAX_REFS);
+    return [{ input: 'ref', label: 'Reference picture', kind: 'image', multi: cap > 1, max: cap, min: 1, short: 'Image', numbered: 'Image', hint: `${who} takes up to ${cap} reference pictures.` }];
+  }
   if (op === 'text') return opts.vision ? [{ input: 'attach', label: 'Attached picture', kind: 'image', multi: true, max: 10, min: 0, short: '', soft: true, softWhy: `${who} reads at most 10 pictures in one message.` }] : [];
   if (!opts.canUseSource && !opts.needSource) return [];
   const cap = op === 'image' ? Math.max(1, opts.refs ?? 1) : 1;
