@@ -1,5 +1,23 @@
 # Release notes
 
+## 0.13.2 (MiniMax H3 reference pictures; OpenJutsu "target is too long" fixed)
+
+No schema change (11). Needs the media engine that publishes `references: 9` and `mode_pictures.r2v: 9` for `minimax-h3`; against the earlier engine (two pictures) the same code
+asks for no more than that engine says. Full description: `docs/H3_MULTI_REFERENCE.md`.
+
+- **`'target' is too long.` fixed.** The Studio wrote the one "describe the subject" text into every engine input of the operation (`target`, which the engine limits to 120
+  characters because it is what the tracker looks for, and `prompt`), and the engine's limit surfaced as the bare input name. Now the engine's own limit (published per
+  operation) is shown beside the box with a live count, a description that is too long is stopped with a sentence naming the field, the length and the limit
+  (in the Studio, the message box and the API), nothing is cut, and the advanced-swap `roles` text is refused instead of silently shortened.
+- **Up to nine reference pictures for MiniMax H3.** In the one composer, a video model that takes references shows them as Image 1 ... Image 9 in the order shown: pick or drop
+  many at once, add singly, reorder, remove, replace; small "Image N" chips write `<Picture N>` in the prompt. One picture is still a first frame unless marked a
+  reference. The tenth picture is refused when added. Nothing is dropped silently any more (the conversation path used to send only the first picture of a video).
+- **Studio: pictures to video.** "Make a video from up to nine pictures" starts a project with no source video (the engine's reference profile needs none); the Studio
+  and the message box now use the engine's real count of nine for it (not the 64 it merely accepts).
+- Work Mode: `generate_video` takes `inputs.reference_images` (1 to 9 files); the media API takes `references`; finished videos show which picture was Image N.
+- Not wired: reference videos and reference audio (the model supports 3 + 3; the engine does not offer them yet).
+- Rollback: reinstall the 0.13.1 wheel (no migration).
+
 ## 0.13.1 (one conversation, one composer; Experiments)
 
 Web interface only. No backend, schema (11) or API change; the media, Work Mode, Imajutsu, OpenJutsu and Recon3D services are untouched.
