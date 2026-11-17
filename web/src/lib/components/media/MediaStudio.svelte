@@ -58,7 +58,7 @@
   $effect(() => { const r = opts?.resolution; if (r && !rsSet) { rsSet = true; rs = defaultRes(r); } });
   // a picture to edit or animate sets the starting shape to its own (until the person chooses another), so nothing is trimmed or extended by surprise
   let aspectTouched = false;
-  $effect(() => { const a = nearestAspect(ref?.width, ref?.height); if (a && !aspectTouched) rs.aspect = a; });
+  $effect(() => { const a = !refMode ? nearestAspect(ref?.width ?? (multi ? readyItems[0]?.asset?.width : undefined), ref?.height ?? (multi ? readyItems[0]?.asset?.height : undefined)) : null; if (a && !aspectTouched) rs.aspect = a; else if (refMode && !aspectTouched && opts?.resolution) rs.aspect = defaultRes(opts.resolution).aspect; });
   const useRes = $derived(!advanced && !!opts?.resolution && !!model?.resolution);
   const rplan = $derived(useRes ? planFor(model?.resolution, rs) : undefined);
   const dplan = $derived(kind === 'video' && model?.duration ? planDuration(secs, model.duration, { fps, maxSeconds: vmax }) : null);
@@ -81,7 +81,53 @@
   }
   function clearRef() { up?.cancel(); up = null; ref = null; refNote = ''; }
   onMount(() => { const h = handoff[kind]; if (h) { ref = h; handoff[kind] = null; } });
+  $effect(() => { if (multi && ref) untrack(() => { addAssets([ref!]); ref = null; }); });
   const refBusy = $derived(!!up && up.active);
+
+  // ---- several reference pictures (MiniMax H3 reference-to-video): Image 1 ... Image N, in the order shown ----------------------------------------------
+  type Item = { key: string; asset?: Asset; up?: Upload; error?: string; name: string };
+  const refCap = $derived<number>(kind === 'video' && !advanced ? Number(model?.ref_cap) || 0 : 0);
+  const multi = $derived(refCap >= 2);
+  let items = $state<Item[]>([]), picUse = $state<'frame' | 'refs'>('frame'), itemNote = $state('');
+  let multiInput: HTMLInputElement | undefined = $state(), promptBox: HTMLTextAreaElement | undefined = $state(), seq = 0;
+  const refMode = $derived(multi && (items.length >= 2 || (items.length === 1 && picUse === 'refs')));
+  const itemsBusy = $derived(items.some((i) => i.up?.active));
+  $effect(() => { if (items.length !== 1) picUse = 'frame'; });
+  function addFiles(list: FileList | File[]) {
+    itemNote = '';
+    for (const f of list) {
+      if (items.length >= refCap) { itemNote = `${model?.alias ?? 'This model'} takes at most ${refCap} reference pictures.`; break; }
+      if (!f.type.startsWith('image/')) { itemNote = `${f.name} is not a picture.`; continue; }
+      const why = precheck(f, maxMb); if (why) { itemNote = why; continue; }
+      const it: Item = { key: `i${++seq}`, name: f.name, up: new Upload(f, false) };
+      items.push(it);
+      const live = items[items.length - 1];
+      live.up!.start().then((a) => { if (a) { live.asset = a; live.name = a.name ?? live.name; live.up = undefined; } else if (live.up?.status === 'error') live.error = live.up.error; else items = items.filter((x) => x.key !== live.key); });
+    }
+  }
+  function addAssets(list: Asset[]) {
+    itemNote = '';
+    for (const a of list) {
+      if (a.kind !== 'image') continue;
+      if (items.length >= refCap) { itemNote = `${model?.alias ?? 'This model'} takes at most ${refCap} reference pictures.`; break; }
+      items.push({ key: `i${++seq}`, asset: a, name: a.name ?? 'Picture' });
+    }
+  }
+  function chosenMany(e: Event) { const i = e.currentTarget as HTMLInputElement; if (i.files) addFiles([...i.files]); i.value = ''; }
+  function removeItem(key: string) { const it = items.find((x) => x.key === key); it?.up?.cancel(); items = items.filter((x) => x.key !== key); itemNote = ''; }
+  function moveItem(i: number, d: number) { const j = i + d; if (j < 0 || j >= items.length) return; const a = items.slice(); [a[i], a[j]] = [a[j], a[i]]; items = a; }
+  /** Write <Picture N> into the description at the caret. */
+  function tag(n: number) {
+    const a = promptBox?.selectionStart ?? prompt.length, b = promptBox?.selectionEnd ?? prompt.length, pre = prompt.slice(0, a), post = prompt.slice(b);
+    const lead = pre && !/\s$/.test(pre) ? ' ' : '', tail = /^\s/.test(post) ? '' : ' ', t = `<Picture ${n}>`;
+    prompt = pre + lead + t + tail + post;
+    const at = (pre + lead + t + tail).length;
+    requestAnimationFrame(() => { promptBox?.focus(); promptBox?.setSelectionRange(at, at); });
+  }
+  const readyItems = $derived(items.filter((i) => i.asset));
+  const usable = $derived(Math.min(readyItems.length, refCap));
+  // when the model changes to one without references, the pictures stay out of the way (never sent)
+  $effect(() => { if (!multi && items.length) untrack(() => { for (const i of items) i.up?.cancel(); items = []; }); });
 
   // ---- result --------------------------------------------------------------------------------------------------------------
   let job = $state<any>(null), starting = $state(false), err = $state('');
@@ -90,7 +136,7 @@
   async function loadRecent() { try { recent = (await recentJobs(kind)).filter((j) => j.status === 'completed' && j.assets?.length).slice(0, 6); } catch { recent = []; } }
   onMount(loadRecent);
 
-  const why = $derived(blockReason({ kind, model, prompt, hasRef: !!ref || refBusy, refBusy, secondsOver: !!vmax && !!dplan && dplan.seconds > vmax + 1e-9,
+  const why = $derived((multi && itemsBusy ? 'Wait for the pictures to finish uploading.' : multi && items.some((i) => i.error) ? 'Remove the picture that did not upload.' : '') || blockReason({ kind, model, prompt, hasRef: multi ? (!refMode && items.length > 0) : (!!ref || refBusy), refBusy, secondsOver: !!vmax && !!dplan && dplan.seconds > vmax + 1e-9,
     noDuration: kind === 'video' && !!model?.duration && !dplan, tooLong: prompt.length > promptMax }) || (rplan && !rplan.supported ? rplan.reason ?? 'This model cannot make that shape.' : ''));
 
   async function generate() {
@@ -100,7 +146,9 @@
       seconds: dplan?.seconds ?? null, fps: advanced ? fps : null, model, editParams: !!ui.composer.edit_params });
     if (useRes) Object.assign(media, resParams(rs));
     try {
-      job = ref ? await startFromReference(uid, kind, modelId, prompt, ref.id, media) : await startFromWords(kind, modelId, prompt, media);
+      if (multi && refMode) job = await startFromWords(kind, modelId, prompt, { ...media, references: readyItems.slice(0, usable).map((i) => i.asset!.id) });
+      else if (multi && readyItems.length === 1) job = await startFromReference(uid, kind, modelId, prompt, readyItems[0].asset!.id, media);
+      else job = ref ? await startFromReference(uid, kind, modelId, prompt, ref.id, media) : await startFromWords(kind, modelId, prompt, media);
       stage?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     } catch (e) { err = errText(e); } finally { starting = false; }
   }
@@ -116,7 +164,7 @@
     <form class="form" onsubmit={(e) => { e.preventDefault(); generate(); }} aria-label={kind === 'image' ? 'Make a picture' : 'Make a video'}>
       <div class="field">
         <label for="st-prompt">{kind === 'image' ? 'What should the picture show?' : 'What should happen in the video?'}</label>
-        <textarea id="st-prompt" class="input" rows="5" bind:value={prompt} onkeydown={onKey} maxlength={promptMax + 1000}
+        <textarea id="st-prompt" class="input" rows="5" bind:this={promptBox} bind:value={prompt} onkeydown={onKey} maxlength={promptMax + 1000}
           placeholder={kind === 'image' ? 'A lighthouse on a cliff at dusk, long shadows, calm sea' : 'A paper boat drifts down a rain-soaked street, the camera follows at water level'}
           aria-describedby="st-hint"></textarea>
         <span id="st-hint" class="hint tiny">Ctrl+Enter makes it.{#if prompt.length > promptMax * 0.8} {prompt.length} of {promptMax} characters.{/if}</span>
@@ -144,6 +192,47 @@
         <DurationControl spec={model.duration} bind:seconds={secs} {fps} maxSeconds={vmax} onuser={() => (secsTouched = true)} />
       {/if}
 
+      {#if multi}
+      <div class="field ref" data-testid="multi-ref">
+        <span class="label" id="st-mref-l">Pictures <span class="muted">optional, up to {refCap}</span></span>
+        {#if items.length}
+          <ul class="mrefs" aria-labelledby="st-mref-l">
+            {#each items as it, i (it.key)}
+              <li class="mref" data-testid="mref">
+                <span class="mt">{#if it.asset}<MediaThumb id={it.asset.id} kind="image" name={it.name} ratio="1 / 1" badge={false} />{:else if it.up?.local}<img src={it.up.local} alt="" />{/if}
+                  {#if it.up?.active}<span class="mp tiny" role="status">{Math.round((it.up.fraction ?? 0) * 100)}%</span>{/if}
+                  {#if it.error}<span class="mp bad tiny" role="alert">{it.error}</span>{/if}</span>
+                <span class="mn">{refMode ? `Image ${i + 1}` : 'First frame'}</span>
+                <span class="ma">
+                  <button type="button" class="btn ghost sm" onclick={() => moveItem(i, -1)} disabled={i === 0} aria-label={`Move ${it.name} earlier`}><Icon name="chevron" size={13} /></button>
+                  <button type="button" class="btn ghost sm" onclick={() => moveItem(i, 1)} disabled={i === items.length - 1} aria-label={`Move ${it.name} later`}><Icon name="chevron" size={13} /></button>
+                  <button type="button" class="btn ghost sm" onclick={() => removeItem(it.key)} aria-label={`Remove ${it.name}`}><Icon name="x" size={13} /></button>
+                </span>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+        {#if items.length < refCap}
+          <div class="refadd">
+            <button type="button" class="btn" disabled={!canUpload} onclick={() => multiInput?.click()}><Icon name="upload" size={15} /> {items.length ? 'Add pictures' : 'Upload pictures'}</button>
+            <button type="button" class="btn" disabled={!canUpload} onclick={() => (pickerOpen = true)}><Icon name="library" size={15} /> From Library</button>
+          </div>
+        {/if}
+        <input bind:this={multiInput} type="file" accept="image/*" multiple class="sr-only" tabindex="-1" aria-labelledby="st-mref-l" onchange={chosenMany} />
+        {#if items.length === 1}
+          <div class="mseg" role="radiogroup" aria-label="How to use this picture">
+            <button type="button" role="radio" aria-checked={picUse === 'frame'} class:on={picUse === 'frame'} onclick={() => (picUse = 'frame')}>First frame</button>
+            <button type="button" role="radio" aria-checked={picUse === 'refs'} class:on={picUse === 'refs'} onclick={() => (picUse = 'refs')}>Reference</button>
+          </div>
+        {:else if refMode}
+          <div class="chips" role="group" aria-label="Name a picture in your description">
+            {#each Array.from({ length: Math.min(items.length, refCap) }, (_, k) => k + 1) as n (n)}<button type="button" class="chip" onclick={() => tag(n)} title={`Writes <Picture ${n}> in your description`}>Image {n}</button>{/each}
+          </div>
+          <span class="hint tiny">Name them in your description where they should appear, for example &lt;Picture 1&gt;.</span>
+        {/if}
+        {#if itemNote}<p class="err small" role="alert">{itemNote}</p>{/if}
+      </div>
+      {:else}
       <div class="field ref">
         <span class="label" id="st-ref-l">Reference picture {#if rules.needs}<span class="req">required</span>{:else}<span class="muted">optional</span>{/if}</span>
         {#if ref || up}
@@ -166,6 +255,7 @@
         {#if refNote}<p class="err small" role="alert">{refNote}</p>{/if}
         {#if !ref && !up && !rules.needs && model && !rules.accepts}<span class="hint tiny">{model.alias} works from words only.</span>{/if}
       </div>
+      {/if}
 
       {#if advanced}
         <fieldset class="adv-set">
@@ -231,7 +321,7 @@
       {/if}
     </section>
   </div>
-  <MediaAssetPicker bind:open={pickerOpen} accept="image" title="Choose a reference picture" onpick={(a) => { up?.cancel(); up = null; ref = a[0]; }} />
+  <MediaAssetPicker bind:open={pickerOpen} accept="image" title={multi ? "Choose pictures" : "Choose a reference picture"} onpick={(a) => { if (multi) { addAssets(a); return; } up?.cancel(); up = null; ref = a[0]; }} />
 {/if}
 
 <style>
@@ -263,4 +353,14 @@
     .studio { grid-template-columns: minmax(0, 1fr); gap: 20px; padding: 12px 16px 24px; }
     .blank { min-height: 220px; }
   }
+  .mrefs { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 10px; }
+  .mref { display: grid; gap: 4px; justify-items: stretch; }
+  .mt { position: relative; display: block; aspect-ratio: 1; border-radius: 10px; overflow: hidden; border: 1px solid var(--border); background: var(--m-card); } .mt img { width: 100%; height: 100%; object-fit: cover; }
+  .mp { position: absolute; inset: auto 0 0 0; padding: 12px 6px 4px; color: #fff; background: linear-gradient(to top, rgba(10,11,12,.8), transparent); } .mp.bad { background: rgba(120,28,28,.85); }
+  .mn { font-size: 12px; font-weight: 600; } .ma { display: flex; gap: 2px; } .ma :global(.btn) { padding-inline: 6px; } .ma :global(.btn:first-child svg) { transform: scaleX(-1); }
+  .chips { display: flex; gap: 5px; flex-wrap: wrap; } .chip { all: unset; box-sizing: border-box; cursor: pointer; padding: 2px 10px; min-height: 26px; display: inline-flex; align-items: center; border-radius: 13px; border: 1px solid var(--border-strong); font-size: 12px; font-weight: 500; }
+  .chip:hover { background: var(--hover); border-color: var(--m-ring); } .chip:focus-visible { outline: 2px solid var(--m-ring); outline-offset: 1px; }
+  .mseg { display: inline-flex; width: fit-content; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; }
+  .mseg button { all: unset; box-sizing: border-box; cursor: pointer; padding: 4px 12px; min-height: 28px; font-size: 12.5px; font-weight: 500; color: var(--fg-muted); } .mseg button + button { border-left: 1px solid var(--border-strong); }
+  .mseg button.on { background: var(--hover); color: var(--fg); } .mseg button:focus-visible { outline: 2px solid var(--m-ring); outline-offset: -2px; }
 </style>

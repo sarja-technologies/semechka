@@ -220,3 +220,27 @@ test('8 a model with no reference-to-video refuses several pictures in plain wor
 });
 
 void F;
+
+test('9 the full-screen Videos page takes the same pictures: Image 1 .. Image 3, reordered, named in the description, all sent in that order', async ({ page }) => {
+  await page.goto('/video');
+  await expect(page.getByRole('heading', { name: 'Videos' })).toBeVisible();
+  await page.getByRole('button', { name: /^(Video |Picture )?[Mm]odel: / }).click();
+  await page.getByRole('listbox').getByRole('option', { name: /Fake Ref/ }).first().click();
+  const multi = page.getByTestId('multi-ref');
+  await expect(multi).toBeVisible();
+  await multi.locator('input[type=file]').setInputFiles(PICS.slice(0, 3));
+  await expect(multi.getByTestId('mref')).toHaveCount(3, { timeout: 30_000 });
+  await expect(multi.locator('.mn')).toHaveText(['Image 1', 'Image 2', 'Image 3']);
+  // move the first picture later: Image 1 is now the second file
+  await multi.getByTestId('mref').nth(0).getByRole('button', { name: /^Move .* later/ }).click();
+  await page.getByLabel('What should happen in the video?').fill('Meet:');
+  await multi.getByRole('button', { name: 'Image 1' }).click();
+  await multi.getByRole('button', { name: 'Image 3' }).click();
+  await expect(page.getByLabel('What should happen in the video?')).toHaveValue('Meet: <Picture 1> <Picture 3> ');
+  await page.getByTestId('generate').click();
+  await expect(page.locator('figure.res video')).toBeVisible({ timeout: 30_000 });
+  const r = await received(page);
+  expect(r.refs).toEqual([SHA[1], SHA[0], SHA[2]]);
+  expect(r.start).toBeNull();
+  await shot(page, '9-videos-page');
+});

@@ -12,7 +12,7 @@ export type MediaModel = {
   limits?: { resolutions?: number[][]; min_side?: number; max_side?: number; multiple?: number; steps?: number[]; [k: string]: any };
   defaults?: { width?: number; height?: number; steps?: number; seconds?: number; [k: string]: any };
   duration?: DurationSpec & { default: number };
-  profile?: any; description?: string | null; loaded?: boolean | null; resolution?: ModelRes;
+  profile?: any; description?: string | null; loaded?: boolean | null; resolution?: ModelRes; ref_cap?: number;
 };
 
 export type Choice = { v: string; label: string };
