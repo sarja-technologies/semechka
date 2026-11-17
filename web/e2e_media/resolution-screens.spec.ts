@@ -164,7 +164,7 @@ test('5 pictures: AI upscaling that is not set up is said plainly, the size aske
 
 test('6 the conversation studio composer: the same picker in the picture and video settings, 44 px targets on a phone, Generate off with the reason on a shape the model lacks', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto('/experimental/studio?new=' + Date.now());
+  await page.goto('/chat?new=' + Date.now());
   await page.getByRole('radio', { name: 'Video' }).click();
   await model(page, /Fake Wide/);
   await page.getByRole('button', { name: 'Settings', exact: true }).click();

@@ -1,19 +1,17 @@
-// One place that decides what the shell offers. The primary navigation is exactly four places: Chat, Images, Videos and
-// Experimental. Everything else (Library, knowledge, assistants, usage, help, account, administration) is secondary and
+// One place that decides what the shell offers. The primary navigation is exactly two places: Chat (one conversation, one composer: text, attachments,
+// pictures, videos and Work Mode) and Experiments. Everything else (Library, knowledge, assistants, usage, help, account, administration) is secondary and
 // reachable from the account menu and the command palette. What is offered always comes from /api/me; the server checks
 // every request again, so hiding an entry is a courtesy, never the guard.
 export type NavEntry = { id: string; label: string; available: boolean; reason?: string };
-export type PrimaryId = 'chat' | 'image' | 'video' | 'experimental';
+export type PrimaryId = 'chat' | 'experimental';
 export type PrimaryEntry = { id: PrimaryId; label: string; href: string; icon: string; match: (path: string) => boolean };
 
 const starts = (...p: string[]) => (path: string) => p.some((x) => path === x || path.startsWith(x + '/'));
 
 const ALL: PrimaryEntry[] = [
   { id: 'chat', label: 'Chat', href: '/chat', icon: 'chat', match: starts('/chat') },
-  { id: 'image', label: 'Images', href: '/image', icon: 'image', match: starts('/image') },
-  { id: 'video', label: 'Videos', href: '/video', icon: 'video', match: starts('/video') },
-  // the standalone Imajutsu and OpenJutsu pages are only reachable from Experimental, so they keep its tab lit
-  { id: 'experimental', label: 'Experimental', href: '/experimental', icon: 'sliders', match: starts('/experimental', '/imajutsu', '/openjutsu') }
+  // the full-screen Images and Videos pages, Imajutsu and OpenJutsu are reached from Experiments, so they keep its tab lit
+  { id: 'experimental', label: 'Experiments', href: '/experimental', icon: 'sliders', match: starts('/experimental', '/image', '/video', '/imajutsu', '/openjutsu') }
 ];
 
 /** True when the server offers any experimental tool: advanced generation, the picture studio, the video editor, or analysing a video. */
@@ -22,14 +20,12 @@ export function experimentalAvailable(ui: any): boolean {
   return !!(o.image?.enabled || o.video?.enabled || o.imajutsu?.enabled || o.openjutsu?.enabled || o.extras?.enabled);
 }
 
-/** The four primary places this person may use. A place the server does not offer is left out entirely (no dead link). */
+/** The primary places this person may use. A place the server does not offer is left out entirely (no dead link). */
 export function primaryNav(ui: any): PrimaryEntry[] {
   if (!ui) return [];
   const o = ui.operations ?? {};
   const on: Record<PrimaryId, boolean> = {
     chat: !!ui.modes?.chat?.enabled,
-    image: !!o.image?.enabled,
-    video: !!o.video?.enabled,
     experimental: experimentalAvailable(ui)
   };
   return ALL.filter((e) => on[e.id]);

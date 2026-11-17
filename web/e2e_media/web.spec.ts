@@ -1,5 +1,5 @@
-// The simplified interface (consolidation, workstream web): four places (Chat, Images, Videos, Experimental), the Chat | Work switch, the Images and
-// Videos screens with genuine progress, the Experimental hub and REA. Real Chrome, the real Semechka server and database, the engine double with its real
+// The simplified interface (consolidation, workstream web; one composer in 0.13.1): two places (Chat, Experiments), the Chat | Work switch, the full-screen Images and
+// Videos screens with genuine progress, the Experiments hub and REA. Real Chrome, the real Semechka server and database, the engine double with its real
 // capabilities. What is NOT real is said in each test: the Work Mode API (workstream `work` has not merged a server yet) is answered by the browser's own
 // route interception with events shaped by docs/WORK_MODE_GOOSE.md, so those tests prove the screen, not the agent.
 //
@@ -33,10 +33,10 @@ test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
 });
 
-test('1 the main navigation is exactly Chat, Images, Videos and Experimental; the removed places are nowhere in it or in the palette', async ({ page }) => {
+test('1 the main navigation is exactly Chat and Experiments; the removed places are nowhere in it or in the palette', async ({ page }) => {
   await page.goto('/');
   await expect(page).toHaveURL(/\/chat/);
-  await expect(main(page).getByRole('link')).toHaveText(['Chat', 'Images', 'Videos', 'Experimental']);
+  await expect(main(page).getByRole('link')).toHaveText(['Chat', 'Experiments']);
   await expect(main(page).getByRole('link', { name: 'Chat' })).toHaveAttribute('aria-current', 'page');
   for (const gone of [/Imajutsu/, /OpenJutsu/, /Trinodal/, /Workspaces/, /OpenSfield/, /^Code$/]) await expect(page.getByRole('link', { name: gone })).toHaveCount(0);
   await page.keyboard.press('Control+k');
@@ -52,30 +52,39 @@ test('1 the main navigation is exactly Chat, Images, Videos and Experimental; th
   await expect(page.getByRole('menuitem', { name: /Account and security/ })).toBeVisible();
   await expect(page.getByRole('menuitem', { name: /Administration/ })).toBeVisible();
   await shot(page, '01-navigation');
-  for (const [name, url] of [['Images', /\/image$/], ['Videos', /\/video$/], ['Experimental', /\/experimental$/]] as const) {
-    await page.keyboard.press('Escape');
-    await main(page).getByRole('link', { name }).click();
+  await page.keyboard.press('Escape');
+  await main(page).getByRole('link', { name: 'Experiments' }).click();
+  await expect(page).toHaveURL(/\/experimental$/);
+  await expect(main(page).getByRole('link', { name: 'Experiments' })).toHaveAttribute('aria-current', 'page');
+  // the full-screen Images and Videos pages sit under Experiments and keep its tab lit
+  for (const [name, url] of [['Images', /\/image$/], ['Videos', /\/video$/]] as const) {
+    await page.goto('/experimental');
+    await page.getByRole('link', { name: new RegExp('^' + name) }).click();
     await expect(page).toHaveURL(url);
-    await expect(main(page).getByRole('link', { name })).toHaveAttribute('aria-current', 'page');
+    await expect(main(page).getByRole('link', { name: 'Experiments' })).toHaveAttribute('aria-current', 'page');
   }
 });
 
-test('2 old addresses land where the function lives now', async ({ page }) => {
+test('2 old addresses land where the function lives now; ?op= opens the composer on a picture or a video', async ({ page }) => {
   await page.goto('/chat?new=1&op=image');
-  await expect(page).toHaveURL(/\/image$/);
-  await page.goto('/chat?new=1&op=video');
-  await expect(page).toHaveURL(/\/video$/);
+  await expect(page.getByRole('radio', { name: 'Picture' })).toHaveAttribute('aria-checked', 'true');
+  await page.goto('/chat?new=2&op=video');
+  await expect(page.getByRole('radio', { name: 'Video' })).toHaveAttribute('aria-checked', 'true');
+  await page.goto('/experimental/studio?new=3&op=image');
+  await expect(page).toHaveURL(/\/chat/);
+  await expect(page.getByRole('radio', { name: 'Picture' })).toHaveAttribute('aria-checked', 'true');
   await page.goto('/code');
   await expect(page).toHaveURL(/\/chat/);
   await page.goto('/workspaces');
   await expect(page).toHaveURL(/\/chat/);
 });
 
-test('3 Chat is for conversation: no Picture or Video switch in the composer, a Chat | Work switch above it', async ({ page }) => {
+test('3 one conversation, one composer: Chat, Picture and Video in the same composer, a Chat | Work switch above it', async ({ page }) => {
   await page.goto('/chat?new=' + Date.now());
-  await expect(page.getByLabel('Message', { exact: true })).toBeVisible();
-  await expect(page.getByRole('radio', { name: 'Picture' })).toHaveCount(0);
-  await expect(page.getByRole('radio', { name: 'Video' })).toHaveCount(0);
+  await expect(page.getByLabel('Message', { exact: true })).toHaveCount(1);
+  const what = page.getByRole('radiogroup', { name: 'What to make' });
+  await expect(what.getByRole('radio')).toHaveText([/Text/, /Picture/, /Video/]);
+  await expect(page.getByRole('button', { name: 'Add pictures, videos or files' })).toBeVisible();
   const sw = page.getByRole('radiogroup', { name: 'Mode of this conversation' });
   await expect(sw.getByRole('radio', { name: 'Chat' })).toHaveAttribute('aria-checked', 'true');
   await shot(page, '03-chat');
@@ -84,7 +93,7 @@ test('3 Chat is for conversation: no Picture or Video switch in the composer, a 
 test('4 Work with no Work API on the server says so plainly, never a fake agent; Chat comes back unchanged (this server really has no /api/work/goose)', async ({ page }) => {
   await page.goto('/chat?new=' + Date.now());
   await page.getByRole('radio', { name: 'Work' }).click();
-  await expect(page.getByTestId('work-unavailable')).toContainText('Work Mode is not available on this server');
+  await expect(page.getByTestId('work-unavailable')).toContainText(/Work Mode is (not available on this server|turned off by your administrator)/);   // 404 from an older server, 'disabled' from this one
   await expect(page.getByLabel('Message to the agent')).toHaveCount(0);
   await shot(page, '04-work-unavailable');
   await page.getByRole('radio', { name: 'Chat' }).click();
@@ -169,28 +178,29 @@ test('7 Videos: the length is seconds only (slider and typed number agree, the h
   await shot(page, '07-video-result');
 });
 
-test('8 Experimental lists every advanced tool the server offers; REA says it is not offered when the engine has no analysis tool', async ({ page }) => {
+test('8 Experiments lists every advanced tool the server offers; REA says it is not offered when the engine has no analysis tool', async ({ page }) => {
   await page.goto('/experimental');
-  for (const name of ['Picture studio', 'Upscale', 'iPhone Photo', 'Advanced image', 'Conversation studio', 'Video editor', 'Advanced video', /REA, video reverse engineer/]) {
+  for (const name of ['Picture studio', 'Upscale', 'iPhone Photo', 'Advanced image', /^Images/, /^Videos/, 'Video editor', 'Advanced video', /REA, video reverse engineer/]) {
     await expect(page.getByRole('link', { name })).toBeVisible();
   }
+  await expect(page.getByRole('link', { name: 'Conversation studio' })).toHaveCount(0);   // that is Chat now
   await shot(page, '08a-experimental');
   await page.getByRole('link', { name: /REA, video reverse engineer/ }).click();
   await expect(page.getByTestId('rea-absent')).toContainText('REA is not available on this server');
-  await page.getByRole('link', { name: 'Experimental', exact: true }).first().click();
+  await page.getByRole('link', { name: 'Experiments', exact: true }).first().click();
   await page.getByRole('link', { name: 'Advanced video' }).click();
   await expect(page.getByLabel('Seed')).toBeVisible();
   await page.goto('/experimental');
   await page.getByRole('link', { name: 'Picture studio' }).click();
-  await expect(page.getByRole('link', { name: 'Experimental' }).first()).toBeVisible();    // the way back
+  await expect(page.getByRole('link', { name: 'Experiments' }).first()).toBeVisible();    // the way back
 });
 
-test('9 phone width: the four places sit in a bar at the foot, the header tabs step aside, nothing scrolls sideways', async ({ page }) => {
+test('9 phone width: the two places sit in a bar at the foot, the header tabs step aside, nothing scrolls sideways', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   for (const url of ['/chat', '/image', '/video', '/experimental']) {
     await page.goto(url);
     const bar = page.getByRole('navigation', { name: 'Main' }).last();
-    await expect(bar.getByRole('link')).toHaveCount(4);
+    await expect(bar.getByRole('link')).toHaveCount(2);
     await expect(bar).toBeInViewport();
     const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     expect(over, url).toBeLessThanOrEqual(0);

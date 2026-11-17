@@ -1,5 +1,24 @@
 # Release notes
 
+## 0.13.1 (one conversation, one composer; Experiments)
+
+Web interface only. No backend, schema (11) or API change; the media, Work Mode, Imajutsu, OpenJutsu and Recon3D services are untouched.
+
+- **One composer.** Chat is the only conversation page and has the only composer: text, attachments (pictures, videos, files, the Library), making
+  pictures, editing a picture, and making videos, with the existing quality, aspect ratio, Enhance to 2K, length and model controls. Pictures and videos
+  appear in the same thread with their progress, preview and downloads. This is the composer that the "Conversation studio" under Experimental had; it
+  is back where it belongs, and `/experimental/studio` now opens the same conversation in Chat.
+- **Work Mode at the top.** The Chat | Work switch above every conversation is unchanged, but the two sides now stay mounted: switching no longer drops a
+  half-written message, an attached file, a reply that is being written, or a running agent.
+- **Experiments.** The main navigation is Chat and Experiments. Experiments lists the advanced tools and the two full-screen pages (Images, Videos), which
+  work as before. A picture chosen in the Library now opens in the Chat composer as the source of the next picture or video.
+- **Reasoning, inline.** When a model exposes its reasoning, it appears above the answer as it is written: italic, muted, newest lines in view, no
+  "Thinking" label, arrow or card. Only the latest few lines show; **Read more** opens everything the provider exposed, **Show less** goes back. A model
+  that exposes nothing shows nothing (never an empty section). The text is exactly what the provider streamed; a provider that sends only a summary shows
+  that summary. Reasoning is **not stored** (as before): it stays while the tab holds the conversation and is gone after a reload. The Work Mode timeline
+  uses the same presentation.
+- Rollback: reinstall the 0.13.0 wheel (no migration). `docs/UNIFIED_COMPOSER.md` has the details and the verification record.
+
 ## 0.8.0 (media composer: drag and drop, previews, trim and crop, OpenJutsu references in the composer)
 
 Schema unchanged (11). New setting `media.upload_max_mb` (default 512). Needs `ffmpeg` and `ffprobe` on the server for videos. Full description,

@@ -4,6 +4,7 @@
   import Markdown from '$lib/components/Markdown.svelte';
   import Sources from '$lib/components/Sources.svelte';
   import ModelIcon from './ModelIcon.svelte';
+  import Thinking from './Thinking.svelte';
   import MediaCard from './MediaCard.svelte';
   import VideoPreview from '$lib/components/media/VideoPreview.svelte';
   import ImagePreview from '$lib/components/media/ImagePreview.svelte';
@@ -11,8 +12,9 @@
   import { isLibraryId, type Asset } from '$lib/media/assets';
   import type { Msg, Attachment, MsgActions } from '$lib/chat/thread.svelte';
 
-  let { m, label, busy, canBranch, canRegenerate, techOn, showSources, selected = false, act }:
-    { m: Msg; label: string; busy: boolean; canBranch: boolean; canRegenerate: boolean; techOn: boolean; showSources: boolean; selected?: boolean; act: MsgActions } = $props();
+  let { m, label, busy, canBranch, canRegenerate, techOn, showSources, selected = false, act, thinking = '', thinkOpen = false, onthink }:
+    { m: Msg; label: string; busy: boolean; canBranch: boolean; canRegenerate: boolean; techOn: boolean; showSources: boolean; selected?: boolean; act: MsgActions;
+      /** the reasoning the model exposed for this reply, while this tab still has it (it is not stored with the message) */ thinking?: string; thinkOpen?: boolean; onthink?: (open: boolean) => void } = $props();
 
   let editing = $state<string | null>(null);
   const user = $derived(m.role === 'user');
@@ -77,6 +79,7 @@
       {#if m.status === 'error' && m.meta?.error}<div class="notice bad" role="alert"><div>{m.meta.error}</div></div>{/if}
     {:else}
       {#if showSources && known.length}<Sources sources={known} />{/if}
+      {#if thinking}<Thinking text={thinking} expanded={thinkOpen} ontoggle={onthink} />{/if}
       {#if m.content}<Markdown text={m.content} cites={showSources ? cited : []} />
       {:else}<p class="muted small">{m.status === 'error' ? 'The model did not return a reply.' : m.status === 'stopped' ? 'Stopped before any text arrived.' : 'No text was produced.'}</p>{/if}
       {#if showSources && cited.length}<Sources sources={cited} kind="web" />{/if}

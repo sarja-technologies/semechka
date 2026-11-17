@@ -53,10 +53,10 @@
   const kindOf = (a: Asset): string => a.kind;   // 'audio' | '3d' come from Experimental tools
   const isOther = (a: Asset) => kindOf(a) === 'audio' || kindOf(a) === '3d';
   const openAsset = (a: Asset, edit = false) => isOther(a) ? (other = a) : openViewer(a, { edit, siblings: items, useLabel: 'Use as reference', onsaved: (n) => { items = [n, ...items.filter((x) => x.id !== n.id)]; }, onuse: (n) => useIn(n) });
-  /** A picture becomes the reference on the Images screen; a video goes to the video editor (Experimental). */
+  /** A picture becomes the source of the next picture or video in Chat; a video goes to the video editor (Experiments). */
   function useIn(a: Asset) {
     if (a.kind === 'video') { if (ops.openjutsu?.enabled) { handoff.video = a; goto('/openjutsu?new=1'); } return; }
-    if (ops.image?.enabled) { handoff.image = a; goto('/image'); }
+    if (ops.image?.enabled) { handoff.image = a; goto(`/chat?new=${Date.now()}&op=image`); }
   }
   const canUse = (a: Asset) => (isOther(a) ? false : a.kind === 'video' ? !!ops.openjutsu?.enabled : !!ops.image?.enabled);
   async function remove() {
@@ -125,7 +125,7 @@
               <p class="pr" title={label(a)}>{label(a)}</p>
               <p class="tiny muted">{[...facts(a).slice(0, 2), when(a.created_at)].filter(Boolean).join(' · ')}</p>
               <div class="acts">
-                {#if canUse(a)}<button class="btn ghost sm" onclick={() => useIn(a)} title={a.kind === 'video' ? 'Open it in the video editor (Experimental)' : 'Use it as the reference picture on Images'}><Icon name="plus" size={14} /> {a.kind === 'video' ? 'Edit' : 'Use'}</button>{/if}
+                {#if canUse(a)}<button class="btn ghost sm" onclick={() => useIn(a)} title={a.kind === 'video' ? 'Open it in the video editor (Experiments)' : 'Use it as the reference picture on Images'}><Icon name="plus" size={14} /> {a.kind === 'video' ? 'Edit' : 'Use'}</button>{/if}
                 {#if a.mime !== 'image/gif' && !isOther(a)}<button class="btn ghost icon sm" onclick={() => openAsset(a, true)} aria-label="Edit" title={a.kind === 'video' ? 'Trim or crop' : 'Crop or rotate'}><Icon name={a.kind === 'video' ? 'scissors' : 'crop'} size={15} /></button>{/if}
                 {#if a.job?.conversation_id}<a class="btn ghost icon sm" href={`/chat/${a.job.conversation_id}`} aria-label="Open its conversation" title="Conversation"><Icon name="chat" size={15} /></a>{/if}
                 <a class="btn ghost icon sm" href={contentUrl(a, { download: true })} download aria-label="Download" title="Download"><Icon name="download" size={15} /></a>

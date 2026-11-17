@@ -5,6 +5,7 @@
   import Icon from '$lib/components/Icon.svelte';
   import Markdown from '$lib/components/Markdown.svelte';
   import StreamText from '$lib/components/StreamText.svelte';
+  import Thinking from '$lib/components/chat/Thinking.svelte';
   import ToolCard from './ToolCard.svelte';
   import ApprovalCard from './ApprovalCard.svelte';
   import ChangesCard from './ChangesCard.svelte';
@@ -91,7 +92,7 @@
           {:else if it.k === 'assistant'}
             <article class="msg" aria-label="Agent">
               {#if it.text}<div class="who"><Icon name="work" size={16} /><span>Agent</span></div>{/if}
-              {#if it.reasoning}<details class="think"><summary class="small muted">Thinking</summary><pre>{it.reasoning}</pre></details>{/if}
+              {#if it.reasoning}<Thinking text={it.reasoning} live={it.key === lastAssistantKey && run.busy} />{/if}
               {#if it.text}{#if it.key === lastAssistantKey && run.busy}<StreamText text={it.text} />{:else}<Markdown text={it.text} />{/if}{/if}
             </article>
           {:else if it.k === 'tool'}<ToolCard t={it} />
@@ -155,7 +156,6 @@
   .msg { margin: 0 0 18px; display: flex; flex-direction: column; } .msg.user { align-items: flex-end; }
   .bubble { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--user-msg-bg); border-radius: var(--radius); padding: 8px 14px; max-width: min(85%, 72ch); }
   .who { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 13px; font-weight: 600; }
-  .think pre { white-space: pre-wrap; font: 12px/1.5 var(--mono); color: var(--fg-muted); margin: 4px 0 8px; border-left: 2px solid var(--border-strong); padding-left: 10px; max-height: 240px; overflow: auto; }
   .line { margin: 0 0 12px; font-size: 13px; color: var(--fg-muted); display: flex; gap: 6px; align-items: center; }
   .dock { flex: none; padding: 0 24px 14px; background: var(--bg); } .dock > :global(*) { max-width: var(--msg-w); margin-inline: auto; width: 100%; box-sizing: border-box; }
   .status { min-height: 22px; font-size: 13px; color: var(--fg-muted); display: flex; align-items: center; gap: 8px; padding: 0 4px 4px; } .status .warn { color: var(--warn); }

@@ -26,8 +26,8 @@
   import { autoAssign, currentOperation, evaluate, opLabel, plainSlots, profileSlots, type Slot } from '$lib/media/roles';
   import { isLibraryId, type Asset } from '$lib/media/assets';
 
-  let { thread, workspace, textOnly = false, assistantId = $bindable(null), collectionIds = $bindable([]), onsend, onstop, onctx, onprotect }:
-    { thread: Thread; workspace: 'chat' | 'code'; /** Chat is for conversation: pictures and videos are made on their own screens */ textOnly?: boolean; assistantId: string | null; collectionIds: string[]; onsend: (t: Turn) => void; onstop: () => void;
+  let { thread, workspace, assistantId = $bindable(null), collectionIds = $bindable([]), onsend, onstop, onctx, onprotect }:
+    { thread: Thread; workspace: 'chat' | 'code'; assistantId: string | null; collectionIds: string[]; onsend: (t: Turn) => void; onstop: () => void;
       onctx: () => void; onprotect: () => void } = $props();
 
   const ui = $derived(app.me.ui);
@@ -36,9 +36,9 @@
   let op = $state<Op>('text');
   const textOp = $derived<Operation>(workspace === 'code' ? 'code' : 'text');
   const ops = $derived<{ id: Op; label: string; icon: string }[]>([
-    { id: 'text' as Op, label: workspace === 'code' ? 'Code' : 'Chat', icon: workspace === 'code' ? 'code' : 'chat' },
-    ...(!textOnly && workspace === 'chat' && ui.operations?.image?.enabled ? [{ id: 'image' as Op, label: 'Picture', icon: 'image' }] : []),
-    ...(!textOnly && workspace === 'chat' && ui.operations?.video?.enabled ? [{ id: 'video' as Op, label: 'Video', icon: 'video' }] : [])
+    { id: 'text' as Op, label: workspace === 'code' ? 'Code' : 'Text', icon: workspace === 'code' ? 'code' : 'chat' },
+    ...(workspace === 'chat' && ui.operations?.image?.enabled ? [{ id: 'image' as Op, label: 'Picture', icon: 'image' }] : []),
+    ...(workspace === 'chat' && ui.operations?.video?.enabled ? [{ id: 'video' as Op, label: 'Video', icon: 'video' }] : [])
   ]);
   const showOps = $derived(flags.mode_selector !== false && ops.length > 1);
   $effect(() => { if (!ops.some((o) => o.id === op)) op = 'text'; });
@@ -550,7 +550,7 @@
   .chipb:hover:not(:disabled) { color: var(--fg); background: var(--hover); } .chipb.on { color: var(--fg); background: var(--m-ring-soft); border-color: var(--m-ring); }
   .chipb:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; } .chipb:disabled { cursor: default; opacity: 0.6; }
   .send.wide { width: auto; padding: 0 12px 0 9px; gap: 6px; display: inline-flex; align-items: center; } .sl { font-size: 13px; font-weight: 500; white-space: nowrap; }
-  .settings { display: flex; flex-wrap: wrap; gap: 8px 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card-bg); }
+  .settings { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card-bg); }
   .fld { display: grid; gap: 2px; font-size: 12px; color: var(--fg-muted); width: 130px; }
   .fld.wide { width: min(100%, 320px); }
   .fld .input { min-height: 32px; padding: 4px 8px; font-size: 13px; color: var(--fg); }

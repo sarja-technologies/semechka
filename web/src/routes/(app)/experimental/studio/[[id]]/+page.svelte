@@ -1,11 +1,9 @@
 <script lang="ts">
-  // Pictures and videos made inside a conversation: attach several pictures, use editing profiles, keep it all in one thread. The conversation shows up in Chat history too.
-  import ExpBack from '$lib/components/ExpBack.svelte';
-  import ChatView from '$lib/components/chat/ChatView.svelte';
+  // The Conversation studio is Chat now: one conversation, one composer. Old links and bookmarks land on the same conversation there.
+  import { goto } from '$app/navigation';
+  import { page } from '$app/state';
+  import { onMount } from 'svelte';
+  onMount(() => { goto(`/chat${page.params.id ? `/${page.params.id}` : ''}${page.url.search}`, { replaceState: true }); });
 </script>
-<svelte:head><title>Conversation studio · Experimental</title></svelte:head>
-<div class="wrap"><div class="bar"><ExpBack /></div><div class="body"><ChatView base="/experimental/studio" media /></div></div>
-<style>
-  .wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; } .bar { flex: none; padding: 6px 12px 0; display: flex; align-items: center; }
-  .body { flex: 1; min-height: 0; display: flex; flex-direction: column; } .body > :global(*) { flex: 1; min-height: 0; }
-</style>
+<svelte:head><title>Opening Chat…</title></svelte:head>
+<p class="muted" style="padding:24px" role="status">Opening…</p>

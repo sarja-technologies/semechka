@@ -55,7 +55,7 @@
   const secs = (t: number) => `${t.toFixed(1)} s`;
   async function copy(text: string, what: string) { toast((await copyText(text)) ? `${what} copied` : 'Copy is not available here.', 'ok'); }
 </script>
-<svelte:head><title>REA · Experimental</title></svelte:head>
+<svelte:head><title>REA · Experiments</title></svelte:head>
 <div class="wrap">
   <div class="head"><ExpBack /><h1>REA, video reverse engineer</h1></div>
   <p class="muted lead">Upload a video and the engine measures what is visible in it: shots, camera movement, light, colour and transitions. With scene descriptions on, a vision model describes every shot from its keyframes and writes a prompt for a similar clip. It cannot recover the prompt or the model that actually made a video.</p>

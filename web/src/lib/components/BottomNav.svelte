@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The four main places as a bar at the foot of a phone-sized screen (the header carries them on wider screens).
+  // The main places as a bar at the foot of a phone-sized screen (the header carries them on wider screens).
   import { page } from '$app/state';
   import { app } from '$lib/session.svelte';
   import { primaryNav, primaryOf } from '$lib/nav';

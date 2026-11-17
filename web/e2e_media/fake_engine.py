@@ -16,6 +16,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from fastapi import Request
+
 from tests import fake_sarness as fs
 
 HERE = Path(__file__).parent
@@ -144,6 +146,14 @@ def reset():
     HOLD["upscale"] = False
     defaults()
     return {"ok": True}
+
+
+@fs.app.post("/__control/chat_reply")
+async def chat_reply(request: Request):
+    """Queue the next chat reply: {"reasoning": ["line one\\n", ...], "content": "answer", "delay": 0.05}. A model that exposes its reasoning stream sends
+    those chunks as reasoning deltas first; leave `reasoning` out for a model without one. `delay` is the pause after every chunk."""
+    fs.STATE["chat_script"].append(await request.json())
+    return {"queued": len(fs.STATE["chat_script"])}
 
 
 @fs.app.post("/__control/hold_upscale")

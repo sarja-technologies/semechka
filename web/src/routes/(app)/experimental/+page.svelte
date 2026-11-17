@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Everything advanced, in one list. Each tool opens on its own screen; a tool the server does not offer to this person is not listed.
+  // Experiments: advanced and still-changing tools, in one list. Pictures, videos and Work Mode are not here: they belong to the conversation in Chat. Each tool opens on its own screen; a tool the server does not offer to this person is not listed.
   import { app } from '$lib/session.svelte';
   import Icon from '$lib/components/Icon.svelte';
   const o = $derived(app.me?.ui?.operations ?? {});
@@ -12,8 +12,9 @@
       { href: '/imajutsu?mode=iphone_photo', icon: 'phone', title: 'iPhone Photo', what: 'A natural-looking phone photo; the app writes the prompt for the model and keeps the 9:16 shape.', on: !!o.imajutsu?.enabled },
       { href: '/experimental/image', icon: 'sliders', title: 'Advanced image', what: 'The Images screen with the model’s own controls: size, seed, negative prompt and steps.', on: !!o.image?.enabled }
     ] },
-    { title: 'In a conversation', tools: [
-      { href: '/experimental/studio', icon: 'chat', title: 'Conversation studio', what: 'Make pictures and videos inside a thread: attach several pictures, use editing profiles, edit and make another take. It appears in Chat history too.', on: !!(o.image?.enabled || o.video?.enabled) }
+    { title: 'Full-screen pages', tools: [
+      { href: '/image', icon: 'image', title: 'Images', what: 'A page of its own for pictures: prompt, model, optional reference and your recent results. The same pictures can be made in Chat.', on: !!o.image?.enabled },
+      { href: '/video', icon: 'video', title: 'Videos', what: 'A page of its own for videos: prompt, model, optional starting picture, length and your recent results. The same videos can be made in Chat.', on: !!o.video?.enabled }
     ] },
     { title: 'Videos', tools: [
       { href: '/openjutsu', icon: 'film', title: 'Video editor', what: 'Replace or edit an object in a video you upload, with reference pictures, masks and a step-by-step plan (OpenJutsu Studio).', on: !!o.openjutsu?.enabled },
@@ -33,10 +34,10 @@
     ] }
   ].map((g) => ({ ...g, tools: g.tools.filter((t) => t.on) })).filter((g) => g.tools.length));
 </script>
-<svelte:head><title>Experimental</title></svelte:head>
+<svelte:head><title>Experiments</title></svelte:head>
 <div class="wrap">
-  <h1>Experimental</h1>
-  <p class="muted lead">Advanced tools. They give you more control and may be slower, rougher or change without notice. What you make is saved to the Library like everything else.</p>
+  <h1>Experiments</h1>
+  <p class="muted lead">Advanced tools that give you more control and may be slower, rougher or change without notice. Pictures, videos and Work Mode are in Chat. What you make here is saved to the Library like everything else.</p>
   {#each groups as g (g.title)}
     <section aria-labelledby={`g-${g.title}`}>
       <h2 id={`g-${g.title}`}>{g.title}</h2>
@@ -47,7 +48,7 @@
       </ul>
     </section>
   {:else}
-    <div class="notice info" role="status"><div>No experimental tool is available to you. Pictures and videos are made on their own screens.</div></div>
+    <div class="notice info" role="status"><div>No experimental tool is available to you. Pictures, videos and Work Mode are in Chat.</div></div>
   {/each}
 </div>
 <style>

@@ -1,5 +1,5 @@
 <script lang="ts">
-  // One Experimental group (Audio, Picture tools, 3D or Video tools): the tools the server offers this person, a form built from the engine's own input
+  // One Experiments group (Audio, Picture tools, 3D or Video tools): the tools the server offers this person, a form built from the engine's own input
   // schema, and the result. Nothing here grants access: a tool appears only when the server lists it, and the server checks every request again.
   import { onMount } from 'svelte';
   import { app } from '$lib/session.svelte';
@@ -75,7 +75,7 @@
   const when = (t?: number) => (t ? new Date(t * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '');
 </script>
 
-<svelte:head><title>{g.title} · Experimental</title></svelte:head>
+<svelte:head><title>{g.title} · Experiments</title></svelte:head>
 <div class="wrap" data-group={group}>
   <div class="head"><ExpBack /><h1>{g.title}</h1></div>
   <p class="muted lead">{g.lead}</p>

@@ -70,16 +70,22 @@ headings. Tabular figures on every number column. Chat column up to 768 px (640 
 - Density: comfortable (row 44 px) and compact (row 32 px); admin default and per-person override. Touch targets ≥ 40 px on touch.
 
 ## Layout rules
-- App shell: a slim 48 px header carrying the organisation's identity, the four main places (**Chat, Images, Videos, Experimental**) and the account
-  menu; on phones the same four sit in a bar at the foot of the screen. Chat adds a full-height sidebar (260 px, resizable, a sheet under 720 px) with
-  New conversation, search and conversation history. Images and Videos have no sidebar: previous work is in the Library (a quiet "Recent" row and a link on
-  each screen), so the generation screens stay about the one thing being made. Library, knowledge, assistants, usage, help, account and administration are
-  secondary and live in the account menu and the command palette. There are no standalone pages for Imajutsu, OpenJutsu, Trinodal, Workspaces, OpenSfield
-  or Code: working media tools are reached from Experimental, and a tool the server does not offer is not listed.
-- Images and Videos: the form on the left (words, model, optional reference picture, and for video the length in seconds), the result large on the right,
-  stacked on phones. Ordinary people never see frame counts or frame rates. The Generate button always says why it is disabled. Progress is only what the
-  engine reports; the result card follows the job.
-- Chat | Work: a two-segment switch at the top of every conversation. Work shows the agent's timeline in the same view: its words, tool calls with live
+- App shell: a slim 48 px header carrying the organisation's identity, the two main places (**Chat, Experiments**) and the account menu; on phones the same
+  two sit in a bar at the foot of the screen. Chat adds a full-height sidebar (260 px, resizable, a sheet under 720 px) with New conversation, search and
+  conversation history. Library, knowledge, assistants, usage, help, account and administration are secondary and live in the account menu and the command
+  palette. There are no standalone pages for Trinodal, Workspaces, OpenSfield or Code, and a tool the server does not offer is not listed.
+- One conversation, one composer (0.13.1): the Chat page has a single composer for text, attachments (pictures, videos, files), making pictures, editing a
+  picture, and making videos. A compact switch inside it (Chat | Picture | Video) says what the next message makes; the quality, aspect ratio, Enhance to 2K,
+  length and model controls belong to that choice. What is made appears in the same thread with its progress, preview and downloads. Pictures and videos are
+  not a separate place.
+- Experiments: advanced and still-changing tools (Imajutsu picture studio, Upscale, iPhone Photo, Advanced image and video, OpenJutsu video editor, REA,
+  audio, picture tools, 3D) and two full-screen pages for pictures and videos (Images, Videos) that keep working as before. Work Mode is not an experiment:
+  it is the Work side of the Chat | Work switch.
+- Images and Videos pages (under Experiments): the form on the left (words, model, optional reference picture, and for video the length in seconds), the
+  result large on the right, stacked on phones. Ordinary people never see frame counts or frame rates. The Generate button always says why it is disabled.
+  Progress is only what the engine reports; the result card follows the job.
+- Chat | Work: a two-segment switch at the top of every conversation. Both sides stay mounted, so switching never drops a draft, an attachment, a running
+  reply or a running agent. Work shows the agent's timeline in the same view: its words, tool calls with live
   terminal output, file diffs, and approval questions (Allow once, Always allow, Deny, Always deny). While a model is being loaded the screen says so and
   counts the seconds it has really waited (25 to 90 s is normal on the Spark). Where the server has no Work Mode the pane says that plainly.
 - Chat: one centred column; your messages in a rounded bubble on the right, replies as unboxed text under the model's

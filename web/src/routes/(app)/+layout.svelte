@@ -16,7 +16,7 @@
   const path = $derived(page.url.pathname);
   const base = '/chat';
   const flags = $derived(app.me?.ui.ui ?? {});
-  // The conversation list belongs to Chat; Images, Videos and Experimental have their own screens and a Library for what they made.
+  // The conversation list belongs to Chat (which also makes pictures and videos); Experiments has its own screens, and the Library holds what any of them made.
   const hasSidebar = $derived(flags.sidebar !== false && (path === '/chat' || path.startsWith('/chat/')) && !!app.me?.ui.modes?.chat?.enabled);
   const brand = $derived<any>({ ...app.brand, ...(app.me?.ui.brand ?? {}) });
 

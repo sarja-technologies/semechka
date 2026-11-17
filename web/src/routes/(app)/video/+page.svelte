@@ -1,7 +1,8 @@
 <script lang="ts">
+  import ExpBack from '$lib/components/ExpBack.svelte';
   import MediaStudio from '$lib/components/media/MediaStudio.svelte';
 </script>
-<svelte:head><title>Videos</title></svelte:head>
-<div class="head"><h1>Videos</h1></div>
+<svelte:head><title>Videos · Experiments</title></svelte:head>
+<div class="head"><ExpBack /><h1>Videos</h1></div>
 <MediaStudio kind="video" />
-<style>.head { padding: 16px 24px 0; max-width: 1440px; width: 100%; margin: 0 auto; } @media (max-width: 899px) { .head { padding: 12px 16px 0; } }</style>
+<style>.head { display: flex; align-items: center; padding: 16px 24px 0; max-width: 1440px; width: 100%; margin: 0 auto; } @media (max-width: 899px) { .head { display: flex; align-items: center; padding: 12px 16px 0; } }</style>

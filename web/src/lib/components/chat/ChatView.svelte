@@ -10,6 +10,7 @@
   import { list, catalog, type Operation } from '$lib/chat/store.svelte';
   import { Thread, errText, type Msg, type MsgActions } from '$lib/chat/thread.svelte';
   import { webFor } from '$lib/chat/websearch.svelte';
+  import { handoff } from '$lib/media/handoff.svelte';
   import Icon from '$lib/components/Icon.svelte';
   import Modal from '$lib/components/Modal.svelte';
   import ProtectionPanel from '$lib/components/ProtectionPanel.svelte';
@@ -17,9 +18,9 @@
   import Composer from '$lib/components/chat/Composer.svelte';
   import WorkPane from '$lib/components/workmode/WorkPane.svelte';
 
-  // `media`: the Experimental conversation studio, where pictures and videos are made inside the thread (the composer offers them, with attachments and
-  // editing profiles). Ordinary Chat is for conversation, and carries the Chat | Work switch instead.
-  let { workspace = 'chat', base = '/chat', media = false }: { workspace?: 'chat' | 'code'; base?: string; media?: boolean } = $props();
+  // One conversation, one composer: text, attachments, pictures and videos are made in the same thread, and the Chat | Work switch above it turns the
+  // same conversation into an agent at work.
+  let { workspace = 'chat', base = '/chat' }: { workspace?: 'chat' | 'code'; base?: string } = $props();
   const ui = $derived(app.me.ui);
   const flags = $derived(ui.ui ?? {});
   const brand = $derived<any>({ ...app.brand, ...(ui.brand ?? {}) });
@@ -28,6 +29,9 @@
   const thread = new Thread(untrack(() => workspace));
   // Chat | Work: the same conversation, seen as a conversation or as an agent at work. Remembered per conversation in this browser.
   let mode = $state<'chat' | 'work'>('chat');
+  // Work is mounted the first time it is opened and then kept (hidden, not destroyed): switching never drops a draft, an attachment or a running agent.
+  let workSeen = $state(false);
+  $effect(() => { if (mode === 'work') workSeen = true; });
   const modeKey = (id: string) => `sem.mode.${id}`;
   function readMode(id: string | null | undefined): 'chat' | 'work' { try { return id && localStorage.getItem(modeKey(id)) === 'work' ? 'work' : 'chat'; } catch { return 'chat'; } }
   function setMode(m: 'chat' | 'work') {
@@ -66,14 +70,12 @@
     untrack(() => {
       if (stamp && stamp !== lastNew) {
         lastNew = stamp;
-        // pictures and videos have their own screens now; older links land there
-        const wantOp = sp.get('op');
-        if (!media && (wantOp === 'image' || wantOp === 'video')) { goto(sp.get('preset') === 'iphone_photo' ? '/imajutsu' : `/${wantOp}`, { replaceState: true }); return; }
-        mode = !media && sp.get('mode') === 'work' ? 'work' : 'chat';
+        mode = sp.get('mode') === 'work' ? 'work' : 'chat';
         thread.reset(sp.get('nosave') === '1' && !!ui.composer.ephemeral);
         assistantId = asst; collectionIds = []; selected = null;
         if (want) composer?.prefer(want, workspace === 'code' ? 'code' : 'text');
-        if (media) { const op = sp.get('op'); if (op) tick().then(() => composer?.setOp(op)); if (sp.get('preset') === 'iphone_photo') tick().then(() => composer?.setPreset(true)); }
+        const op = sp.get('op'); if (op) tick().then(() => composer?.setOp(op));
+        if (sp.get('preset') === 'iphone_photo') tick().then(() => composer?.setPreset(true));
         goto(base, { replace: true, reset: false });
         tick().then(() => composer?.focus());
       } else if (asst && !routeId) assistantId = asst;
@@ -138,7 +140,12 @@
   });
   async function toggleTech() { try { await patch('/api/me', { show_tech: !app.me.user.prefs.show_tech }); await loadMe(); } catch (e) { toast(errText(e), 'bad'); } }
 
-  onMount(() => { if (!routeId) composer?.focus(); });
+  onMount(() => {
+    if (!routeId) composer?.focus();
+    // a picture chosen in the Library arrives here as the source of the next picture or video
+    const h = handoff.image;
+    if (h) { handoff.image = null; tick().then(() => composer?.useSource(h)); }
+  });
   const welcome = $derived(brand.welcome_title || (workspace === 'code' ? 'What are you building?' : 'How can I help?'));
 </script>
 
@@ -152,16 +159,17 @@
     <section class="conv" aria-label="Conversation">
       <div class="convbar">
         <span class="cb-l"></span>
-        {#if !media}<div class="modes" role="radiogroup" aria-label="Mode of this conversation" data-testid="mode-switch">
+        <div class="modes" role="radiogroup" aria-label="Mode of this conversation" data-testid="mode-switch">
           <button type="button" role="radio" aria-checked={mode === 'chat'} class:on={mode === 'chat'} disabled={thread.busy && mode !== 'chat'} onclick={() => setMode('chat')}><Icon name="chat" size={14} /> Chat</button>
           <button type="button" role="radio" aria-checked={mode === 'work'} class:on={mode === 'work'} disabled={thread.busy && mode !== 'work'} onclick={() => setMode('work')}
             title={thread.busy ? 'Wait for the reply to finish' : 'The agent works in a sandbox with files and a terminal'}><Icon name="work" size={14} /> Work</button>
-        </div>{:else}<span class="mtitle">Conversation studio</span>{/if}
+        </div>
         <span class="cb-r">{#if ui.tech.drawer && mode === 'chat'}<button class="btn ghost sm" aria-pressed={techOn} onclick={toggleTech} title="Technical details for replies"><Icon name="cpu" size={15} /> {techOn ? 'Hide details' : 'Details'}</button>{/if}</span>
       </div>
-      {#if mode === 'work' && !media}
-        <WorkPane cid={thread.id} ensure={ensureConversation} workable={!thread.ephemeral} why={workWhy} />
-      {:else}
+      {#if workSeen}
+        <div class="pane" class:off={mode !== 'work'}><WorkPane cid={thread.id} ensure={ensureConversation} workable={!thread.ephemeral} why={workWhy} /></div>
+      {/if}
+      <div class="pane" class:off={mode === 'work'}>
       <ThreadView {thread} {labelFor} modelState={(id) => catalog(textOp)?.models?.find((m: any) => m.id === id)?.state} {act} canBranch={!!ui.composer.branching} {techOn} showSources={flags.tool_indicators !== false} {selected}>
         {#snippet empty()}
           <div class="empty">
@@ -180,9 +188,9 @@
         {/snippet}
       </ThreadView>
       <div class="dock">
-        <Composer bind:this={composer} {thread} {workspace} textOnly={!media} bind:assistantId bind:collectionIds onsend={send} onstop={() => thread.stop()} onctx={ctxChanged} onprotect={() => (protOpen = true)} />
+        <Composer bind:this={composer} {thread} {workspace} bind:assistantId bind:collectionIds onsend={send} onstop={() => thread.stop()} onctx={ctxChanged} onprotect={() => (protOpen = true)} />
       </div>
-      {/if}
+      </div>
     </section>
 
     {#if techOn && mode === 'chat'}
@@ -219,7 +227,9 @@
   .chat.drawer { grid-template-columns: minmax(0, 1fr) 300px; }
   .conv { display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
   .convbar { flex: none; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; padding: 6px 12px 0; min-height: 40px; }
-  .cb-r { justify-self: end; } .mtitle { font-size: 14px; font-weight: 500; }
+  .cb-r { justify-self: end; }
+  /* both panes stay mounted: the one not in use is only hidden */
+  .pane { flex: 1; min-height: 0; display: flex; flex-direction: column; } .pane.off { display: none; }
   .modes { display: inline-flex; padding: 2px; gap: 2px; background: var(--bg-2); border: 1px solid var(--border); border-radius: 999px; }
   .modes button { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 14px; border-radius: 999px; cursor: pointer; font-size: 13px; font-weight: 500; color: var(--fg-muted); }
   .modes button:hover:not(:disabled) { color: var(--fg); }

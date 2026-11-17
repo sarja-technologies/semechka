@@ -6,6 +6,7 @@
   import StreamText from '$lib/components/StreamText.svelte';
   import Sources from '$lib/components/Sources.svelte';
   import Message from './Message.svelte';
+  import Thinking from './Thinking.svelte';
   import ModelIcon from './ModelIcon.svelte';
   import type { Thread, Msg, MsgActions } from '$lib/chat/thread.svelte';
   import { activityText } from '$lib/chat/websearch.svelte';
@@ -90,7 +91,7 @@
 
     {#each shown as m (m.id)}
       <Message {m} label={labelFor(m)} busy={thread.busy} {canBranch} canRegenerate={canBranch && (!m.local || m.id === lastAssistant?.id)} {techOn} {showSources}
-        selected={selected === m.id} {act} />
+        selected={selected === m.id} {act} thinking={thread.thoughts[m.id]} thinkOpen={!!thread.thinkOpen[m.id]} onthink={(o) => (thread.thinkOpen[m.id] = o)} />
     {/each}
 
     {#if live}
@@ -111,7 +112,7 @@
         {#if live.queue}<p class="small muted">{live.queue.running} of {live.queue.limit} reply slot{live.queue.limit === 1 ? '' : 's'} in use; {live.queue.waiting} waiting. Your request starts when it reaches the front. Stop leaves the queue.</p>{/if}
         {#if showSources && (liveKnown.length || live.skipped)}<Sources sources={liveKnown} skipped={live.skipped ?? 0} />{/if}
         {#if live.trimmed}<p class="tiny muted"><Icon name="info" size={13} /> The {live.trimmed} oldest message{live.trimmed === 1 ? '' : 's'} did not fit in this model's context window and {live.trimmed === 1 ? 'is' : 'are'} left out of this reply.</p>{/if}
-        {#if live.reasoning}<details class="think"><summary class="small muted">Thinking</summary><pre>{live.reasoning}</pre></details>{/if}
+        {#if live.reasoning}<Thinking text={live.reasoning} live expanded={!!thread.thinkOpen.live} ontoggle={(o) => (thread.thinkOpen.live = o)} />{/if}
         {#if live.text}<StreamText text={live.text} />{/if}
         {#if showSources && liveCited.length}<Sources sources={liveCited} kind="web" />{/if}
       </article>
@@ -139,7 +140,6 @@
   .state { display: inline-flex; align-items: center; gap: 6px; font-weight: 400; color: var(--fg-muted); }
   .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
   @media (prefers-reduced-motion: no-preference) { .dot { animation: pulse 1.1s ease-in-out infinite; } @keyframes pulse { 50% { opacity: 0.25; } } }
-  .think pre { white-space: pre-wrap; font: 12px/1.5 var(--mono); color: var(--fg-muted); margin: 4px 0 8px; border-left: 2px solid var(--border-strong); padding-left: 10px; max-height: 240px; overflow: auto; }
   .jump { position: absolute; left: 50%; transform: translateX(-50%); bottom: 12px; box-shadow: var(--shadow); border-radius: 999px; z-index: 5; }
   @media (max-width: 719px) { .col { padding: 12px 12px 16px; } }
 </style>

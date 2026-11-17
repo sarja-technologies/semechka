@@ -59,6 +59,13 @@ export class Thread {
   sendError = $state('');
   /** Bumped whenever the person moves to another conversation. A request that finishes later must not touch the screen. */
   private epoch = 0;
+  /**
+   * The reasoning a model exposed while it wrote a reply, by message id: exactly the text the provider streamed, nothing added. It is NOT stored on the server
+   * (messages keep only the answer), so it lives for this tab and this conversation, and is gone after a reload or when another conversation is opened.
+   * `open` is whether the person expanded it; the key `live` is the reply still being written.
+   */
+  thoughts = $state<Record<string, string>>({});
+  thinkOpen = $state<Record<string, boolean>>({});
   private ctrl: { abort: () => void; done: Promise<void> } | null = null;
   /** The id this tab just created, so the route change it causes does not reload what is already on screen. */
   skipLoad = '';
@@ -71,7 +78,7 @@ export class Thread {
 
   reset(ephemeral = false) {
     this.epoch++; this.ctrl?.abort(); this.ctrl = null; this.live = null;
-    this.id = null; this.head = null; this.messages = []; this.total = 0; this.hasMore = false;
+    this.id = null; this.head = null; this.messages = []; this.total = 0; this.hasMore = false; this.thoughts = {}; this.thinkOpen = {};
     this.error = ''; this.notFound = false; this.sendError = ''; this.outcome = ''; this.ephemeral = ephemeral;
   }
 
@@ -220,6 +227,8 @@ export class Thread {
       await this.ctrl.done;
       if (mine !== this.epoch) return; // the person moved on; a saved reply is stored server-side regardless
       const kept = this.before(mode === 'send' ? null : anchor);
+      const said = final?.reasoning || cur.reasoning;   // what the provider streamed; the server sends the same text again in `done`
+      const keep = (id: string | undefined) => { if (id && said) { this.thoughts[id] = said; this.thinkOpen[id] = !!this.thinkOpen.live; } delete this.thinkOpen.live; };
       if (noSave) {
         const now = Date.now() / 1000;
         const out: Msg[] = [...kept];
@@ -228,14 +237,18 @@ export class Thread {
         if (text || cur.error) out.push(localMsg('assistant', text, { status: cur.error ? 'error' : final?.status ?? 'stopped', model: turn.modelLabel,
           model_id: turn.modelId, tech: final?.tech ?? {}, sources: final?.sources, meta: final?.trimmed ? { trimmed: final.trimmed } : {}, created_at: now }));
         this.messages = out;
+        keep(out.at(-1)?.role === 'assistant' ? out.at(-1)!.id : undefined);
       } else if (final?.message) {
         // regenerate keeps the user message; the parent's other versions now include this one
         this.replaceTail(kept, mode === 'regenerate' ? [final.message] : [final.user_message, final.message].filter(Boolean));
+        keep(final.message.id);
       } else if (this.id) {
         // stopped from this tab: the server stores what was written so far; show exactly what it stored
         await new Promise((r) => setTimeout(r, 300));
         if (mine !== this.epoch) return;
         await this.reload();
+        const tail = this.messages.at(-1);
+        keep(tail?.role === 'assistant' && tail.kind === 'text' ? tail.id : undefined);
       }
       if (cur.error) this.sendError = cur.error;
       this.outcome = cur.error ? `Reply failed. ${cur.error}` : cur.status === 'stopping' || final?.status === 'stopped' ? 'Reply stopped' : 'Reply complete';

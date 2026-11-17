@@ -278,18 +278,26 @@ async def completions(request: Request):
 
     script = STATE["chat_script"].pop(0) if STATE["chat_script"] else None
     reply = script(ref, body.get("messages")) if callable(script) else script
+    thoughts, pace = (), STATE["stream_delay"]
+    if isinstance(reply, dict):  # {"reasoning": [chunks], "content": str, "delay": s}: a model that exposes its reasoning stream, then answers
+        thoughts, pace = tuple(reply.get("reasoning") or ()), reply.get("delay", pace)
+        reply = reply.get("content")
     words = ("ready", " and", " done") if reply is None else tuple(reply[i:i + 12] for i in range(0, len(reply), 12)) or ("",)
 
     async def gen():
         try:
+            for chunk in thoughts:
+                yield "data: " + json.dumps({"type": "delta", "reasoning": chunk}) + "\n\n"
+                if pace:
+                    await asyncio.sleep(pace)
             for word in words:
                 if local and STATE["llm"].get("gen") != gen_at_start:  # the model was switched under this reply
                     STATE["cut_off"] += 1
                     yield "data: " + json.dumps({"type": "error", "message": "llama-server stopped"}) + "\n\n"
                     return
                 yield "data: " + json.dumps({"type": "delta", "content": word}) + "\n\n"
-                if STATE["stream_delay"]:
-                    await asyncio.sleep(STATE["stream_delay"])
+                if pace:
+                    await asyncio.sleep(pace)
             yield "data: " + json.dumps({"type": "done", "finish_reason": "stop"}) + "\n\n"
         finally:
             if local and STATE["llm"].get("gen") == gen_at_start:
