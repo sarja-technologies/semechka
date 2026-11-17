@@ -26,7 +26,7 @@
   function tag(n: number) {
     const cur = String(s.spec.settings.prompt ?? ''), a = promptBox?.selectionStart ?? cur.length, b = promptBox?.selectionEnd ?? cur.length;
     const pre = cur.slice(0, a), post = cur.slice(b), t = `<Picture ${n}>`;
-    const lead = pre && !/\s$/.test(pre) ? ' ' : '', tail = post && !/^\s/.test(post) ? ' ' : '';
+    const lead = pre && !/\s$/.test(pre) ? ' ' : '', tail = /^\s/.test(post) ? '' : ' ';
     s.edit((sp) => { sp.settings = { ...sp.settings, prompt: pre + lead + t + tail + post }; });
     const at = (pre + lead + t + tail).length;
     requestAnimationFrame(() => { promptBox?.focus(); promptBox?.setSelectionRange(at, at); });

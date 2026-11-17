@@ -207,7 +207,13 @@
   // an attached picture sets the starting shape to its own (until the person chooses another): nothing is trimmed or extended by surprise
   let aspectTouched = false;
   const srcAsset = $derived(tray.ready.find((i) => i.kind === 'image')?.asset);
-  $effect(() => { const a = op !== 'text' ? nearestAspect(srcAsset?.width, srcAsset?.height) : null; if (a && !aspectTouched) rs.aspect = a; });
+  // (reference pictures are not the shape of the video: only a first frame, or the picture to change, sets it)
+  $effect(() => {
+    const a = op !== 'text' && !refMode ? nearestAspect(srcAsset?.width, srcAsset?.height) : null;
+    if (aspectTouched) return;
+    if (a) rs.aspect = a;
+    else if (refMode && resSpec) rs.aspect = defaultRes(resSpec).aspect;     // a picture that stopped being the first frame no longer decides the shape
+  });
   const needSource = $derived(op !== 'text' && !presetOn && mopt && mopt.modes?.length && !mopt.modes.some((x: string) => (op === 'image' ? x === 'txt2img' : x === 't2v' || x === 'ti2v')));
   const cannotUseSource = $derived(op !== 'text' && !presetOn && hasImage && mopt && mopt.modes?.length && !mopt.modes.some((x: string) => (op === 'image' ? x === 'edit' || x === 'img2img' : x === 'i2v' || x === 'ti2v')));
 
@@ -311,7 +317,7 @@
     const tag = `<Picture ${n}>`;
     const a = box?.selectionStart ?? text.length, b = box?.selectionEnd ?? text.length;
     const pre = text.slice(0, a), post = text.slice(b);
-    const lead = pre && !/\s$/.test(pre) ? ' ' : '', tail = post && !/^\s/.test(post) ? ' ' : '';
+    const lead = pre && !/\s$/.test(pre) ? ' ' : '', tail = /^\s/.test(post) ? '' : ' ';
     text = pre + lead + tag + tail + post;
     const at = (pre + lead + tag + tail).length;
     autosize();

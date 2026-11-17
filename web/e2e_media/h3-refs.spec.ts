@@ -22,6 +22,8 @@ const PICS = Array.from({ length: 11 }, (_, i) => {
   return out;
 });
 const SHA = PICS.map(sha);
+/** a widescreen picture: as a first frame it sets the video's shape (16:9), which 'Fake Ref' can make (the square reference pictures cannot) */
+const FRAME = (() => { const out = path.join(FIX, 'h3-frame.png'); if (!existsSync(out)) execFileSync('ffmpeg', ['-nostdin', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180', '-frames:v', '1', out]); return out; })();
 
 const shot = async (page: Page, name: string) => { await page.waitForTimeout(350); mkdirSync(SCREENS, { recursive: true }); return page.screenshot({ path: path.join(SCREENS, `h3-${name}.png`) }); };
 const msg = (page: Page) => page.getByLabel('Message', { exact: true });
@@ -52,7 +54,7 @@ async function received(page: Page) {
   const sub = (st.video_submissions as any[]).at(-1);
   return { refs: ((sub.extra_references ?? []) as string[]).map((id) => st.uploads[id].sha256 as string), start: sub.start_image ?? null, sub };
 }
-const send = (page: Page) => page.getByRole('button', { name: /^Make video/ });
+const send = (page: Page) => page.getByRole('button', { name: /^(Make video|Animate picture)/ });
 
 test.beforeEach(async ({ page }) => {
   await resetEngine(page);
@@ -67,7 +69,7 @@ test('1 nine pictures chosen at once become Image 1 .. Image 9; the tenth is ref
   await expect(caps(page)).toHaveText(Array.from({ length: 9 }, (_, i) => `Image ${i + 1}`));
   await expect(page.getByTestId('ref-note')).toContainText('up to 9 reference pictures');
   await expect(page.locator('[data-testid^="ref-chip-"]')).toHaveCount(9);
-  await expect(tray(page).getByRole('button', { name: /^Add reference picture/ })).toBeVisible();
+  await expect(tray(page).getByRole('button', { name: /^Add reference picture/ })).toHaveCount(0);       // nine is full: no Add card
   // a tenth is refused when it is added, not attached and ignored
   await fileInput(page).setInputFiles([PICS[9]]);
   await expect(page.getByRole('status').filter({ hasText: /takes at most 9 reference pictures/ })).toBeVisible();
@@ -155,7 +157,7 @@ test('4 reorder (keys and drag), remove and replace change exactly what is sent'
 test('5 one picture stays a first frame (unchanged); marking it a reference sends it as a reference; text to video sends none', async ({ page }) => {
   await fresh(page);
   await noEnhance(page);
-  await fileInput(page).setInputFiles([PICS[0]]);
+  await fileInput(page).setInputFiles([FRAME]);
   await settled(page, 1);
   await expect(caps(page).first()).toHaveText('First frame');
   await expect(page.getByTestId('use-frame')).toHaveAttribute('aria-checked', 'true');
