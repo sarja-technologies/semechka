@@ -8,7 +8,7 @@ import path from 'node:path';
 const OUT = process.env.STAGING_OUT ?? '.';
 const CHAT = new RegExp(process.env.STAGING_CHAT_MODEL ?? 'qwen3');
 const IMAGE = new RegExp(process.env.STAGING_IMAGE_MODEL ?? 'FLUX.2 klein|z-image-turbo');
-const VIDEO = new RegExp(process.env.STAGING_VIDEO_MODEL ?? 'wan2.2-t2v');
+const VIDEO = new RegExp(process.env.STAGING_VIDEO_MODEL ?? '^Clip');
 test.use({ storageState: path.join(OUT, 'staging-owner.json') });
 test.describe.configure({ mode: 'serial' });
 const shot = async (page: Page, n: string) => { await page.waitForTimeout(500); return page.screenshot({ path: path.join(OUT, `unified-${n}.png`) }); };
