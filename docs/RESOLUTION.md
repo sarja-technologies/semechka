@@ -41,6 +41,9 @@ picture and extends the canvas with a blurred copy of its own edges. Never stret
 
 * Nothing runs in parallel: one enhancement at a time per Semechka server, queued; the engine queues across servers and its memory gate waits (up to 15 min) instead of overloading the GPU.
   Semechka never loads or unloads models itself and never touches another session's jobs; the engine frees idle models on its own timer.
+* Speed (measured on the Spark, 2026-11-17): a 2.3 s clip's AI pass takes about 1.8 min for 1080p and 3 min for 1080p + 2K, a 5 s clip about 4 min (2.7-3.4× faster than
+  0.13.0 as first released). The engine reserves the memory each enhancement really needs (about 38 GB plus the clip's frames) and waits for it rather than squeezing in beside
+  another model. Details, quality measurements and rollback: `docs/UPSCALE_PERFORMANCE.md`.
 * Progress is the engine's own (queue position, ComfyUI step progress), shown as `job.stage` (`generating` → `enhancing` → `finalizing` → `complete`) and `progress_text`.
 * Cancel during the enhancement cancels the engine job and completes the job with the original. A failed enhancement still produces the asked-for size by resizing (labelled), skips 2K, records
   `params.res.post.warnings`. If nothing can be produced the job completes with the original and the reason. The state is kept in the job's encrypted parameters, so a restart resumes the

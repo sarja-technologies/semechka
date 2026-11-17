@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Real-GPU proof of OpenJutsu at 1080p through Semechka's Studio API (run ON the Spark; stdlib only).
-usage: oj_live.py <base-url> <credentials-file> <account-email> <source.mp4> <reference.png> [quality] [aspect]
+usage: [OJ_ACCEPT_EXPERIMENTAL=1] oj_live.py <base-url> <credentials-file> <account-email> <source.mp4> <reference.png> [quality] [aspect]
 Uploads the source video and one reference picture to the person's library, makes a Studio project, generates, follows the stages, downloads every result and measures it with ffprobe."""
 import http.cookiejar, json, os, subprocess, sys, tempfile, time, urllib.error, urllib.request
 
@@ -43,6 +43,8 @@ p = call("POST", "/api/studio/projects", {"source_asset": src["id"]}); assert "_
 spec = {"source_asset": src["id"], "mode": "subject_replacement", "model": oj["id"], "subject": {"text": "the person", "kind": "person", "box": None, "points": []},
         "references": [{"asset": ref["id"], "active": True, "subject": None, "label": "p1"}], "frame": {"aspect": ASPECT, "ratio": None, "lock": True, "treatment": "crop"},
         "resolution": {"preset": QUALITY, "width": None, "height": None, "lock_aspect": True, "enhance_2k": False}}
+if os.environ.get("OJ_ACCEPT_EXPERIMENTAL") == "1":   # the Studio's own "run an experimental operation" switch (subject replacement is experimental on OpenJutsu)
+    spec["accept_experimental"] = True
 r = call("PUT", f"/api/studio/projects/{p['id']}", {"spec": spec}); assert "_http" not in r, r
 pl = call("POST", f"/api/studio/projects/{p['id']}/plan", {"spec": spec})
 print("plan output:", json.dumps((pl.get("output") or {}).get("finish") or pl.get("output"))[:400], flush=True)

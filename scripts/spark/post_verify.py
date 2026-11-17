@@ -60,8 +60,11 @@ try:
         c2.csrf = ""; c2("POST", "/api/auth/login", {"email": owner, "password": PW}); c2.csrf = c2("GET", "/api/me")["csrf"]
         st = c2("GET", "/api/work/goose/status")
         check(f"{inst}: Work Mode on Goose reports enabled and ready from its own settings", st.get("enabled") and st.get("ready") and not st.get("problems"), json.dumps({k: st.get(k) for k in ("enabled", "ready", "problems", "goose_version")}))
-    check(f"all conversations accounted for across accounts ({tot_c} of {exp['conv']})", tot_c <= exp["conv"] and tot_c > 0, f"visible={tot_c} total={exp['conv']}")
-    check(f"all media accounted for across accounts ({tot_a} of {exp['assets']})", tot_a <= exp["assets"] and tot_a > 0, f"visible={tot_a} total={exp['assets']}")
+    # An instance can legitimately hold nothing (its own retention sweep deletes expired conversations and the media they made: Roasted, 7-day
+    # retention, 2026-11-14). The proof is then that the accounts see nothing either; with data, they must see some of it and never more than exists.
+    for label, vis, total in (("conversations", tot_c, exp["conv"]), ("media", tot_a, exp["assets"])):
+        check(f"all {label} accounted for across accounts ({vis} of {total})" + (" - the instance holds none" if total == 0 else ""),
+              vis <= total and (vis > 0) == (total > 0), f"visible={vis} total={total}")
 finally:
     p.terminate(); p.wait(timeout=15); shutil.rmtree(W, ignore_errors=True)
 print(f"\n{sum(R)}/{len(R)} passed"); sys.exit(0 if all(R) else 1)

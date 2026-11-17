@@ -2,7 +2,7 @@
 """Real-GPU proof of quality + aspect ratio + Enhance to 2K through a running Semechka instance (run ON the Spark; stdlib only).
 
 usage: res_live.py <base-url> <credentials-file> <account-email> <case> [<case> ...]
-cases: h3-landscape-1080-2k  h3-portrait-1080  image-square-1080  image-43-1080  video-43-768
+cases: h3-landscape-1080-2k  h3-portrait-1080  h3-landscape-1080-5s-person  h3-portrait-1080-person  image-square-1080  image-43-1080  video-43-768
 The credentials file holds `email<TAB>password` lines; it is only read, never printed. Every case submits ONE job through the public API, follows its stages, downloads every result file
 through the API and measures it with ffprobe. Output: PASS/FAIL lines and a JSON report in ~/res-live-report-<ts>.json (no secrets).
 """
@@ -105,25 +105,36 @@ def run_job(body, wait_s):
     return j, {"seconds": round(time.time() - t0), "stages": stages, "mem_available_gib_start": mem0, "mem_available_gib_lowest": low, "mem_available_gib_end": mem_avail_gib()}
 
 
-def fetch(assets, suffix):
+SAVE = os.environ.get("RES_LIVE_SAVE_DIR")  # optional: keep every downloaded file (for visual review / benchmark inputs)
+
+
+def fetch(assets, suffix, case=""):
     out = {}
     for a in assets:
         v = (a.get("params") or {}).get("res", {}).get("variant") or "asset"
         data = call("GET", f"/api/media/assets/{a['id']}/content", raw=True, timeout=600)
+        if SAVE:
+            os.makedirs(SAVE, exist_ok=True)
+            open(os.path.join(SAVE, f"{case}_{v}{suffix}"), "wb").write(data)
         out[v] = {"asset": a["id"], "bytes": len(data), **probe(data, suffix), "res": (a.get("params") or {}).get("res")}
     return out
 
 
-def case_video(name, alias_needles, aspect, quality, enh, secs, want):
+BOAT = "A paper boat drifts down a rain-soaked street at dusk, soft ambient rain sound"
+PERSON = ("Handheld phone footage: a young woman in a chunky cream knit sweater laughs and brushes wind-blown hair from her face on a busy city "
+          "sidewalk, shop signs and passing people behind her, natural daylight, street sounds")
+
+
+def case_video(name, alias_needles, aspect, quality, enh, secs, want, prompt=BOAT):
     print(f"== {name}", flush=True)
     m = model("video", *alias_needles)
-    j, meta = run_job({"kind": "video", "model_id": m["id"], "prompt": "A paper boat drifts down a rain-soaked street at dusk, soft ambient rain sound", "quality": quality, "aspect": aspect,
+    j, meta = run_job({"kind": "video", "model_id": m["id"], "prompt": prompt, "quality": quality, "aspect": aspect,
                        "enhance_2k": enh, "seconds": secs}, 3 * 3600)
     check(f"{name}: completed", j["status"] == "completed", j.get("error"))
     if j["status"] != "completed":
         REPORT["cases"].append({"case": name, **meta, "error": j.get("error")})
         return
-    files = fetch(j["assets"], ".mp4")
+    files = fetch(j["assets"], ".mp4", name)
     for var, (w, h) in want.items():
         f = files.get(var)
         check(f"{name}: {var} is {w}x{h}", f and (f["w"], f["h"]) == (w, h), f and f"{f['w']}x{f['h']} ({f['res'].get('method')}, {f['res'].get('scaling')})")
@@ -153,6 +164,8 @@ def case_image(name, alias_needles, aspect, quality, want):
 CASE = {
     "h3-landscape-1080-2k": lambda: case_video("h3-landscape-1080-2k", ["h3"], "16:9", "1080p", True, 2, {"final": (1920, 1080), "enhanced_2k": (2560, 1440)}),
     "h3-portrait-1080": lambda: case_video("h3-portrait-1080", ["h3"], "9:16", "1080p", False, 2, {"final": (1080, 1920)}),
+    "h3-landscape-1080-5s-person": lambda: case_video("h3-landscape-1080-5s-person", ["h3"], "16:9", "1080p", False, 5, {"final": (1920, 1080)}, PERSON),
+    "h3-portrait-1080-person": lambda: case_video("h3-portrait-1080-person", ["h3"], "9:16", "1080p", False, 2, {"final": (1080, 1920)}, PERSON),
     "video-43-768": lambda: case_video("video-43-768", ["h3"], "4:3", "768p", False, 2, {"final": (1024, 768)}),
     "image-square-1080": lambda: case_image("image-square-1080", ["z-image"], "1:1", "1080p", (1080, 1080)),
     "image-43-1080": lambda: case_image("image-43-1080", ["z-image"], "4:3", "1080p", (1440, 1080)),
