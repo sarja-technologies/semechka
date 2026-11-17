@@ -7,7 +7,7 @@ import path from 'node:path';
 
 const OUT = process.env.STAGING_OUT ?? '.';
 const CHAT = new RegExp(process.env.STAGING_CHAT_MODEL ?? 'qwen3');
-const IMAGE = new RegExp(process.env.STAGING_IMAGE_MODEL ?? 'FLUX\\.2 klein|flux2-klein');
+const IMAGE = new RegExp(process.env.STAGING_IMAGE_MODEL ?? 'FLUX\\.2 \\[?klein|flux2-klein');
 const VIDEO = new RegExp(process.env.STAGING_VIDEO_MODEL ?? '^Clip|wan2\\.2-ti2v');
 test.use({ storageState: path.join(OUT, 'staging-owner.json') });
 test.describe.configure({ mode: 'serial' });
