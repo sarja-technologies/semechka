@@ -124,7 +124,7 @@ export class Studio {
       else if (ps?.max_length && pt.length > ps.max_length) b.push({ text: `The description is ${pt.length - ps.max_length} characters too long: ${ps.max_length} is the most this takes.`, step: 'operation' });
     }
     if (this.prep.state === 'running') b.push({ text: 'The video is still being prepared.', step: 'prepare' });
-    for (const e of this.plan?.errors ?? []) b.push({ text: e, step: 'prepare' });
+    for (const e of this.plan?.errors ?? []) if (!(this.subjectOver && /^The description of the subject is/.test(e))) b.push({ text: e, step: e.startsWith('The description') ? 'operation' : 'prepare' });
     return b;
   }
 

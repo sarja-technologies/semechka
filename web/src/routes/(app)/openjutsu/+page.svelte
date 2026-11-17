@@ -94,8 +94,8 @@
         <StartCard {s} />
       {:else}
         <StudioStepper {s} />
-        <div class="grid" data-current-step={s.step}>
-          <div class="stagecol"><VideoStage {s} /></div>
+        <div class="grid" class:solo={s.noVideo} data-current-step={s.step}>
+          {#if !s.noVideo}<div class="stagecol"><VideoStage {s} /></div>{/if}
           <section class="panel" aria-label={`Step ${stepIdx + 1}: ${s.steps[stepIdx]?.label}`} data-testid="panel">
             {#if s.step === 'video'}<StepVideo {s} />
             {:else if s.step === 'prepare'}<StepPrepare {s} />
@@ -118,6 +118,7 @@
   .ttl { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; min-width: 0; } .proj { color: var(--fg-muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 36ch; }
   .acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; } .save { color: var(--fg-muted); } .save.bad { color: var(--danger); }
   .grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(360px, 1fr); gap: var(--s4); align-items: start; }
+  .grid.solo { grid-template-columns: minmax(0, 880px); justify-content: center; }
   .stagecol { position: sticky; top: var(--s3); min-width: 0; }
   .panel { min-width: 0; padding: var(--s4); border: 1px solid var(--border); border-radius: var(--radius-menu); background: var(--card-bg); }
   .pad { padding: var(--s5); }

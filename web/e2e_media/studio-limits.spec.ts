@@ -38,7 +38,8 @@ test('1 a subject description over the engine\'s 120 characters is stopped with 
   await expect(page.getByTestId('panel').getByRole('heading', { name: 'Prepare the video' })).toBeVisible({ timeout: 40_000 });
   await stepTo(page, 'operation');
   await page.getByTestId('modes').getByRole('radio', { name: /^Subject replacement/ }).click();
-  await page.getByRole('checkbox', { name: /I understand/ }).check();
+  const understand = page.getByRole('checkbox', { name: /I understand/ });
+  if (await understand.count()) await understand.check();
   const input = page.getByTestId('subject-input');
   await input.fill('a'.repeat(121));
   const note = page.getByTestId('subject-limit');
