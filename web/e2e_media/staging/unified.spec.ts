@@ -7,8 +7,8 @@ import path from 'node:path';
 
 const OUT = process.env.STAGING_OUT ?? '.';
 const CHAT = new RegExp(process.env.STAGING_CHAT_MODEL ?? 'qwen3');
-const IMAGE = new RegExp(process.env.STAGING_IMAGE_MODEL ?? 'FLUX.2 klein|z-image-turbo');
-const VIDEO = new RegExp(process.env.STAGING_VIDEO_MODEL ?? '^Clip');
+const IMAGE = new RegExp(process.env.STAGING_IMAGE_MODEL ?? 'FLUX\\.2 klein|flux2-klein');
+const VIDEO = new RegExp(process.env.STAGING_VIDEO_MODEL ?? '^Clip|wan2\\.2-ti2v');
 test.use({ storageState: path.join(OUT, 'staging-owner.json') });
 test.describe.configure({ mode: 'serial' });
 const shot = async (page: Page, n: string) => { await page.waitForTimeout(500); return page.screenshot({ path: path.join(OUT, `unified-${n}.png`) }); };
@@ -95,7 +95,16 @@ test('4 Work Mode in the same conversation runs a real command; switching keeps 
   await expect(page.locator('.mcard')).toHaveCount(2, { timeout: 30_000 });
   await page.getByRole('radio', { name: 'Work' }).click();
   const box = page.getByLabel('Message to the agent');
-  await expect(box).toBeVisible({ timeout: 60_000 });
+  const off = page.getByTestId('work-unavailable');
+  await expect(box.or(off)).toBeVisible({ timeout: 60_000 });
+  if (await off.count()) {   // this instance's own configuration has Work Mode off: the pane must say so plainly and Chat must come back unchanged
+    console.log('WORK-UNAVAILABLE', (await off.innerText()).replace(/\s+/g, ' ').slice(0, 160));
+    await shot(page, '6-work-off');
+    await page.getByRole('radio', { name: 'Chat' }).click();
+    await expect(page.locator('.mcard')).toHaveCount(2);
+    await expect(page.getByText(/391/).first()).toBeVisible();
+    return;
+  }
   const ask = page.getByRole('combobox', { name: 'When the agent asks first' });
   const values = await ask.locator('option').evaluateAll((o) => o.map((x) => (x as HTMLOptionElement).value));
   if (values.includes('auto')) await ask.selectOption('auto');
