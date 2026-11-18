@@ -30,6 +30,7 @@
   function show(i: number, local: number): Promise<void> {
     const c = ed.clips[i], v = video;
     if (!c || !v) return Promise.resolve();
+    if (!ed.assets[c.asset] && !ed.missing[c.asset]) return Promise.resolve();    // what the file is has not arrived yet; this runs again when it has
     note = ed.missing[c.asset] ? 'This clip uses a video that is no longer in your Library.' : !playable(c.asset) ? 'This video is still being converted for preview. Export will still use the original.' : '';
     if (ed.missing[c.asset] || !playable(c.asset)) return Promise.resolve();
     return new Promise((res) => {
@@ -50,7 +51,7 @@
   // the playhead moved by the person (not by playback): show that moment
   $effect(() => {
     const t = ed.t, n = ed.clips.length, _s = ed.doc.clips.map((c) => `${c.asset}${c.start}${c.end}${c.rotate}${c.flip}${JSON.stringify(c.crop)}`).join('|'), _f = ed.doc.canvas.fit + ed.doc.canvas.aspect;
-    void _s; void _f; void ed.assets;
+    void _s; void _f; void Object.keys(ed.assets).length; void Object.keys(ed.missing).length;    // re-run when a file's details arrive (they load after the project)
     untrack(() => {
       if (ed.playing && !seeking) return;
       const h = ed.at(t);
@@ -103,7 +104,7 @@
     {#if note}<p class="note" role="status">{note}</p>{/if}
   </div>
   <!-- svelte-ignore a11y_media_has_caption -->
-  <video bind:this={video} preload="auto" playsinline class="hv" aria-hidden="true" tabindex="-1" onerror={() => { if (loadedAsset) note = 'This video cannot be played in the browser. Export will still use the original.'; }}></video>
+  <video bind:this={video} preload="auto" playsinline class="hv" aria-hidden="true" tabindex="-1" onerror={() => { loadedAsset = ''; if (video?.src) note = 'This video cannot be played in the browser. Export will still use the original.'; }}></video>
   <div class="bar">
     <button type="button" class="b" onclick={() => step(-1 / 30)} disabled={!ed.clips.length} aria-label="Back one frame" title="Back one frame (←)"><Icon name="stepback" size={16} /></button>
     <button type="button" class="b play" onclick={toggle} disabled={!ed.clips.length} aria-label={ed.playing ? 'Pause' : 'Play'} title={ed.playing ? 'Pause (Space)' : 'Play (Space)'} data-testid="play"><Icon name={ed.playing ? 'pause' : 'play'} size={18} /></button>

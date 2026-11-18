@@ -81,7 +81,7 @@
       {#each history.items as r (r.id)}
         {@const isOpen = !!open[r.id]}
         {@const p = pct(r)}
-        <li class="row" class:cur={current === r.id} data-testid="history-row" data-status={r.status}>
+        <li class="hr" class:cur={current === r.id} data-testid="history-row" data-status={r.status}>
           <div class="line">
             <button type="button" class="thumb" onclick={() => (onselect ? onselect(r) : toggle(r.id))} aria-label={`Show result of ${name(r)}`}>
               {#if r.thumb}<MediaThumb id={r.thumb} kind={r.kind} ratio="1 / 1" duration={r.assets[0]?.duration} />
@@ -169,8 +169,8 @@
   .seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .pad { padding: 16px 0; margin: 0; }
   .rows { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-menu); background: var(--card-bg); overflow: hidden; }
-  .row + .row { border-top: 1px solid var(--border); }
-  .row.cur { background: var(--hover); }
+  .hr + .hr { border-top: 1px solid var(--border); }
+  .hr.cur { background: var(--hover); }
   .line { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 10px 12px; }
   .thumb { all: unset; box-sizing: border-box; width: 64px; height: 64px; border-radius: var(--radius-sm); overflow: hidden; border: 1px solid var(--border); cursor: pointer; display: block; }
   .thumb:focus-visible, .main:focus-visible, .out:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -195,7 +195,7 @@
   .full { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.55; max-height: 320px; overflow: auto; user-select: text; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg); }
   .full.sent { color: var(--fg-muted); font-size: 13px; max-height: 160px; }
   .kv { margin: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px 16px; }
-  .kv div { min-width: 0; } .kv dt { font-size: 12px; color: var(--fg-muted); } .kv dd { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+  .kv div { min-width: 0; } .kv dt { font-size: 12px; color: var(--fg-muted); } .kv dd { margin: 0; font: inherit; font-family: var(--font); font-size: 13px; overflow-wrap: anywhere; }
   .refs, .outs { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 10px; }
   .refs li { width: 64px; height: 64px; border-radius: var(--radius-sm); overflow: hidden; border: 1px solid var(--border); }
   .outs li { display: grid; gap: 6px; width: 168px; } .out { all: unset; display: block; cursor: pointer; border-radius: var(--radius-sm); overflow: hidden; border: 1px solid var(--border); box-sizing: border-box; }

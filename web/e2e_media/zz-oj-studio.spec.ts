@@ -197,6 +197,9 @@ test('Video Editor: add two videos, split, trim, preview, save, reopen, export a
   await expect(page.getByTestId('save-state')).toHaveText('All changes saved', { timeout: 10_000 });
   await page.reload();
   await expect(page.getByTestId('clip')).toHaveCount(3, { timeout: 20_000 });
+  // the first frame is on the preview straight after a reload, without pressing play
+  await expect.poll(() => page.getByTestId('preview').evaluate((c: HTMLCanvasElement) => { const d = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < d.length; i += 4 * 97) if (d[i] + d[i + 1] + d[i + 2] > 30) n++; return n; }), { timeout: 15_000 }).toBeGreaterThan(50);
+  await expect(page.getByText('cannot be played in the browser')).toHaveCount(0);
   await shot(page, '11-editor-edited');
 
   // export 360p draft mp4
