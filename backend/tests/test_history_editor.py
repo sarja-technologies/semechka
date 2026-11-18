@@ -137,3 +137,19 @@ def test_editor_projects_and_sources_are_private(app, api, clips):
     stolen = other.post("/api/editor/projects", json={"title": "Steal", "doc": {"clips": [{"id": "c", "asset": aa["id"], "start": 0, "end": 1}]}}).json()
     r = other.post(f"/api/editor/projects/{stolen['id']}/export", json={})
     assert r.status_code == 422                                  # someone else's file is indistinguishable from a missing one
+
+
+def test_editor_rotation_and_crop_change_the_exported_shape(api, clips, tmp_path):
+    a, _ = clips
+    aa = up(api, a, "a.mp4").json()
+    doc = {"canvas": {"aspect": "source", "fit": "contain"}, "clips": [{"id": "c1", "asset": aa["id"], "start": 0, "end": 1.5, "rotate": 90}]}
+    p = api.post("/api/editor/projects", json={"title": "Turned", "doc": doc}).json()
+    done = wait_edit(api, api.post(f"/api/editor/projects/{p['id']}/export", json={"height": 360, "quality": "draft"}).json()["id"], tries=600)
+    assert done["status"] == "completed", done
+    w, h, dur, _ = probe(api.get(f"/api/media/assets/{done['asset']['id']}/content").content, tmp_path)
+    assert (w, h) == (360, 480) and abs(dur - 1.5) < 0.3                 # a 320x240 clip turned a quarter: 240x320 = 3:4 portrait, shorter side 360
+    doc["clips"][0].update({"rotate": 0, "crop": {"x": 0, "y": 0, "w": 160, "h": 240}})
+    q = api.post("/api/editor/projects", json={"title": "Cropped", "doc": doc}).json()
+    done = wait_edit(api, api.post(f"/api/editor/projects/{q['id']}/export", json={"height": 360, "quality": "draft"}).json()["id"], tries=600)
+    w, h, _, _ = probe(api.get(f"/api/media/assets/{done['asset']['id']}/content").content, tmp_path)
+    assert (w, h) == (360, 540)                                           # 160x240 = 2:3 portrait

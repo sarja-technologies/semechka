@@ -270,3 +270,45 @@ test('Library: a video opens in the Video Editor from its own button', async ({ 
   await expect(page).toHaveURL(/\/editor\?project=ep_/, { timeout: 20_000 });
   await expect(page.getByTestId('clip')).toHaveCount(1, { timeout: 20_000 });
 });
+
+test('reusing a video from the Pictures tab switches to Videos and fills the form', async ({ page }) => {
+  const me = await (await page.request.get('/api/me')).json();
+  const vm = (await (await page.request.get('/api/media/options?kind=video')).json()).models.find((m: any) => m.alias === 'Fake Clip' || /fake-clip/.test(m.id + m.alias));
+  const r = await page.request.post('/api/media/jobs', { data: { kind: 'video', model_id: vm.id, prompt: 'waves rolling onto a beach, slow pan', seconds: 2, save: true }, headers: { 'x-csrf-token': me.csrf } });
+  expect(r.ok(), await r.text()).toBeTruthy();
+  await page.goto('/openjutsu?mode=picture');
+  await expect(page.getByRole('tab', { name: 'Pictures' })).toHaveAttribute('aria-selected', 'true');
+  const row = rows(page).filter({ hasText: 'waves rolling onto a beach' }).first();
+  await expect(row).toBeVisible();
+  await row.getByRole('button', { expanded: false }).first().click();
+  await row.getByTestId('history-reuse').click();
+  await expect(page.getByRole('tab', { name: 'Videos' })).toHaveAttribute('aria-selected', 'true');
+  await expect(prompt(page)).toHaveValue('waves rolling onto a beach, slow pan');
+  await expect(rows(page).first()).toBeVisible();     // the history did not reset when the tab changed
+});
+
+test('Replace in a video is still there and keeps its own address', async ({ page }) => {
+  await page.goto('/openjutsu?new=1');
+  await expect(page.getByRole('tab', { name: 'Replace in a video' })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('start').or(page.getByTestId('panel')).first()).toBeVisible({ timeout: 20_000 });
+  await expect(page).toHaveURL(/mode=replace/);
+});
+
+test('deleting a finished job removes it and its results, after a confirmation', async ({ page }) => {
+  await page.goto('/openjutsu');
+  const row = rows(page).filter({ hasText: 'bulk 0' }).first();
+  await row.scrollIntoViewIfNeeded().catch(() => {});
+  if (!(await row.count())) { await page.getByTestId('history-more').click(); }
+  const target = rows(page).filter({ hasText: 'bulk 0' }).first();
+  await expect(target).toBeVisible();
+  await target.getByRole('button', { expanded: false }).first().click();
+  await target.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(target.getByRole('button', { name: 'Delete it and its results' })).toBeVisible();
+  await target.getByRole('button', { name: 'Keep' }).click();
+  await expect(target).toBeVisible();
+  await target.getByRole('button', { name: 'Delete', exact: true }).click();
+  await target.getByRole('button', { name: 'Delete it and its results' }).click();
+  await expect(rows(page).filter({ hasText: 'bulk 0' })).toHaveCount(0);
+  const h = await (await page.request.get('/api/history?limit=50')).json();
+  expect(h.items.some((i: any) => i.prompt === 'bulk 0')).toBe(false);
+});
