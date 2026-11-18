@@ -100,7 +100,7 @@ test('4 Work with no Work API on the server says so plainly, never a fake agent;
   await expect(page.getByLabel('Message', { exact: true })).toBeVisible();
 });
 
-test('5 Images: a slow job shows the engine\'s own progress and a Cancel; a finished one shows the picture large and keeps it in Recent and the Library', async ({ page }) => {
+test('5 Images: a slow job shows the engine\'s own progress and a Cancel; a finished one shows the picture large and keeps it in the Generation history and the Library', async ({ page }) => {
   await page.goto('/image');
   await expect(page.getByRole('heading', { name: 'Images', level: 1 })).toBeVisible();
   await model(page, /Fake Turbo/);
@@ -121,7 +121,8 @@ test('5 Images: a slow job shows the engine\'s own progress and a Cancel; a fini
   const img = stage.getByRole('img', { name: /Generated from: a harbour at dusk/ });
   await expect(img).toBeVisible({ timeout: 30_000 });
   expect((await img.boundingBox())!.width).toBeGreaterThan(0);   // the engine double returns a tiny picture; the page never scales a picture past its own size
-  await expect(page.getByRole('heading', { name: 'Recent pictures' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Generation history' })).toBeVisible();
+  await expect(page.getByTestId('history-row').filter({ hasText: 'a harbour at dusk' }).first()).toBeVisible();
   await shot(page, '05b-image-result');
   const jobs = await (await page.request.get('/api/media/jobs?kind=image')).json();
   expect(jobs.some((j: any) => j.prompt === 'a harbour at dusk' && j.status === 'completed' && j.save)).toBe(true);   // saved, standalone (not in a conversation)
@@ -195,12 +196,12 @@ test('8 Experiments lists every advanced tool the server offers; REA says it is 
   await expect(page.getByRole('link', { name: 'Experiments' }).first()).toBeVisible();    // the way back
 });
 
-test('9 phone width: the two places sit in a bar at the foot, the header tabs step aside, nothing scrolls sideways', async ({ page }) => {
+test('9 phone width: the four places sit in a bar at the foot, the header tabs step aside, nothing scrolls sideways', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   for (const url of ['/chat', '/image', '/video', '/experimental']) {
     await page.goto(url);
     const bar = page.getByRole('navigation', { name: 'Main' }).last();
-    await expect(bar.getByRole('link')).toHaveCount(2);
+    await expect(bar.getByRole('link')).toHaveCount(4);
     await expect(bar).toBeInViewport();
     const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     expect(over, url).toBeLessThanOrEqual(0);

@@ -20,6 +20,7 @@
   const op = $derived(app.me?.ui?.operations?.editor);
   const ed = new Editor();
   const id = $derived(page.url.searchParams.get('project'));
+  const addId = $derived(page.url.searchParams.get('add'));
   let zoom = $state(60), picker = $state(false), exporting = $state(false), uploads = $state<Upload[]>([]), note = $state(''), fileInput: HTMLInputElement | undefined = $state();
   let confirmDel = $state('');
   const maxMb = $derived<number>(app.me?.ui?.composer?.media_upload_max_mb ?? 512);
@@ -27,10 +28,9 @@
 
   // the address names the open project, so a reload or a link comes back to the same place
   $effect(() => {
-    const want = id;
+    const want = id, add = addId;
     untrack(() => {
       if (!op?.enabled) return;
-      const add = page.url.searchParams.get('add');
       if (want && ed.project?.id !== want) ed.open(want);
       else if (!want && add) startFrom(add);                      // "Open in the Video Editor" from the Library
       else if (!want) { if (ed.project) ed.close(); ed.list(); }

@@ -170,7 +170,7 @@
   .pad { padding: 16px 0; margin: 0; }
   .rows { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-menu); background: var(--card-bg); overflow: hidden; }
   .row + .row { border-top: 1px solid var(--border); }
-  .row.cur { box-shadow: inset 3px 0 0 var(--accent); }
+  .row.cur { background: var(--hover); }
   .line { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 10px 12px; }
   .thumb { all: unset; box-sizing: border-box; width: 64px; height: 64px; border-radius: var(--radius-sm); overflow: hidden; border: 1px solid var(--border); cursor: pointer; display: block; }
   .thumb:focus-visible, .main:focus-visible, .out:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

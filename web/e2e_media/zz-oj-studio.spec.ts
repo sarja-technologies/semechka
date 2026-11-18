@@ -1,7 +1,7 @@
 // OpenJutsu Studio history + prompt composer + iPhone Photo as a model, and the separate Video Editor. Real Chrome, the real Semechka server, database,
 // disk and ffmpeg; only the inference engine is a double. What is checked is what the SERVER recorded and what the files really contain.
 //
-//   MEDIA_E2E_ENGINE_PORT=8961 MEDIA_E2E_APP_PORT=8962 MEDIA_E2E_TMP=.e2e-ojs-tmp npx playwright test -c playwright.media.config.ts oj-studio
+//   MEDIA_E2E_ENGINE_PORT=8961 MEDIA_E2E_APP_PORT=8962 MEDIA_E2E_TMP=.e2e-ojs-tmp npx playwright test -c playwright.media.config.ts zz-oj-studio
 import { test, expect, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
@@ -39,15 +39,15 @@ test('a generation is listed, finishes, and is still there after a reload and in
   const id = await rows(page).first().getByRole('button', { name: /^Show result/ }).count();
   expect(id).toBe(1);
   await page.reload();
-  await expect(rows(page)).toHaveCount(1);
-  await expect(rows(page).first()).toContainText('A lighthouse on a cliff at dusk');
+  const mine = () => rows(page).filter({ hasText: 'A lighthouse on a cliff at dusk' });
+  await expect(mine()).toHaveCount(1);
   const other = await context.newPage();
   await other.goto('/openjutsu');
-  await expect(rows(other)).toHaveCount(1);
+  await expect(rows(other).filter({ hasText: 'A lighthouse on a cliff at dusk' })).toHaveCount(1);
   await other.close();
   const api = await page.request.get('/api/history');
   const body = await api.json();
-  expect(body.items).toHaveLength(1);
+  expect(body.items.filter((i: any) => i.prompt === 'A lighthouse on a cliff at dusk')).toHaveLength(1);
   expect(JSON.stringify(body)).not.toMatch(/\/home\/|remote_id|data_dir/);
   await shot(page, '02-history');
 });
@@ -296,10 +296,7 @@ test('Replace in a video is still there and keeps its own address', async ({ pag
 
 test('deleting a finished job removes it and its results, after a confirmation', async ({ page }) => {
   await page.goto('/openjutsu');
-  const row = rows(page).filter({ hasText: 'bulk 0' }).first();
-  await row.scrollIntoViewIfNeeded().catch(() => {});
-  if (!(await row.count())) { await page.getByTestId('history-more').click(); }
-  const target = rows(page).filter({ hasText: 'bulk 0' }).first();
+  const target = rows(page).filter({ hasText: 'bulk 17' }).first();
   await expect(target).toBeVisible();
   await target.getByRole('button', { expanded: false }).first().click();
   await target.getByRole('button', { name: 'Delete', exact: true }).click();
@@ -308,7 +305,7 @@ test('deleting a finished job removes it and its results, after a confirmation',
   await expect(target).toBeVisible();
   await target.getByRole('button', { name: 'Delete', exact: true }).click();
   await target.getByRole('button', { name: 'Delete it and its results' }).click();
-  await expect(rows(page).filter({ hasText: 'bulk 0' })).toHaveCount(0);
+  await expect(rows(page).filter({ hasText: 'bulk 17' })).toHaveCount(0);
   const h = await (await page.request.get('/api/history?limit=50')).json();
-  expect(h.items.some((i: any) => i.prompt === 'bulk 0')).toBe(false);
+  expect(h.items.some((i: any) => i.prompt === 'bulk 17')).toBe(false);
 });

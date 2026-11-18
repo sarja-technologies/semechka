@@ -222,19 +222,23 @@
   $effect(() => { const r = reuseRow; if (r && opts) untrack(() => { reuse(r).then(() => onreused?.()); }); });
 
   // ---- the draft: what is being written survives switching models, leaving the page and a reload ----------------------------------------------------------
-  let draftReady = false;
+  let draftReady = $state(false);
   $effect(() => {
     if (draftReady || !opts || !cat || cat.error) return;
-    draftReady = true;
     const d = loadDraft(uid, kind);
     untrack(() => {
-      if (!d || reuseRow) return;
+      if (d && !reuseRow) restore(d);
+      draftReady = true;      // from here on every change is saved (text typed before the models arrived is kept, not replaced by the old draft)
+    });
+  });
+  function restore(d: NonNullable<ReturnType<typeof loadDraft>>) {
+    {
       if (d.prompt && !prompt) prompt = d.prompt;
       if (d.negative && !negative) negative = d.negative;
       if (d.iphone) { iphone = true; pScenes = d.scenes ?? []; if (d.size) pSize = d.size; }
-      if (d.model && opts.models.some((m: MediaModel) => m.id === d.model)) modelId = d.model;
-    });
-  });
+      if (d.model && opts?.models.some((m: MediaModel) => m.id === d.model)) modelId = d.model;
+    }
+  }
   let draftTimer: ReturnType<typeof setTimeout> | undefined;
   $effect(() => {
     const snap = { prompt, negative, model: modelId, iphone, scenes: [...pScenes], size: pSize };

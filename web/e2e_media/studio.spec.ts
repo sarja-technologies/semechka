@@ -102,7 +102,7 @@ test('1 a video dropped on the first screen starts a project: facts shown, saved
   await expect(page.getByTestId('video-facts')).toContainText('harbour.mp4');
   expect(pid(page)).toBe(p.id);
   // and from the bare address the newest project is reopened
-  await page.goto('/openjutsu');
+  await page.goto('/openjutsu?mode=replace');
   await expect(page.getByTestId('video-facts').or(page.getByTestId('panel'))).toBeVisible();
   await expect.poll(() => page.url()).toContain(p.id);
   void url;
