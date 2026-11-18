@@ -536,7 +536,7 @@ def apply(db: Database, data_dir: Path | None = None) -> list[str]:
 
 # Additive tables created by `create_all` with no migration step: a new table changes nothing for an older program, which simply ignores it, so the schema
 # version is not raised (that would make the previous release refuse the data). `downgrade` still removes them.
-UNVERSIONED_TABLES = ["studio_projects"]  # 0.9.0 OpenJutsu Studio projects
+UNVERSIONED_TABLES = ["studio_projects", "editor_projects"]  # 0.9.0 OpenJutsu Studio projects; 0.14.0 Video Editor projects
 
 
 def downgrade(db: Database, target: int, data_dir: Path | None = None) -> list[str]:
