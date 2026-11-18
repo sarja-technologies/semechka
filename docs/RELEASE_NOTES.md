@@ -1,5 +1,23 @@
 # Release notes
 
+## 0.14.0 (OpenJutsu Studio: Generation History, prompt composer, iPhone Photo as a model; a separate Video Editor)
+
+No schema change (11): one new table (`editor_projects`) is created by `create_all`; rolling back is reinstalling the previous wheel (the table is simply unused).
+
+- **OpenJutsu Studio** is the name of the place (navigation, heading, Experiments no longer lists "Video editor"). It has three ways of working in one page: **Pictures**, **Videos**
+  (the generation screens, with the model's real limits) and **Replace in a video** (the earlier OpenJutsu flow, unchanged, same project links).
+- **Generation History** under the form, from the real `media_jobs` table (`GET /api/history`, paged, newest first, per person): thumbnail, model, prompt preview, size, date, length,
+  status; queued/running jobs show progress and refresh; a row opens to the full prompt, settings, references, errors and results, with Download, Open, Cancel, Delete and
+  *Use prompt and settings*. Jobs started anywhere (Chat, Images and Videos, Imajutsu, Replace) are listed once; nothing is stored twice and nothing is invented (a no-save job says its
+  prompt was not kept). New jobs also record the iPhone Photo preset and the person's own words.
+- **Prompt composer**: a large, growing, resizable field with internal scrolling, preserved line breaks and a live word/character count; an expanded editor; the negative prompt is a
+  separate "Leave out" field for models that have one; drafts (prompt, negative, model, iPhone Photo options) survive switching models, leaving the page and a reload.
+- **iPhone Photo is a model**, listed in the picture-model list (Images page, OpenJutsu Studio and Chat), not a switch. Choosing it applies the existing preset on the model of the chosen
+  quality (Fast, Best realism, Polished); the job, the history and drafts keep the iPhone Photo identity and the real model it ran on.
+- **Video Editor** (`/editor`, `docs/VIDEO_EDITOR.md`): a timeline for any video in the Library (upload, drop, or pick from the Library, including generated results). Split, trim, join,
+  reorder (drag or buttons), duplicate, remove; per-clip volume, mute, turn, mirror and crop; project shape (aspect, fit, frame rate) and volume; undo/redo; autosave with conflict
+  detection; export to MP4 (H.264/AAC) or WebM (VP9/Opus) at a chosen size, quality and frame rate with ffmpeg on the server. The result is a normal Library video.
+
 ## 0.13.2 (MiniMax H3 reference pictures; OpenJutsu "target is too long" fixed)
 
 No schema change (11). Needs the media engine that publishes `references: 9` and `mode_pictures.r2v: 9` for `minimax-h3`; against the earlier engine (two pictures) the same code
