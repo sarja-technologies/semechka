@@ -38,6 +38,8 @@ from .routers import (  # sso: OIDC single sign-on
     admin_media,
     admin_people,
     agents,
+    editor,
+    history,
     assistants,
     auth,
     catalog,
@@ -142,7 +144,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         loc = ".".join(str(x) for x in first.get("loc", []) if x != "body")
         return JSONResponse({"detail": {"code": "invalid", "message": f"{loc or 'Request'}: {first.get('msg', 'invalid')}"}}, status_code=422)
 
-    for r in (setup.router, auth.router, me.router, chat.router, media_extras.router, media.router, media_assets.router, studio.router, imajutsu.router, knowledge.router, assistants.router, queue.router, admin_people.router, admin_config.router, admin_content.router, admin_media.router, catalog.router, lifecycle.router, theme.router, misc.router, sso.router, orgs.router, files.router, agents.router, cloud_admin.router, trinodal.router, schemra.router, work.router, work.skills_router, work_goose.router):
+    for r in (setup.router, auth.router, me.router, chat.router, media_extras.router, media.router, media_assets.router, history.router, editor.router, studio.router, imajutsu.router, knowledge.router, assistants.router, queue.router, admin_people.router, admin_config.router, admin_content.router, admin_media.router, catalog.router, lifecycle.router, theme.router, misc.router, sso.router, orgs.router, files.router, agents.router, cloud_admin.router, trinodal.router, schemra.router, work.router, work.skills_router, work_goose.router):
         app.include_router(r)
 
     web = cfg.web_dir

@@ -250,8 +250,10 @@ async def create_job(body: JobIn, ctx: Ctx = Depends(current)):
     days = _val(ctx, "privacy.chat_retention_days")
     save = admit_job(ctx, body.save, body.kind)
     req = body.model_dump()
+    preset_meta: dict | None = None
     if body.preset:
         req, _meta = await preset_params(ctx, body.kind, m, body.prompt, req, body.scenes)
+        preset_meta = {"id": _meta["id"], "label": _meta["label"], "scenes": _meta["scenes"]}   # kept with the job, so History shows iPhone Photo (not just the model under it)
     refs: list[tuple[dict, bytes]] = []
     ref_ids = list(dict.fromkeys(body.references))
     if ref_ids:
@@ -275,7 +277,8 @@ async def create_job(body: JobIn, ctx: Ctx = Depends(current)):
             params["extra_references"] = [await ad.media_upload(d[1], d[0]["mime"], f"reference-{n + 1}." + d[0]["mime"].split("/")[-1]) for n, d in enumerate(refs)]
         jid = await media_svc.submit(st, ctx.user, body.kind, m, b, params, save,
                                      time.time() + days * 86400 if days and days > 0 else None,
-                                     **({"extra_params": {"references": [{"image": n + 1, "asset": rid} for n, rid in enumerate(ref_ids)]}} if refs else {}))
+                                     extra_params={**({"references": [{"image": n + 1, "asset": rid} for n, rid in enumerate(ref_ids)]} if refs else {}),
+                                                   **({"preset": preset_meta} if preset_meta else {})} or None)
     except AdapterError as e:
         raise _backend_error(e) from e
     await media_svc.refresh(st, jid)
