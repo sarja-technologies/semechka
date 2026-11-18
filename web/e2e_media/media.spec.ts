@@ -394,7 +394,7 @@ test('19 the Library hands a file to a new message, and the files can be dropped
   await expect(page.getByRole('button', { name: /^Open loop/ })).toBeVisible({ timeout: 30_000 });
   expect(((await api(page, '/api/media/assets?origin=upload')) as any[]).filter((a) => !before.has(a.id))).toHaveLength(1);
   // a video goes to the video editor (Experiments), a picture becomes the source in the Chat composer
-  await page.getByRole('button', { name: /^Open loop/ }).locator('xpath=ancestor::li').getByTitle('Open it in the video editor (Experiments)').click();
+  await page.getByRole('button', { name: /^Open loop/ }).locator('xpath=ancestor::li').getByTitle('Replace something in it with OpenJutsu Studio').click();
   await expect(page).toHaveURL(/\/openjutsu/);
   await expect(page.getByRole('heading', { name: 'OpenJutsu Studio' })).toBeVisible();
   await expect(page.getByText(/loop\.webm/).first()).toBeVisible({ timeout: 30_000 });

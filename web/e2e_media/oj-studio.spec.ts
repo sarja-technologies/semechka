@@ -239,3 +239,34 @@ test('Video Editor: undo, mute, another project, nothing leaks to other pages', 
   await page.goto('/openjutsu');
   await expect(page.getByRole('heading', { name: 'Generation history' })).toBeVisible();
 });
+
+for (const [label, size] of [['phone', { width: 390, height: 844 }], ['laptop', { width: 1280, height: 720 }], ['desktop', { width: 1680, height: 1000 }]] as const) {
+  test(`${label} width: Studio, history and Video Editor fit without sideways scrolling`, async ({ page }) => {
+    await page.setViewportSize(size);
+    const over = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    await page.goto('/openjutsu');
+    await expect(rows(page).first()).toBeVisible();
+    expect(await over()).toBeLessThanOrEqual(1);
+    await rows(page).first().getByRole('button', { expanded: false }).first().click();
+    expect(await over()).toBeLessThanOrEqual(1);
+    await rows(page).first().scrollIntoViewIfNeeded();
+    await shot(page, `20-${label}-studio`);
+    await page.goto('/editor');
+    await page.getByTestId('projects').getByRole('link').first().click();
+    await expect(page.getByTestId('clip').first()).toBeVisible({ timeout: 20_000 });
+    expect(await over()).toBeLessThanOrEqual(1);
+    await shot(page, `21-${label}-editor`);
+    await page.getByTestId('export').click();
+    await expect(page.getByRole('dialog', { name: 'Export video' })).toBeVisible();
+    expect(await over()).toBeLessThanOrEqual(1);
+    await shot(page, `22-${label}-export`);
+  });
+}
+
+test('Library: a video opens in the Video Editor from its own button', async ({ page }) => {
+  const lib = await (await page.request.get('/api/media/assets?kind=video&limit=20')).json();
+  const a = lib.find((x: any) => x.origin === 'export') ?? lib[0];
+  await page.goto(`/editor?add=${a.id}`);
+  await expect(page).toHaveURL(/\/editor\?project=ep_/, { timeout: 20_000 });
+  await expect(page.getByTestId('clip')).toHaveCount(1, { timeout: 20_000 });
+});

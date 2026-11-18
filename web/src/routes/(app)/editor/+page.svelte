@@ -15,7 +15,7 @@
   import ExportDialog from '$lib/components/editor/ExportDialog.svelte';
   import { Editor } from '$lib/editor/store.svelte';
   import { Upload, precheck } from '$lib/media/upload.svelte';
-  import { fmtDuration, type Asset } from '$lib/media/assets';
+  import { fetchAsset, fmtDuration, type Asset } from '$lib/media/assets';
 
   const op = $derived(app.me?.ui?.operations?.editor);
   const ed = new Editor();
@@ -30,7 +30,9 @@
     const want = id;
     untrack(() => {
       if (!op?.enabled) return;
+      const add = page.url.searchParams.get('add');
       if (want && ed.project?.id !== want) ed.open(want);
+      else if (!want && add) startFrom(add);                      // "Open in the Video Editor" from the Library
       else if (!want) { if (ed.project) ed.close(); ed.list(); }
     });
   });
@@ -46,6 +48,13 @@
     if (!pid) return;
     await goto(`/editor?project=${pid}`);
     if (files.length) addFiles(files);
+  }
+  async function startFrom(assetId: string) {
+    try {
+      const a = await fetchAsset(assetId);
+      const pid = await ed.create(a.name?.replace(/\.[A-Za-z0-9]{1,5}$/, '') || 'Untitled project', [a]);
+      await goto(pid ? `/editor?project=${pid}` : '/editor', { replaceState: true });
+    } catch { await goto('/editor', { replaceState: true }); }
   }
   function addFiles(list: File[]) {
     note = '';
