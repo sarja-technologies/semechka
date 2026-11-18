@@ -54,9 +54,23 @@ def _preset(params: dict, msg_meta: dict | None) -> dict | None:
     return None
 
 
-def row_out(ctx: Ctx, j: MediaJob, models: dict, msg_meta: dict | None) -> dict:
+def _words(ctx: Ctx, msg: Message | None) -> str | None:
+    """What the person typed, kept as the text of the chat message that started the job (the job itself holds the prompt as it was sent to the engine)."""
+    if msg is None or not msg.content_enc:
+        return None
+    try:
+        return ctx.st.vault.decrypt(msg.content_enc, "content") or None
+    except Exception:  # noqa: BLE001  (an unreadable or expired message just means the sent prompt is shown)
+        return None
+
+
+def row_out(ctx: Ctx, j: MediaJob, models: dict, msg: Message | None) -> dict:
     o = media_svc.job_out(ctx.st, ctx.s, ctx.principal, j, models)
     params = o["params"] if isinstance(o["params"], dict) else {}
+    msg_meta = msg.meta if msg is not None else None
+    preset = _preset(params, msg_meta)
+    own = ((params.get("preset") or {}).get("prompt") if isinstance(params.get("preset"), dict) else None) or (_words(ctx, msg) if preset else None)
+    sent = o["prompt"] or None
     m = models.get(j.model_id)
     assets = [{k: a.get(k) for k in ("id", "kind", "mime", "size", "width", "height", "duration", "saved", "created_at")} for a in o["assets"]]
     first = next((a for a in assets if a["kind"] in ("image", "video")), None)
@@ -68,8 +82,8 @@ def row_out(ctx: Ctx, j: MediaJob, models: dict, msg_meta: dict | None) -> dict:
     return {
         "id": j.id, "kind": j.kind, "status": j.status,
         "model_id": j.model_id, "model": o["model"], "origin": _origin(j, m, params),
-        "preset": _preset(params, msg_meta),
-        "prompt": o["prompt"] or None, "prompt_kept": bool(j.prompt_enc),
+        "preset": preset,
+        "prompt": own or sent, "sent_prompt": sent if own and sent and own != sent else None, "prompt_kept": bool(j.prompt_enc),
         "params": {k: params[k] for k in SAFE_PARAMS if params.get(k) is not None},
         "width": w, "height": h, "seconds": seconds,
         "references": [r.get("asset") if isinstance(r, dict) else r for r in refs][:12] if isinstance(refs, list) else [],
@@ -113,12 +127,12 @@ async def history(kind: str | None = None, status: str | None = None, cursor: st
     rows = [ctx.s.get(MediaJob, i) for i in ids]
     rows = [j for j in rows if j is not None]
     models = {m.id: m for m in ctx.s.execute(select(Model).where(Model.id.in_({j.model_id for j in rows}))).scalars()} if rows else {}
-    metas: dict[str, dict | None] = {}
+    msgs: dict[str, Message] = {}
     mids = [j.message_id for j in rows if j.message_id]
     if mids:
-        metas = {m.id: m.meta for m in ctx.s.execute(select(Message).where(Message.id.in_(mids))).scalars()}
+        msgs = {m.id: m for m in ctx.s.execute(select(Message).where(Message.id.in_(mids))).scalars()}
     n_active = ctx.s.execute(select(MediaJob.id).where(MediaJob.user_id == uid, MediaJob.status.in_(list(media_svc.ACTIVE)))).all()
-    return {"items": [row_out(ctx, j, models, metas.get(j.message_id) if j.message_id else None) for j in rows],
+    return {"items": [row_out(ctx, j, models, msgs.get(j.message_id) if j.message_id else None) for j in rows],
             "next": _cursor(rows[-1]) if more and rows else None, "active": len(n_active)}
 
 
@@ -133,5 +147,4 @@ async def one(jid: str, ctx: Ctx = Depends(current)):
     ctx.s.expire_all()
     j = ctx.s.get(MediaJob, jid)
     models = {j.model_id: m for m in [ctx.s.get(Model, j.model_id)] if m is not None}
-    meta = ctx.s.get(Message, j.message_id).meta if j.message_id and ctx.s.get(Message, j.message_id) else None
-    return row_out(ctx, j, models, meta)
+    return row_out(ctx, j, models, ctx.s.get(Message, j.message_id) if j.message_id else None)

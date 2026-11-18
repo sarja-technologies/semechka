@@ -31,3 +31,32 @@ function lcm(a: number, b: number) { return (a / gcd(a, b)) * b; }
 
 /** The tier a model id belongs to, if any. */
 export const tierOf = (info: PresetInfo | null | undefined, modelId: string | undefined) => info?.tiers.find((t) => t.model_id && t.model_id === modelId) ?? null;
+
+// ---- iPhone Photo as a normal entry of the picture-model list ----------------------------------------------------------------------------------------------
+/** The id iPhone Photo has in the model picker. It is never sent to the server: choosing it means "the iPhone Photo preset, on the model of the chosen quality". */
+export const PRESET_KEY = 'preset:iphone_photo';
+
+/** The model the preset runs on by default (its default quality level), when this person can use it. */
+export function presetDefaultModel(info: PresetInfo | null | undefined, catalog: any): string | null {
+  if (!info) return null;
+  const pick = info.tiers.find((x) => x.default && x.status === 'ready') ?? info.tiers.find((x) => x.status === 'ready');
+  const rec = pick?.model_id ?? info.model_id;
+  return rec && catalog?.models?.some((m: any) => m.id === rec) ? rec : null;
+}
+
+/** The picture-model catalogue with iPhone Photo added as one more selectable model (next to the model it runs on). Nothing is added unless the server
+ *  offers the preset and a model that can run it, so the entry is never a dead choice. */
+export function withPreset(cat: any, info: PresetInfo | null | undefined, runsOn?: string | null): any {
+  if (!cat || cat.error || !info) return cat;
+  const model = presetDefaultModel(info, cat);
+  if (!model) return cat;
+  const base = cat.models.find((m: any) => m.id === (runsOn || model)) ?? cat.models.find((m: any) => m.id === model);
+  const entry = { id: PRESET_KEY, label: info.label, alias: info.label, usable: true, sub: `Natural, realistic smartphone photo · 9:16 · made with ${base?.label ?? base?.alias ?? 'the best available model'}`,
+    description: info.description, icon: { mark: 'iP' }, capabilities: [], media_modes: ['txt2img'], state: undefined };
+  const sections = (cat.sections ?? []).map((s: any) => s.models?.includes(base?.id) ? { ...s, models: [...s.models, PRESET_KEY] } : s);
+  if (!sections.some((s: any) => s.models?.includes(PRESET_KEY))) {
+    if (sections.length) sections[0] = { ...sections[0], models: [...sections[0].models, PRESET_KEY] };
+    else sections.push({ id: 'all', title: '', models: [PRESET_KEY] });
+  }
+  return { ...cat, models: [...cat.models, entry], sections };
+}

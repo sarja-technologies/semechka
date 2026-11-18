@@ -33,18 +33,18 @@ test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
 });
 
-test('1 the main navigation is exactly Chat and Experiments; the removed places are nowhere in it or in the palette', async ({ page }) => {
+test('1 the main navigation is Chat, OpenJutsu Studio, Video Editor and Experiments; the removed places are nowhere in it or in the palette', async ({ page }) => {
   await page.goto('/');
   await expect(page).toHaveURL(/\/chat/);
-  await expect(main(page).getByRole('link')).toHaveText(['Chat', 'Experiments']);
+  await expect(main(page).getByRole('link')).toHaveText(['Chat', 'OpenJutsu Studio', 'Video Editor', 'Experiments']);
   await expect(main(page).getByRole('link', { name: 'Chat' })).toHaveAttribute('aria-current', 'page');
-  for (const gone of [/Imajutsu/, /OpenJutsu/, /Trinodal/, /Workspaces/, /OpenSfield/, /^Code$/]) await expect(page.getByRole('link', { name: gone })).toHaveCount(0);
+  for (const gone of [/Imajutsu/, /Trinodal/, /Workspaces/, /OpenSfield/, /^Code$/]) await expect(page.getByRole('link', { name: gone })).toHaveCount(0);
   await page.keyboard.press('Control+k');
   const palette = page.getByRole('dialog');
   await expect(palette).toBeVisible();
   await page.keyboard.type('o');
   const text = (await palette.innerText()).toLowerCase().replace('cloud workspaces', '');   // an administration page of that name remains
-  for (const gone of ['imajutsu', 'openjutsu', 'trinodal', 'workspaces', 'opensfield', 'new work session']) expect(text, gone).not.toContain(gone);
+  for (const gone of ['imajutsu', 'trinodal', 'workspaces', 'opensfield', 'new work session']) expect(text, gone).not.toContain(gone);
   await page.keyboard.press('Escape');
   // account and administration stay in the account menu
   await page.getByRole('button', { name: /^Account:/ }).click();
@@ -180,7 +180,7 @@ test('7 Videos: the length is seconds only (slider and typed number agree, the h
 
 test('8 Experiments lists every advanced tool the server offers; REA says it is not offered when the engine has no analysis tool', async ({ page }) => {
   await page.goto('/experimental');
-  for (const name of ['Picture studio', 'Upscale', 'iPhone Photo', 'Advanced image', /^Images/, /^Videos/, 'Video editor', 'Advanced video', /REA, video reverse engineer/]) {
+  for (const name of ['Picture studio', 'Upscale', 'iPhone Photo', 'Advanced image', /^Images/, /^Videos/, 'Advanced video', /REA, video reverse engineer/]) {
     await expect(page.getByRole('link', { name })).toBeVisible();
   }
   await expect(page.getByRole('link', { name: 'Conversation studio' })).toHaveCount(0);   // that is Chat now

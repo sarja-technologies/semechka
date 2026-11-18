@@ -2,7 +2,7 @@
   // One screen for making a picture or a video: describe it, choose a model, optionally add a reference picture, press Generate.
   // The result is shown large beside the form. Progress is whatever the engine reports (MediaCard follows the job); nothing is invented.
   // `advanced` adds the model's own controls (size, seed, negative prompt, steps, frame rate) for the Experimental versions of both screens.
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { get } from '$lib/api';
   import { app } from '$lib/session.svelte';
   import { loadCatalog, catalog } from '$lib/chat/store.svelte';
@@ -14,14 +14,30 @@
   import MediaAssetPicker from '$lib/components/media/MediaAssetPicker.svelte';
   import MediaThumb from '$lib/components/media/MediaThumb.svelte';
   import ResolutionPicker from '$lib/components/media/ResolutionPicker.svelte';
+  import PromptComposer from '$lib/components/media/PromptComposer.svelte';
+  import PresetOptions from '$lib/components/chat/PresetOptions.svelte';
+  import GenerationHistory from '$lib/components/history/GenerationHistory.svelte';
+  import { History } from '$lib/history/store.svelte';
+  import type { HistoryRow } from '$lib/history/types';
+  import { loadDraft, saveDraft } from '$lib/media/drafts';
+  import { PRESET_KEY, portraitSizes, presetDefaultModel, tierOf, withPreset, type PresetInfo } from '$lib/media/preset';
   import { defaultRes, nearestAspect, planFor, resParams, type ResState } from '$lib/media/resolution';
   import { Upload, precheck } from '$lib/media/upload.svelte';
   import { planDuration } from '$lib/media/duration';
   import { handoff } from '$lib/media/handoff.svelte';
   import { type Asset } from '$lib/media/assets';
-  import { blockReason, mediaParams, recentJobs, referenceRules, sizeChoices, startFromReference, startFromWords, type Kind, type MediaModel } from '$lib/media/studio';
+  import { blockReason, mediaParams, referenceRules, sizeChoices, startFromReference, startFromWords, type Kind, type MediaModel } from '$lib/media/studio';
 
-  let { kind, advanced = false }: { kind: Kind; advanced?: boolean } = $props();
+  let { kind, advanced = false, history: hist, reuseRow = null, onreused, onkind }:
+    { kind: Kind; advanced?: boolean;
+      /** the history shown under the form; the screen makes its own when it is not given one */
+      history?: History;
+      /** a job from the history whose prompt and settings should be put into the form */
+      reuseRow?: HistoryRow | null; onreused?: () => void;
+      /** the job to reuse is the other kind of media: the hosting screen switches to it (without it a note says so) */
+      onkind?: (k: Kind, r: HistoryRow) => void } = $props();
+  // svelte-ignore state_referenced_locally
+  const history = hist ?? new History();
   const noun = $derived(kind === 'image' ? 'picture' : 'video');
   const ui = $derived(app.me.ui);
   const op = $derived(ui.operations?.[kind]);
@@ -37,8 +53,27 @@
     if (!modelId || !c.models.some((m: any) => m.id === modelId)) modelId = c.default ?? c.models[0]?.id ?? '';
   });
   const model = $derived<MediaModel | undefined>(opts?.models?.find((m: MediaModel) => m.id === modelId));
-  const rules = $derived(referenceRules(kind, model));
   const vmax = $derived<number | null>(kind === 'video' ? opts?.video_max_seconds ?? null : null);
+
+  // ---- iPhone Photo: one more entry of the picture-model list. It runs the preset on the model of the chosen quality; the server builds the prompt and the 9:16 size ----
+  let presetInfo = $state<PresetInfo | null>(null), iphone = $state(false), pScenes = $state<string[]>([]), pSize = $state('');
+  onMount(() => { if (kind === 'image') get('/api/imajutsu/capabilities').then((c: any) => { presetInfo = c?.presets?.find((x: any) => x.id === 'iphone_photo') ?? null; }).catch(() => {}); });
+  const pickerCat = $derived(kind === 'image' ? withPreset(cat, presetInfo, modelId) : cat);
+  const chooserValue = $derived(iphone ? PRESET_KEY : modelId);
+  function choose(v: string | undefined) {
+    if (!v) return;
+    if (v === PRESET_KEY) {
+      const m = presetDefaultModel(presetInfo, cat);
+      if (!m) return;
+      iphone = true;
+      if (!tierOf(presetInfo, modelId)) modelId = m;      // the preset's own quality level decides the model, whatever was chosen before
+    } else { iphone = false; modelId = v; }
+  }
+  const pSizes = $derived(portraitSizes(model?.limits));
+  $effect(() => { if (iphone && pSizes.length && !pSizes.some((s) => `${s.w}x${s.h}` === pSize)) pSize = `${pSizes[0].w}x${pSizes[0].h}`; });
+  const iphoneNoText = $derived(iphone && !!model?.modes?.length && !model.modes.includes('txt2img'));
+
+  const rules = $derived(iphone ? { needs: false, accepts: false, known: true } : referenceRules(kind, model));
 
   // ---- the request -----------------------------------------------------------------------------------------------------
   let prompt = $state(''), size = $state(''), seed = $state(''), negative = $state(''), steps = $state(''), guidance = $state(''), secs = $state(0), fps = $state<number | null>(null);
@@ -59,7 +94,7 @@
   // a picture to edit or animate sets the starting shape to its own (until the person chooses another), so nothing is trimmed or extended by surprise
   let aspectTouched = false;
   $effect(() => { const a = !refMode ? nearestAspect(ref?.width ?? (multi ? readyItems[0]?.asset?.width : undefined), ref?.height ?? (multi ? readyItems[0]?.asset?.height : undefined)) : null; if (a && !aspectTouched) rs.aspect = a; else if (refMode && !aspectTouched && opts?.resolution) rs.aspect = defaultRes(opts.resolution).aspect; });
-  const useRes = $derived(!advanced && !!opts?.resolution && !!model?.resolution);
+  const useRes = $derived(!advanced && !iphone && !!opts?.resolution && !!model?.resolution);
   const rplan = $derived(useRes ? planFor(model?.resolution, rs) : undefined);
   const dplan = $derived(kind === 'video' && model?.duration ? planDuration(secs, model.duration, { fps, maxSeconds: vmax }) : null);
   const promptMax = $derived<number>(opts?.prompt_max ?? 4000);
@@ -131,29 +166,83 @@
 
   // ---- result --------------------------------------------------------------------------------------------------------------
   let job = $state<any>(null), starting = $state(false), err = $state('');
-  let recent = $state<any[]>([]), stage: HTMLElement | undefined = $state();
+  let stage: HTMLElement | undefined = $state();
   const running = $derived(starting || (!!job && (job.status === 'queued' || job.status === 'running')));
-  async function loadRecent() { try { recent = (await recentJobs(kind)).filter((j) => j.status === 'completed' && j.assets?.length).slice(0, 6); } catch { recent = []; } }
-  onMount(loadRecent);
+  onMount(() => { if (!hist) history.load(); history.start(); return () => { if (!hist) history.stop(); }; });
 
-  const why = $derived((multi && itemsBusy ? 'Wait for the pictures to finish uploading.' : multi && items.some((i) => i.error) ? 'Remove the picture that did not upload.' : '') || blockReason({ kind, model, prompt, hasRef: multi ? (!refMode && items.length > 0) : (!!ref || refBusy), refBusy, secondsOver: !!vmax && !!dplan && dplan.seconds > vmax + 1e-9,
+  const why = $derived(iphoneNoText ? `${model?.alias ?? 'This model'} cannot make a new picture from words. Choose another quality for iPhone Photo.` : (multi && itemsBusy ? 'Wait for the pictures to finish uploading.' : multi && items.some((i) => i.error) ? 'Remove the picture that did not upload.' : '') || blockReason({ kind, model, prompt, hasRef: multi ? (!refMode && items.length > 0) : (!!ref || refBusy), refBusy, secondsOver: !!vmax && !!dplan && dplan.seconds > vmax + 1e-9,
     noDuration: kind === 'video' && !!model?.duration && !dplan, tooLong: prompt.length > promptMax }) || (rplan && !rplan.supported ? rplan.reason ?? 'This model cannot make that shape.' : ''));
 
   async function generate() {
     if (why || running) return;
     err = ''; starting = true;
-    const media = mediaParams({ kind, size: advanced ? size : '', seed: advanced ? seed : '', negative: advanced ? negative : '', steps: advanced ? steps : '', guidance: advanced ? guidance : '',
+    const media = mediaParams({ kind, size: advanced ? size : '', seed: advanced ? seed : '', negative, steps: advanced ? steps : '', guidance: advanced ? guidance : '',
       seconds: dplan?.seconds ?? null, fps: advanced ? fps : null, model, editParams: !!ui.composer.edit_params });
     if (useRes) Object.assign(media, resParams(rs));
     try {
-      if (multi && refMode) job = await startFromWords(kind, modelId, prompt, { ...media, references: readyItems.slice(0, usable).map((i) => i.asset!.id) });
+      if (iphone) {
+        const [w, h] = pSize.split('x').map(Number);
+        job = await startFromWords(kind, modelId, prompt, { ...(seed.trim() !== '' && advanced ? { seed: Number(seed) } : {}), width: w, height: h, preset: 'iphone_photo', scenes: pScenes });
+      } else if (multi && refMode) job = await startFromWords(kind, modelId, prompt, { ...media, references: readyItems.slice(0, usable).map((i) => i.asset!.id) });
       else if (multi && readyItems.length === 1) job = await startFromReference(uid, kind, modelId, prompt, readyItems[0].asset!.id, media);
       else job = ref ? await startFromReference(uid, kind, modelId, prompt, ref.id, media) : await startFromWords(kind, modelId, prompt, media);
+      history.track(job.id);
       stage?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     } catch (e) { err = errText(e); } finally { starting = false; }
   }
-  function changed(j: any) { job = j; if (j.status === 'completed') loadRecent(); }
+  /** Show a job from the history in the result area (the full job record, so progress, downloads and "use as reference" all work). */
+  async function showJob(r: HistoryRow) {
+    try { job = await get(`/api/media/jobs/${r.id}`); stage?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (e) { err = errText(e); }
+  }
+  function changed(j: any) { job = j; history.track(j.id); }
   function onKey(e: KeyboardEvent) { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); generate(); } }
+  // ---- reuse a previous job: its prompt and settings go back into the form --------------------------------------------------------------------------------------
+  let reuseNote = $state('');
+  async function reuse(r: HistoryRow) {
+    reuseNote = '';
+    if (r.kind !== kind) { if (onkind) onkind(r.kind, r); else reuseNote = `That was ${r.kind === 'image' ? 'a picture' : 'a video'}. Open ${r.kind === 'image' ? 'Images' : 'Videos'} to reuse it.`; return; }
+    prompt = r.prompt ?? ''; negative = r.params?.negative_prompt ?? '';
+    const have = opts?.models?.some((m: MediaModel) => m.id === r.model_id);
+    if (r.preset) { iphone = true; pScenes = [...(r.preset.scenes ?? [])]; }
+    else iphone = false;
+    if (have) modelId = r.model_id;
+    else reuseNote = `${r.model ?? 'The model used before'} is not available now, so the current model is kept.`;
+    await tick();   // the model's own defaults are applied when it changes; the saved settings go over them
+    const p = r.params ?? {};
+    if (iphone && r.width && r.height) pSize = `${r.width}x${r.height}`;
+    else if (!advanced && useRes) { const a = nearestAspect(r.width ?? undefined, r.height ?? undefined); if (a) { rs.aspect = a; aspectTouched = true; } }
+    if (r.width && r.height && sizes.some((s) => s.v === `${r.width}x${r.height}`)) size = `${r.width}x${r.height}`;
+    if (p.seed != null) seed = String(p.seed);
+    if (p.steps) steps = String(p.steps);
+    if (kind === 'video' && r.seconds) { secs = r.seconds; secsTouched = true; }
+    if (r.references?.length) reuseNote = (reuseNote ? reuseNote + ' ' : '') + 'The reference pictures are not re-attached; add them again if you need them.';
+    promptBox?.focus({ preventScroll: false });
+    promptBox?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+  $effect(() => { const r = reuseRow; if (r && opts) untrack(() => { reuse(r).then(() => onreused?.()); }); });
+
+  // ---- the draft: what is being written survives switching models, leaving the page and a reload ----------------------------------------------------------
+  let draftReady = false;
+  $effect(() => {
+    if (draftReady || !opts || !cat || cat.error) return;
+    draftReady = true;
+    const d = loadDraft(uid, kind);
+    untrack(() => {
+      if (!d || reuseRow) return;
+      if (d.prompt && !prompt) prompt = d.prompt;
+      if (d.negative && !negative) negative = d.negative;
+      if (d.iphone) { iphone = true; pScenes = d.scenes ?? []; if (d.size) pSize = d.size; }
+      if (d.model && opts.models.some((m: MediaModel) => m.id === d.model)) modelId = d.model;
+    });
+  });
+  let draftTimer: ReturnType<typeof setTimeout> | undefined;
+  $effect(() => {
+    const snap = { prompt, negative, model: modelId, iphone, scenes: [...pScenes], size: pSize };
+    if (!draftReady) return;
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(() => saveDraft(uid, kind, snap), 400);
+    return () => clearTimeout(draftTimer);
+  });
   const useAsRef = (a: any) => { if (kind === 'image' && a.kind !== 'video') { up?.cancel(); up = null; ref = a; } };
 </script>
 
@@ -162,24 +251,23 @@
 {:else}
   <div class="studio" class:adv={advanced}>
     <form class="form" onsubmit={(e) => { e.preventDefault(); generate(); }} aria-label={kind === 'image' ? 'Make a picture' : 'Make a video'}>
-      <div class="field">
-        <label for="st-prompt">{kind === 'image' ? 'What should the picture show?' : 'What should happen in the video?'}</label>
-        <textarea id="st-prompt" class="input" rows="5" bind:this={promptBox} bind:value={prompt} onkeydown={onKey} maxlength={promptMax + 1000}
-          placeholder={kind === 'image' ? 'A lighthouse on a cliff at dusk, long shadows, calm sea' : 'A paper boat drifts down a rain-soaked street, the camera follows at water level'}
-          aria-describedby="st-hint"></textarea>
-        <span id="st-hint" class="hint tiny">Ctrl+Enter makes it.{#if prompt.length > promptMax * 0.8} {prompt.length} of {promptMax} characters.{/if}</span>
-      </div>
+      <PromptComposer id="st" bind:value={prompt} bind:negative bind:el={promptBox} showNegative={!!model?.negative_prompt && !iphone} max={promptMax} onsubmit={generate}
+        label={kind === 'image' ? (iphone ? 'Describe the photo' : 'What should the picture show?') : 'What should happen in the video?'}
+        placeholder={iphone ? 'My friend laughing at a street market, late afternoon, a little motion blur' : kind === 'image' ? 'A lighthouse on a cliff at dusk, long shadows, calm sea' : 'A paper boat drifts down a rain-soaked street, the camera follows at water level'} />
 
       <div class="field">
         <span class="label" id="st-model-l">Model</span>
         {#if cat?.error}<p class="err" role="alert">{cat.error}</p>
         {:else if !cat}<p class="muted small" role="status">Loading models…</p>
         {:else if !cat.models.length}<p class="muted small">No {noun} model is available to you.</p>
-        {:else}<ModelChooser catalog={cat} op={kind} bind:value={modelId} placement="down" label={kind === 'image' ? 'Picture model' : 'Video model'} />{/if}
-        {#if model?.description}<span class="hint tiny">{model.description}</span>{/if}
+        {:else}<ModelChooser catalog={pickerCat} op={kind} bind:value={() => chooserValue, choose} placement="down" label={kind === 'image' ? 'Picture model' : 'Video model'} />{/if}
+        {#if iphone && presetInfo}<span class="hint tiny">Runs on {model?.alias ?? 'the model of the chosen quality'}.</span>
+        {:else if model?.description}<span class="hint tiny">{model.description}</span>{/if}
       </div>
 
-      {#if useRes && opts?.resolution}
+      {#if iphone && presetInfo}
+        <div class="field"><PresetOptions info={presetInfo} modelId={modelId} sizes={pSizes} bind:size={pSize} bind:scenes={pScenes} onpick={(id) => (modelId = id)} disabled={running} /></div>
+      {:else if useRes && opts?.resolution}
         <div class="field"><ResolutionPicker spec={opts.resolution} res={model?.resolution} bind:value={rs} id="st-res" onuser={(w) => { if (w === 'aspect') aspectTouched = true; }} /></div>
       {:else if kind === 'image' && sizes.length}
         <div class="field">
@@ -192,7 +280,9 @@
         <DurationControl spec={model.duration} bind:seconds={secs} {fps} maxSeconds={vmax} onuser={() => (secsTouched = true)} />
       {/if}
 
-      {#if multi}
+      {#if iphone}
+        <p class="hint tiny">iPhone Photo makes a new picture from words, so it does not use reference pictures. Choose another model to edit or follow a picture.</p>
+      {:else if multi}
       <div class="field ref" data-testid="multi-ref">
         <span class="label" id="st-mref-l">Pictures <span class="muted">optional, up to {refCap}</span></span>
         {#if items.length}
@@ -273,9 +363,6 @@
             <div class="field"><label for="st-guid">Guidance</label><input id="st-guid" class="input" type="number" step="0.1" min={model.limits.guidance[0]} max={model.limits.guidance[1]} placeholder="Model default" bind:value={guidance} />
               <span class="hint tiny">How strongly the clip follows the words ({model.limits.guidance[0]} to {model.limits.guidance[1]}).</span></div>
           {/if}
-          {#if model?.negative_prompt}
-            <div class="field"><label for="st-neg">Negative prompt</label><input id="st-neg" class="input" bind:value={negative} placeholder="What to keep out" /></div>
-          {/if}
           {#if kind === 'video' && model?.duration?.fps_configurable}
             <div class="field"><label for="st-fps">Frame rate</label>
               <input id="st-fps" class="input" type="number" min={model.duration.fps_range[0]} max={model.duration.fps_range[1]} placeholder={`${model.duration.fps} (the model's own)`} value={fps ?? ''}
@@ -291,6 +378,7 @@
         </button>
         <p id="st-why" class="tiny muted" role="status">{running ? `The ${noun} is being made. Cancel it from the result if you need to.` : why}</p>
       </div>
+      {#if reuseNote}<div class="notice info" role="status"><div>{reuseNote}</div></div>{/if}
       {#if err}<div class="notice bad" role="alert"><div>{err}</div></div>{/if}
       {#if optsErr}<div class="notice bad" role="alert"><div>{optsErr}</div></div>{/if}
     </form>
@@ -306,20 +394,8 @@
         </div>
       {/if}
 
-      {#if recent.length}
-        <div class="recent">
-          <div class="rh"><h2>Recent {noun}s</h2><a class="small" href="/library">Everything in the Library</a></div>
-          <ul>
-            {#each recent as j (j.id)}
-              <li><button type="button" class:on={job?.id === j.id} onclick={() => (job = j)} aria-label={`Show: ${(j.prompt || noun).slice(0, 60)}`} title={j.prompt}>
-                <MediaThumb id={j.assets[0].id} kind={kind} name="" duration={j.assets[0].duration} ratio={kind === 'video' ? '16 / 9' : '1 / 1'} /></button></li>
-            {/each}
-          </ul>
-        </div>
-      {:else}
-        <p class="small muted lib"><a href="/library">Library</a> keeps what you have made.</p>
-      {/if}
     </section>
+    <div class="histwrap"><GenerationHistory {history} onreuse={reuse} current={job?.id ?? null} onselect={showJob} /></div>
   </div>
   <MediaAssetPicker bind:open={pickerOpen} accept="image" title={multi ? "Choose pictures" : "Choose a reference picture"} onpick={(a) => { if (multi) { addAssets(a); return; } up?.cancel(); up = null; ref = a[0]; }} />
 {/if}
@@ -328,7 +404,6 @@
   .studio { display: grid; grid-template-columns: minmax(300px, 420px) minmax(0, 1fr); gap: 32px; padding: 20px 24px 40px; width: 100%; max-width: 1440px; margin: 0 auto; align-items: start; }
   .form { display: grid; gap: 4px; min-width: 0; }
   .form .field { margin-bottom: 14px; }
-  textarea.input { min-height: 120px; }
   .req { color: var(--danger); font-weight: 500; font-size: 12px; margin-left: 4px; } .ref .muted { font-weight: 400; font-size: 12px; margin-left: 4px; }
   .refadd { display: flex; gap: 8px; flex-wrap: wrap; }
   .refcard { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card-bg); }
@@ -344,11 +419,7 @@
   .stage { display: grid; gap: 20px; min-width: 0; align-content: start; }
   .blank { display: grid; place-content: center; justify-items: center; gap: 4px; text-align: center; min-height: 360px; border: 1px dashed var(--border-strong); border-radius: var(--radius-menu); color: var(--fg-muted); padding: 32px; }
   .blank p { margin: 0; max-width: 46ch; } .blank p:first-of-type { color: var(--fg); font-size: 16px; margin-top: 8px; }
-  .recent { display: grid; gap: 8px; } .rh { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; } .rh h2 { font-size: 14px; }
-  .recent ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(72px, 96px)); gap: 8px; }
-  .recent button { all: unset; display: block; width: 100%; border-radius: var(--radius-sm); overflow: hidden; border: 2px solid transparent; cursor: pointer; box-sizing: border-box; }
-  .recent button.on { border-color: var(--accent); } .recent button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .lib { margin: 0; }
+  .histwrap { grid-column: 1 / -1; padding-top: 8px; border-top: 1px solid var(--border); }
   @media (max-width: 899px) {
     .studio { grid-template-columns: minmax(0, 1fr); gap: 20px; padding: 12px 16px 24px; }
     .blank { min-height: 220px; }

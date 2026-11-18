@@ -253,7 +253,7 @@ async def create_job(body: JobIn, ctx: Ctx = Depends(current)):
     preset_meta: dict | None = None
     if body.preset:
         req, _meta = await preset_params(ctx, body.kind, m, body.prompt, req, body.scenes)
-        preset_meta = {"id": _meta["id"], "label": _meta["label"], "scenes": _meta["scenes"]}   # kept with the job, so History shows iPhone Photo (not just the model under it)
+        preset_meta = {"id": _meta["id"], "label": _meta["label"], "scenes": _meta["scenes"], "prompt": body.prompt}   # kept with the job, so History shows iPhone Photo (not just the model under it)
     refs: list[tuple[dict, bytes]] = []
     ref_ids = list(dict.fromkeys(body.references))
     if ref_ids:

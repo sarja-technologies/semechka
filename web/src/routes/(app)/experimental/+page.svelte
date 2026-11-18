@@ -17,7 +17,6 @@
       { href: '/video', icon: 'video', title: 'Videos', what: 'A page of its own for videos: prompt, model, optional starting picture, length and your recent results. The same videos can be made in Chat.', on: !!o.video?.enabled }
     ] },
     { title: 'Videos', tools: [
-      { href: '/openjutsu', icon: 'film', title: 'Video editor', what: 'Replace or edit an object in a video you upload, with reference pictures, masks and a step-by-step plan (OpenJutsu Studio).', on: !!o.openjutsu?.enabled },
       { href: '/experimental/video', icon: 'sliders', title: 'Advanced video', what: 'The Videos screen with the model’s own controls: resolution, frame rate, seed, negative prompt and steps.', on: !!o.video?.enabled },
       { href: '/experimental/rea', icon: 'search', title: 'REA, video reverse engineer', what: 'Upload a video: the engine measures shots, camera, light, colour and transitions, and a vision model describes every shot and writes a prompt for a similar clip.', on: !!o.video?.enabled },
       { href: '/experimental/video-tools', icon: 'zoomin', title: 'Video tools', what: 'Make a video sharper and larger, or smoother with in-between frames, where the server offers it.', on: !!o.video?.enabled }

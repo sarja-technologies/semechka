@@ -21,7 +21,7 @@
   import PresetOptions from './PresetOptions.svelte';
   import ResolutionPicker from '$lib/components/media/ResolutionPicker.svelte';
   import { defaultRes, nearestAspect, planFor, resParams, type ResState } from '$lib/media/resolution';
-  import { portraitSizes, tierOf, type PresetInfo } from '$lib/media/preset';
+  import { PRESET_KEY, portraitSizes, tierOf, withPreset, type PresetInfo } from '$lib/media/preset';
   import { trayFor, type AddContext } from '$lib/media/tray.svelte';
   import { autoAssign, currentOperation, evaluate, opLabel, plainSlots, profileSlots, type Slot } from '$lib/media/roles';
   import { isLibraryId, type Asset } from '$lib/media/assets';
@@ -265,6 +265,13 @@
       preset.back = ''; setOpen = false;
     }
   }
+  /** The picture-model list has iPhone Photo as one of its entries: choosing it switches the preset on (on the model of its default quality), choosing a real model switches it off. */
+  function pickModel(v: string | undefined) {
+    if (!v) return;
+    if (v === PRESET_KEY) { setPreset(true); return; }
+    if (preset.on) setPreset(false);
+    chosen[catOp] = v;
+  }
   $effect(() => { if (presetInfo && pendingPreset) { pendingPreset = false; untrack(() => setPreset(true)); } });
 
   const slots = $derived<Slot[]>(prof ? profileSlots(prof, operation) : presetOn ? [] : plainSlots(op, { needSource: !!needSource, canUseSource: !cannotUseSource, vision: true, refs: refMode ? refCap : takes, alias, refMode }));
@@ -487,7 +494,7 @@
           {/each}
         </div>
       {/if}
-      {#if op === 'image' && !prof && presetInfo}
+      {#if op === 'image' && !prof && presetInfo && flags.model_chooser === false}
         <button type="button" class="chipb" class:on={presetOn} aria-pressed={presetOn} disabled={busy} title={presetInfo.description} aria-label={`${presetInfo.label}, 9:16 phone photo look`}
           onclick={() => setPreset(!preset.on)}><Icon name="phone" size={15} /><span class="ol">{presetInfo.label}</span></button>
       {/if}
@@ -499,7 +506,7 @@
       {#if op === 'text' && model?.web_search}<WebSearchControl disabled={busy} />{/if}
       <span class="spacer"></span>
       {#if flags.model_chooser !== false}
-        <ModelChooser catalog={cat} op={catOp} bind:value={chosen[catOp]} disabled={busy} label={op === 'text' ? 'Model' : op === 'image' ? 'Picture model' : 'Video model'} needVision={op === 'text' && hasImage} />
+        <ModelChooser catalog={op === 'image' && !prof ? withPreset(cat, presetInfo, modelId) : cat} op={catOp} bind:value={() => (presetOn ? PRESET_KEY : chosen[catOp]), pickModel} disabled={busy} label={op === 'text' ? 'Model' : op === 'image' ? 'Picture model' : 'Video model'} needVision={op === 'text' && hasImage} />
       {/if}
       {#if busy}
         <button class="round send stop" onclick={onstop} aria-label="Stop (Esc)" title="Stop (Esc)"><Icon name="stop" size={14} /></button>

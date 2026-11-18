@@ -60,6 +60,7 @@ def test_iphone_photo_keeps_its_own_identity_in_the_history(api):
     j = run_job(api, mid, "my friend at a bus stop", preset="iphone_photo", scenes=["night"], width=720, height=1280)
     row = api.get(f"/api/history/{j['id']}").json()
     assert row["preset"]["id"] == "iphone_photo" and row["preset"]["label"] == "iPhone Photo" and row["preset"]["scenes"] == ["night"]
+    assert row["prompt"] == "my friend at a bus stop" and "photograph" in (row["sent_prompt"] or "").lower()      # the person's words are shown and reused, the builder's text is kept separately
     assert row["model_id"] == mid                        # the real model underneath is still recorded
     plain = run_job(api, model(api, "klein")["id"], "a plain picture")
     assert api.get(f"/api/history/{plain['id']}").json()["preset"] is None

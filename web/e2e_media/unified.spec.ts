@@ -50,7 +50,7 @@ test('1 one conversation, one composer: a single message box carries text, attac
   // the switch is above the composer, and neither the main navigation nor the page offers a second composer
   const a = await sw.boundingBox(), b = await composer(page).boundingBox();
   expect(a!.y + a!.height).toBeLessThan(b!.y);
-  await expect(page.getByRole('navigation', { name: 'Main' }).first().getByRole('link')).toHaveText(['Chat', 'Experiments']);
+  await expect(page.getByRole('navigation', { name: 'Main' }).first().getByRole('link')).toHaveText(['Chat', 'OpenJutsu Studio', 'Video Editor', 'Experiments']);
   await shot(page, '1-desktop-chat');
   await page.getByRole('radio', { name: 'Picture' }).click();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();

@@ -214,10 +214,9 @@ test('9 iPhone Photo in the chat: only with Picture selected, 9:16 720x1280, the
   await fresh(page);
   await expect(page.getByRole('button', { name: /^iPhone Photo/ })).toHaveCount(0);       // not offered for chat
   await pictureOp(page);
-  const chip = page.getByRole('button', { name: /^iPhone Photo/ });
-  await expect(chip).toBeVisible();
-  await chip.click();
-  await expect(chip).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: /^iPhone Photo/ })).toHaveCount(0);       // iPhone Photo is an entry of the model list now, not a switch
+  await chooseModel(page, /^iPhone Photo/);
+  await expect(page.getByRole('button', { name: /^Picture model: / })).toContainText('iPhone Photo');
   const line = page.locator('.presetline');
   await expect(line).toContainText('iPhone Photo');
   await expect(line).toContainText('9:16');
@@ -250,7 +249,7 @@ test('10 iPhone Photo: Polished quality switches to its model with plain wording
   await fresh(page);
   await pictureOp(page);
   await chooseModel(page, /Qwen-Image 2512/);
-  await page.getByRole('button', { name: /^iPhone Photo/ }).click();
+  await chooseModel(page, /^iPhone Photo/);
   await page.getByRole('button', { name: 'Options' }).click();
   await page.getByRole('radiogroup', { name: /Quality/ }).getByRole('radio', { name: 'Polished' }).click();
   await expect(page.locator('.presetline')).toContainText('Polished');
@@ -265,8 +264,8 @@ test('10 iPhone Photo: Polished quality switches to its model with plain wording
   expect(s.model).toBe('z-image-turbo'); expect(s.pictures ?? []).toHaveLength(0);                 // the preset does not send pictures
   const p = s.simple.prompt.toLowerCase();
   expect(p).toContain('a photograph of a red car'); for (const w of ['phone', '9:16', 'selfie']) expect(p).not.toContain(w);
-  // switching the preset off brings the earlier model back
-  await page.getByRole('button', { name: /^iPhone Photo/ }).click();
+  // choosing a real model in the list switches the preset off
+  await chooseModel(page, /Qwen-Image 2512/);
   await expect(page.locator('.presetline')).toHaveCount(0);
   await expect(page.getByRole('button', { name: /^Picture model: / })).toContainText(/Qwen-Image 2512/);
 });
@@ -298,7 +297,7 @@ test('12 phone width and dark theme: the composer, the tray and the notes fit an
   await shot(page, '14-desktop-dark');
   await page.emulateMedia({ colorScheme: 'light' });
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole('button', { name: /^iPhone Photo/ }).click();
+  await chooseModel(page, /^iPhone Photo/);
   await page.getByRole('button', { name: 'Options' }).click();
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
   await shot(page, '15-mobile-iphone-photo');
@@ -319,7 +318,7 @@ test('13 accessibility: the compact tray, the not-used notes and the iPhone Phot
     expect(await serious(), `${theme}: tray and note`).toEqual([]);
   }
   await page.emulateMedia({ colorScheme: 'light' });
-  await page.getByRole('button', { name: /^iPhone Photo/ }).click();
+  await chooseModel(page, /^iPhone Photo/);
   await page.getByRole('button', { name: 'Options' }).click();
   for (const theme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme: theme });

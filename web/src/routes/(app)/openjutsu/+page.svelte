@@ -1,127 +1,93 @@
 <script lang="ts">
-  // OpenJutsu Studio: prepare a video, add reference pictures, say what to replace, pick a model that really supports it, run it and watch it.
-  // Everything chosen lives in a project on the server (saved a moment after each change), so leaving and coming back loses nothing.
+  // OpenJutsu Studio: make pictures and videos from words, change things in a video you upload, and see everything you made before, underneath.
+  // Three ways of working share one place and one history. Which of them are offered comes from what the server allows this person (never guessed).
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
-  import { onMount, untrack } from 'svelte';
+  import { onMount } from 'svelte';
   import { app } from '$lib/session.svelte';
-  import Icon from '$lib/components/Icon.svelte';
-  import ExpBack from '$lib/components/ExpBack.svelte';
-  import { handoff } from '$lib/media/handoff.svelte';
-  import MediaDropzone from '$lib/components/media/MediaDropzone.svelte';
-  import VideoStage from '$lib/components/studio/VideoStage.svelte';
-  import StudioStepper from '$lib/components/studio/StudioStepper.svelte';
-  import StartCard from '$lib/components/studio/StartCard.svelte';
-  import StepVideo from '$lib/components/studio/StepVideo.svelte';
-  import StepPrepare from '$lib/components/studio/StepPrepare.svelte';
-  import StepReferences from '$lib/components/studio/StepReferences.svelte';
-  import StepOperation from '$lib/components/studio/StepOperation.svelte';
-  import StepModel from '$lib/components/studio/StepModel.svelte';
-  import StepGenerate from '$lib/components/studio/StepGenerate.svelte';
-  import JobsDrawer from '$lib/components/studio/JobsDrawer.svelte';
-  import '$lib/components/studio/studio.css';
-  import { Studio, STEPS } from '$lib/studio/store.svelte';
+  import MediaStudio from '$lib/components/media/MediaStudio.svelte';
+  import ReplaceStudio from '$lib/components/studio/ReplaceStudio.svelte';
+  import { History } from '$lib/history/store.svelte';
+  import type { HistoryRow } from '$lib/history/types';
 
-  const op = $derived(app.me?.ui?.operations?.openjutsu);
-  const s = new Studio();
-  let jobsOpen = $state(false);
+  type Mode = 'picture' | 'video' | 'replace';
+  const ops = $derived(app.me?.ui?.operations ?? {});
+  const modes = $derived<{ id: Mode; label: string; on: boolean; why: string }[]>([
+    { id: 'picture', label: 'Pictures', on: !!ops.image?.enabled, why: ops.image?.reason ?? '' },
+    { id: 'video', label: 'Videos', on: !!ops.video?.enabled, why: ops.video?.reason ?? '' },
+    { id: 'replace', label: 'Replace in a video', on: !!ops.openjutsu?.enabled, why: ops.openjutsu?.reason ?? '' }
+  ]);
+  const offered = $derived(modes.filter((m) => m.on));
 
-  onMount(() => {
-    if (!op?.enabled) return;
-    const u = page.url.searchParams;
-    s.init(u.get('project'), u.has('new')).then(async () => {
-      const h = handoff.video;   // a video chosen in the Library starts a project here
-      if (h) { handoff.video = null; await s.startProject(h); }
-      const st = u.get('step');
-      if (!s.project) return;
-      if (st && STEPS.some((x) => x.id === st)) s.step = st as typeof s.step;
-      const job = u.get('job');
-      if (job && s.jobs.some((j) => j.job === job)) s.jobId = job;
-    });
-    const leave = () => s.flush();
-    const hide = () => { if (document.visibilityState === 'hidden') s.flush(); };
-    addEventListener('pagehide', leave); document.addEventListener('visibilitychange', hide);
-    return () => { removeEventListener('pagehide', leave); document.removeEventListener('visibilitychange', hide); s.saveNow(); };
-  });
+  const history = new History();
+  let mode = $state<Mode | null>(null);
+  let reuseRow = $state<HistoryRow | null>(null);
 
-  // the address always names the open project, so a reload or a shared link comes back to the same place
+  function fromUrl(): Mode | null {
+    const u = page.url.searchParams, m = u.get('mode');
+    if (u.has('project') || u.has('new') || u.has('job') || u.has('step') || m === 'replace') return 'replace';
+    return m === 'picture' || m === 'video' ? m : null;
+  }
+  onMount(() => { history.load(); history.start(); return () => history.stop(); });
+  // the first offered way of working when the address does not name one; a name that is not offered falls back too
   $effect(() => {
-    const id = s.project?.id ?? null, job = s.jobId, step = s.step;
-    if (s.loading) return;
-    untrack(() => {
-      const url = new URL(page.url.href), p = new URLSearchParams();
-      if (id) { p.set('project', id); if (job) p.set('job', job); p.set('step', step); } else p.set('new', '1');
-      if (url.searchParams.toString() === p.toString()) return;
-      goto(`${url.pathname}?${p}`, { replaceState: true });
-    });
+    const want = mode ?? fromUrl();
+    const ok = offered.find((m) => m.id === want) ?? offered[0];
+    if (ok && ok.id !== mode) mode = ok.id;
   });
 
-  const saveText = $derived({ idle: '', dirty: 'Unsaved changes…', saving: 'Saving…', saved: 'All changes saved', error: 'Not saved', conflict: 'Not saved' }[s.saveState]);
-  const stepIdx = $derived(s.steps.findIndex((x) => x.id === s.step));
+  function choose(m: Mode) {
+    if (m === mode) return;
+    mode = m;
+    goto(`/openjutsu?mode=${m}`, { replaceState: true });
+  }
+  /** a history row of the other kind of media: switch to it and hand the row over once its form is on screen */
+  function reuseOther(k: 'image' | 'video', r: HistoryRow) { reuseRow = r; choose(k === 'image' ? 'picture' : 'video'); }
 </script>
 
 <svelte:head><title>OpenJutsu Studio</title></svelte:head>
 
-{#if !op?.enabled}
-  <div class="gate"><h1>OpenJutsu Studio</h1>
-    <div class="notice warn" role="status"><div><strong>OpenJutsu Studio is not available to you.</strong> {op?.reason || 'It is turned off, or your account does not have permission to use it. If you think you should have access, ask your administrator.'}</div></div>
-    <a class="btn" href="/chat">Go to chat</a></div>
-{:else}
-  <MediaDropzone onfiles={(f) => s.addFiles(f)} hint="Drop a video to start, or pictures to use as references" sub="Videos start a project. Pictures are added as references.">
-    <div class="studio">
-      <header class="top">
-        <div class="ttl"><ExpBack /><h1>OpenJutsu Studio</h1>{#if s.project}<span class="proj" title={s.project.title}>{s.project.title || 'Untitled project'}</span>{/if}</div>
-        <div class="acts">
-          {#if s.project}<span class="save tiny" class:bad={s.saveState === 'error' || s.saveState === 'conflict'} role="status" aria-live="polite" data-testid="save-state">{saveText}</span>{/if}
-          <button type="button" class="btn sm" onclick={() => (jobsOpen = true)} data-testid="open-jobs"><Icon name="history" size={14} /> Jobs{s.jobs.length ? ` (${s.jobs.length})` : ''}</button>
-          {#if s.project}<button type="button" class="btn sm" onclick={() => { s.startOver(); }}><Icon name="plus" size={14} /> New video</button>{/if}
-        </div>
-      </header>
+<div class="os">
+  <header class="top">
+    <h1>OpenJutsu Studio</h1>
+    {#if offered.length > 1}
+      <div class="tabs" role="tablist" aria-label="What to make">
+        {#each offered as m (m.id)}
+          <button type="button" role="tab" id={`os-tab-${m.id}`} aria-selected={mode === m.id} aria-controls="os-panel" class:on={mode === m.id} onclick={() => choose(m.id)} data-testid={`os-${m.id}`}>{m.label}</button>
+        {/each}
+      </div>
+    {/if}
+  </header>
 
-      {#if s.saveState === 'conflict'}
-        <div class="notice warn" role="alert"><div><strong>{s.saveError}</strong> Choose which version to keep.</div>
-          <button type="button" class="btn sm" onclick={() => s.resolveConflict(false)}>Load the other version</button>
-          <button type="button" class="btn sm" onclick={() => s.resolveConflict(true)}>Keep mine</button></div>
-      {:else if s.saveState === 'error'}
-        <div class="notice bad" role="alert"><div><strong>Your changes could not be saved.</strong> {s.saveError}</div><button type="button" class="btn sm" onclick={() => s.retrySave()}>Try again</button></div>
-      {/if}
-      {#if s.error}<div class="notice bad" role="alert"><div>{s.error}</div></div>{/if}
-      {#if s.capsError}<div class="notice bad" role="alert"><div><strong>The Studio could not read what the server can do.</strong> {s.capsError}</div></div>{/if}
-
-      {#if s.loading}
-        <p class="muted pad" role="status">Loading…</p>
-      {:else if !s.project}
-        <StartCard {s} />
-      {:else}
-        <StudioStepper {s} />
-        <div class="grid" class:solo={s.noVideo} data-current-step={s.step}>
-          {#if !s.noVideo}<div class="stagecol"><VideoStage {s} /></div>{/if}
-          <section class="panel" aria-label={`Step ${stepIdx + 1}: ${s.steps[stepIdx]?.label}`} data-testid="panel">
-            {#if s.step === 'video'}<StepVideo {s} />
-            {:else if s.step === 'prepare'}<StepPrepare {s} />
-            {:else if s.step === 'references'}<StepReferences {s} />
-            {:else if s.step === 'operation'}<StepOperation {s} />
-            {:else if s.step === 'model'}<StepModel {s} />
-            {:else}<StepGenerate {s} />{/if}
-          </section>
-        </div>
+  {#if !offered.length}
+    <div class="gate">
+      <div class="notice warn" role="status"><div><strong>OpenJutsu Studio is not available to you.</strong> {ops.image?.reason || ops.video?.reason || ops.openjutsu?.reason || 'It is turned off, or your account does not have permission to use it. If you think you should have access, ask your administrator.'}</div></div>
+      <a class="btn" href="/chat">Go to chat</a>
+    </div>
+  {:else}
+    <div id="os-panel" role="tabpanel" aria-labelledby={mode ? `os-tab-${mode}` : undefined}>
+      {#if mode === 'picture'}
+        <MediaStudio kind="image" {history} {reuseRow} onreused={() => (reuseRow = null)} onkind={reuseOther} />
+      {:else if mode === 'video'}
+        <MediaStudio kind="video" {history} {reuseRow} onreused={() => (reuseRow = null)} onkind={reuseOther} />
+      {:else if mode === 'replace'}
+        <ReplaceStudio />
       {/if}
     </div>
-  </MediaDropzone>
-  <JobsDrawer {s} bind:open={jobsOpen} />
-{/if}
+  {/if}
+</div>
 
 <style>
-  .gate { max-width: 560px; margin: 48px auto; padding: 0 var(--pad); display: grid; gap: var(--s3); }
-  .studio { padding: var(--pad); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); max-width: 1400px; width: 100%; margin: 0 auto; align-content: start; }
-  .top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-  .ttl { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; min-width: 0; } .proj { color: var(--fg-muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 36ch; }
-  .acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; } .save { color: var(--fg-muted); } .save.bad { color: var(--danger); }
-  .grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(360px, 1fr); gap: var(--s4); align-items: start; }
-  .grid.solo { grid-template-columns: minmax(0, 880px); justify-content: center; }
-  .stagecol { position: sticky; top: var(--s3); min-width: 0; }
-  .panel { min-width: 0; padding: var(--s4); border: 1px solid var(--border); border-radius: var(--radius-menu); background: var(--card-bg); }
-  .pad { padding: var(--s5); }
-  @media (max-width: 1000px) { .grid { grid-template-columns: minmax(0, 1fr); } .stagecol { position: static; } }
-  @media (max-width: 560px) { .studio { padding: 10px; } .panel { padding: 12px; } }
+  .os { width: 100%; max-width: 1440px; margin: 0 auto; padding: 16px 24px 0; display: grid; gap: 4px; align-content: start; min-width: 0; }
+  .top { display: flex; align-items: center; justify-content: space-between; gap: 12px 24px; flex-wrap: wrap; }
+  .top h1 { margin: 0; font-size: 20px; }
+  .tabs { display: inline-flex; gap: 2px; padding: 2px; border-radius: 999px; background: var(--bg-2); }
+  .tabs button { all: unset; box-sizing: border-box; height: 32px; padding: 0 16px; border-radius: 999px; cursor: pointer; font-size: 13.5px; color: var(--fg-muted); display: inline-flex; align-items: center; }
+  .tabs button:hover { color: var(--fg); } .tabs button.on { background: var(--surface); color: var(--fg); font-weight: 600; box-shadow: var(--shadow-sm); }
+  .tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .gate { max-width: 560px; margin: 32px auto; display: grid; gap: var(--s3); }
+  /* the form screens bring their own side padding: take the shell's away so the two do not add up */
+  #os-panel :global(.studio) { padding-inline: 0; }
+  #os-panel { min-width: 0; }
+  @media (max-width: 899px) { .os { padding: 12px 16px 0; } }
 </style>
