@@ -33,6 +33,12 @@ class MediaJob(Base):
     expires_at: Mapped[float | None] = mapped_column(Float, index=True)  # retention: prompt and parameters go with it
     conversation_id: Mapped[str | None] = mapped_column(String(32))  # set when the job was started from a conversation
     message_id: Mapped[str | None] = mapped_column(String(32))  # the assistant message that shows the result
+    # Phase 2 shared media queue (Experiments video queue & future Video Studio image/video projects)
+    queue_order: Mapped[int | None] = mapped_column(Integer, index=True)
+    project_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    origin: Mapped[str | None] = mapped_column(String(32))
+    retry_of: Mapped[str | None] = mapped_column(String(32), index=True)
+    request_enc: Mapped[str | None] = mapped_column(Text)  # encrypted normalized dispatch/retry payload
 
 
 class MediaAsset(Base):

@@ -13,7 +13,7 @@ from sqlalchemy import select
 
 from .. import imajutsu_presets as presets
 from .. import imajutsu_svc as isvc
-from .. import media_lib, media_post, media_res, media_svc, services
+from .. import media_lib, media_post, media_queue, media_res, media_svc, services
 from ..adapters import AdapterError
 from ..backends_svc import adapter_for
 from ..deps import Ctx, current
@@ -74,6 +74,9 @@ def options(kind: str, ctx: Ctx = Depends(current)):
                        "description": (m.meta or {}).get("description"), "negative_prompt": bool(info.get("negative_prompt")),
                        "modes": info.get("modes") or [], "audio": bool(info.get("audio")),
                        "speed_switch": bool(info.get("speed_switch")),
+                       **({"steps_fixed": info.get("steps_fixed")} if isinstance(info.get("steps_fixed"), int) else {}),
+                       **({"fast_steps": info.get("fast_steps")} if isinstance(info.get("fast_steps"), int) else {}),
+                       **({"mode_fast_steps": info.get("mode_fast_steps")} if isinstance(info.get("mode_fast_steps"), dict) and info.get("mode_fast_steps") else {}),
                        **({"controls_note": info.get("controls_note")} if info.get("controls_note") else {}),
                        "references": int(info.get("references") or 0), "mode_pictures": info.get("mode_pictures") or {},
                        **({"ref_cap": media_svc.video_ref_cap(m)} if kind == "video" else {}),       # reference pictures a video model takes for reference-to-video (0 = none)
@@ -85,7 +88,10 @@ def options(kind: str, ctx: Ctx = Depends(current)):
     ephemeral = bool(_val(ctx, "privacy.ephemeral_allowed") and ctx.principal.can("chat.ephemeral"))
     return {"kind": kind, "resolution": media_res.public_spec(), "models": models, "ephemeral": ephemeral, "retention_days": _val(ctx, "privacy.chat_retention_days"),
             "prompt_max": media_svc.PROMPT_MAX, "video_max_seconds": vmax if kind == "video" else None,
-            "caps": {"concurrent": _val(ctx, "media.max_concurrent_jobs"), "profile_upload_max_mb": _val(ctx, "media.profile_upload_max_mb"), "max_assets": _val(ctx, "media.max_assets"),
+            "caps": {"concurrent": _val(ctx, "media.max_concurrent_jobs"),
+                     "max_queued": max(_val(ctx, "media.max_queued_jobs"), _val(ctx, "media.max_concurrent_jobs")),
+                     "generation_concurrency": ctx.st.settings.deployment(ctx.s, "media.generation_concurrency"),
+                     "profile_upload_max_mb": _val(ctx, "media.profile_upload_max_mb"), "max_assets": _val(ctx, "media.max_assets"),
                      "daily": _val(ctx, "media.daily_generations") or None,
                      "active": media_svc.count_active(ctx.s, ctx.user.id),
                      "stored": media_svc.count_assets(ctx.s, ctx.user.id),
@@ -100,6 +106,7 @@ class JobIn(BaseModel):
     width: int | None = None
     height: int | None = None
     steps: int | None = None
+    speed: Literal["fast", "quality"] | None = None
     guidance: float | None = None
     seed: int | None = None
     scheduler: str | None = None
@@ -112,14 +119,22 @@ class JobIn(BaseModel):
     save: bool = True
     preset: Literal["iphone_photo"] | None = None  # image only: the shared preset (prompt builder, 9:16, routed wording); see preset_params
     scenes: list[str] = Field(default_factory=list, max_length=12)
+    source_id: str | None = None  # single starting picture (I2V) or picture to edit (image), owned ma_/at_ id
     # video: library pictures (ma_ ids) used as REFERENCES, in order: the model sees them as <Picture 1> .. <Picture N>. Models that cannot take that many refuse; none is dropped.
     references: list[str] = Field(default_factory=list, max_length=12)
+    project_id: str | None = Field(default=None, max_length=64)  # optional project link (e.g. Video Studio image & video assets)
+    origin: Literal["chat", "experiments", "studio"] | None = None
+    enqueue: bool = False  # when True, persists in Semechka's server-side queue (supports reordering, concurrency=1, recovery)
 
 
-def admit_job(ctx: Ctx, save: bool, kind: str) -> bool:
+class ReorderIn(BaseModel):
+    job_ids: list[str] = Field(min_length=1, max_length=200)
+
+
+def admit_job(ctx: Ctx, save: bool, kind: str, *, queued: bool = False) -> bool:
     """Server-side limits for one new generation. Returns whether the result will be saved."""
     try:
-        return media_svc.admit(ctx.st, ctx.s, ctx.principal, ctx.user.id, save, kind)
+        return media_svc.admit(ctx.st, ctx.s, ctx.principal, ctx.user.id, save, kind, queued=queued)
     except media_svc.AdmitError as e:
         raise HTTPException(e.status, {"code": e.code, "message": e.message}) from None
 
@@ -250,16 +265,37 @@ async def create_job(body: JobIn, ctx: Ctx = Depends(current)):
     if media_svc.profile_info(m):
         raise HTTPException(422, {"code": "invalid", "message": "This is an editing profile; send it with its source files (profile-jobs)."})
     days = _val(ctx, "privacy.chat_retention_days")
-    save = admit_job(ctx, body.save, body.kind)
+    save = admit_job(ctx, body.save, body.kind, queued=body.enqueue)
     req = body.model_dump()
     preset_meta: dict | None = None
     if body.preset:
         req, _meta = await preset_params(ctx, body.kind, m, body.prompt, req, body.scenes)
         preset_meta = {"id": _meta["id"], "label": _meta["label"], "scenes": _meta["scenes"], "prompt": body.prompt}   # kept with the job, so History shows iPhone Photo (not just the model under it)
-    refs: list[tuple[dict, bytes]] = []
+
+    from .. import chat_svc
+    modes = media_svc.media_info(m).get("modes") or []
+    src: tuple[dict, bytes] | None = None
+    source_id = body.source_id.strip() if body.source_id else None
     ref_ids = list(dict.fromkeys(body.references))
+    if source_id and ref_ids:
+        raise HTTPException(422, {"code": "invalid", "message": "Send either a starting picture (source_id) or reference pictures (references), not both."})
+    if source_id:
+        if modes and body.kind == "video" and not any(x in modes for x in ("i2v", "ti2v")):
+            raise HTTPException(422, {"code": "unsupported", "message": f"{m.alias} cannot animate a starting picture."})
+        if modes and body.kind == "image" and not any(x in modes for x in ("edit", "img2img")):
+            raise HTTPException(422, {"code": "unsupported", "message": f"{m.alias} cannot edit a starting picture."})
+        got = chat_svc.load_source(st, s, ctx.user.id, source_id) if source_id.startswith(("ma_", "at_")) else None
+        if got is None or got[0]["kind"] != "image":
+            raise HTTPException(422, {"code": "asset_missing", "message": "The starting picture is not a picture in your library."})
+        src = got
+    elif not ref_ids:
+        if modes and body.kind == "video" and not any(x in modes for x in ("t2v", "ti2v")):
+            raise HTTPException(422, {"code": "unsupported", "message": f"{m.alias} needs a starting picture."})
+        if modes and body.kind == "image" and not any(x in modes for x in ("txt2img",)):
+            raise HTTPException(422, {"code": "unsupported", "message": f"{m.alias} edits pictures. Attach a starting picture."})
+
+    refs: list[tuple[dict, bytes]] = []
     if ref_ids:
-        from .. import chat_svc
         cap = media_svc.video_ref_cap(m) if body.kind == "video" else 0
         if cap < 1:
             raise HTTPException(422, {"code": "unsupported", "message": f"{m.alias} cannot use reference pictures." if body.kind == "video"
@@ -272,13 +308,37 @@ async def create_job(body: JobIn, ctx: Ctx = Depends(current)):
                 raise HTTPException(422, {"code": "asset_missing", "message": "A reference picture is not a picture in your library."})
             refs.append(got)
     params = check_params(ctx, body.kind, m, req)
+    expires = time.time() + days * 86400 if days and days > 0 else None
+    extra = {**({"preset": preset_meta} if preset_meta else {})} or None
+
+    if body.enqueue:
+        jid = media_queue.enqueue(
+            st, s, ctx.user, body.kind, m, b, params, save, expires,
+            source_id=source_id, references=ref_ids or None,
+            project_id=body.project_id, origin=body.origin or "experiments",
+            extra_params=extra,
+        )
+        s.commit()
+        # Dispatch immediately if a GPU slot is available (when background pump is off in tests or for instant responsiveness).
+        if not st.cfg.background:
+            await media_queue.dispatch_once(st)
+        s.expire_all()
+        return {**media_svc.job_out(st, s, p, s.get(MediaJob, jid)), "forced_unsaved": days == 0 and body.save}
+
     s.commit()  # release the request transaction before the service opens its own
     try:
+        if src is not None:
+            ad = adapter_for(b, st)
+            sdata, smime = src[1], src[0]["mime"]
+            if params.get("_res"):
+                sdata, smime, fit = await media_post.fit_source(st, sdata, smime, params["_res"]["aspect"], params["_res"].get("native"))
+                params["_res"]["source_fit"] = fit
+            params["reference_image" if body.kind == "image" else "start_image"] = await ad.media_upload(sdata, smime, "source." + smime.split("/")[-1])
         if refs:
             ad = adapter_for(b, st)
             params["extra_references"] = [await ad.media_upload(d[1], d[0]["mime"], f"reference-{n + 1}." + d[0]["mime"].split("/")[-1]) for n, d in enumerate(refs)]
-        jid = await media_svc.submit(st, ctx.user, body.kind, m, b, params, save,
-                                     time.time() + days * 86400 if days and days > 0 else None,
+        jid = await media_svc.submit(st, ctx.user, body.kind, m, b, params, save, expires,
+                                     origin=body.origin, project_id=body.project_id, source_id=source_id, references=ref_ids or None,
                                      extra_params={**({"references": [{"image": n + 1, "asset": rid} for n, rid in enumerate(ref_ids)]} if refs else {}),
                                                    **({"preset": preset_meta} if preset_meta else {})} or None)
     except AdapterError as e:
@@ -289,7 +349,8 @@ async def create_job(body: JobIn, ctx: Ctx = Depends(current)):
 
 
 @router.get("/jobs")
-async def list_jobs(kind: str | None = None, ctx: Ctx = Depends(current)):
+async def list_jobs(kind: str | None = None, project_id: str | None = None, origin: str | None = None,
+                    status: str | None = None, ctx: Ctx = Depends(current)):
     if kind:
         _kind(kind)
         _gate(ctx, kind)
@@ -301,10 +362,17 @@ async def list_jobs(kind: str | None = None, ctx: Ctx = Depends(current)):
     q = select(MediaJob).where(MediaJob.user_id == ctx.user.id)
     if kind:
         q = q.where(MediaJob.kind == kind)
+    if project_id:
+        q = q.where(MediaJob.project_id == project_id)
+    if origin:
+        q = q.where(MediaJob.origin == origin)
+    if status:
+        q = q.where(MediaJob.status == status)
     rows = ctx.s.execute(q.order_by(MediaJob.created_at.desc()).limit(100)).scalars().all()
-    for j in rows:
-        if j.status in media_svc.ACTIVE:
-            await media_svc.refresh(ctx.st, j.id)
+    refresh_ids = [j.id for j in rows if j.status in media_svc.ACTIVE and j.remote_id]
+    ctx.s.commit()  # end read transaction before refresh() opens its own write session
+    for jid in refresh_ids:
+        await media_svc.refresh(ctx.st, jid)
     ctx.s.expire_all()
     models = {m.id: m for m in ctx.s.execute(select(Model)).scalars()}
     out = []
@@ -314,6 +382,100 @@ async def list_jobs(kind: str | None = None, ctx: Ctx = Depends(current)):
             continue  # a no-save result that has expired from memory is simply gone
         out.append(o)
     return out
+
+
+@router.get("/queue")
+async def get_queue(kind: str | None = None, project_id: str | None = None, origin: str | None = None,
+                    limit: int = 50, ctx: Ctx = Depends(current)):
+    """Structured view of the caller's server-side generation queue (active, pending in queue_order, and recent finished)."""
+    if kind:
+        _kind(kind)
+        _gate(ctx, kind)
+    else:
+        if not any(services.mode_state(ctx.s, ctx.principal, ctx.st, k)["enabled"] for k in media_svc.MEDIA_KINDS):
+            raise HTTPException(403, {"code": "forbidden", "message": "Image and video generation are not available to you."})
+    limit = max(1, min(100, limit))
+    media_svc.purge_mem(ctx.st)
+    ctx.s.commit()
+    base = select(MediaJob).where(MediaJob.user_id == ctx.user.id)
+    if kind:
+        base = base.where(MediaJob.kind == kind)
+    if project_id:
+        base = base.where(MediaJob.project_id == project_id)
+    if origin:
+        base = base.where(MediaJob.origin == origin)
+    dispatched_ids = [
+        j.id for j in ctx.s.execute(
+            base.where(MediaJob.status.in_(media_svc.ACTIVE), MediaJob.remote_id != None)  # noqa: E711
+        ).scalars().all()
+    ]
+    ctx.s.commit()  # release SQLite read snapshot so refreshed statuses are visible immediately
+    for jid in dispatched_ids:
+        await media_svc.refresh(ctx.st, jid)
+    ctx.s.expire_all()
+    models = {m.id: m for m in ctx.s.execute(select(Model)).scalars()}
+    active_rows = list(ctx.s.execute(
+        base.where(MediaJob.status.in_(media_svc.ACTIVE), MediaJob.remote_id != None)  # noqa: E711
+        .order_by(MediaJob.started_at.asc(), MediaJob.created_at.asc())
+    ).scalars())
+    pending_rows = list(ctx.s.execute(
+        base.where(MediaJob.status == "queued", MediaJob.remote_id == None)  # noqa: E711
+        .order_by(MediaJob.queue_order.asc(), MediaJob.created_at.asc(), MediaJob.id.asc())
+    ).scalars())
+    finished_rows = list(ctx.s.execute(
+        base.where(MediaJob.status.notin_(media_svc.ACTIVE))
+        .order_by(MediaJob.finished_at.desc(), MediaJob.created_at.desc())
+        .limit(limit)
+    ).scalars())
+    active_out = [media_svc.job_out(ctx.st, ctx.s, ctx.principal, j, models) for j in active_rows]
+    pending_out = [media_svc.job_out(ctx.st, ctx.s, ctx.principal, j, models) for j in pending_rows]
+    finished_out = []
+    for j in finished_rows:
+        o = media_svc.job_out(ctx.st, ctx.s, ctx.principal, j, models)
+        if not j.save and j.status == "completed" and not o["assets"]:
+            continue
+        finished_out.append(o)
+    return {
+        "active": active_out,
+        "pending": pending_out,
+        "finished": finished_out,
+        "counts": {
+            "active": len(active_out),
+            "pending": len(pending_out),
+            "completed": sum(1 for x in finished_out if x["status"] == "completed"),
+            "failed": sum(1 for x in finished_out if x["status"] == "failed"),
+            "cancelled": sum(1 for x in finished_out if x["status"] == "cancelled"),
+        },
+        "concurrency": ctx.st.settings.deployment(ctx.s, "media.generation_concurrency"),
+        "max_queued": max(_val(ctx, "media.max_queued_jobs"), _val(ctx, "media.max_concurrent_jobs")),
+    }
+
+
+@router.post("/jobs/reorder")
+def reorder_jobs(body: ReorderIn, ctx: Ctx = Depends(current)):
+    """Reorder pending queued jobs owned by the caller."""
+    try:
+        order = media_queue.reorder(ctx.s, ctx.user.id, body.job_ids)
+    except media_queue.QueueError as e:
+        raise HTTPException(e.status, {"code": e.code, "message": e.message}) from None
+    ctx.s.commit()
+    return {"ok": True, "order": order}
+
+
+@router.post("/jobs/{jid}/retry")
+async def retry_job(jid: str, ctx: Ctx = Depends(current)):
+    """Queue a fresh retry of a failed or cancelled job without creating duplicate active runs."""
+    j = _own_job(ctx, jid)
+    _gate(ctx, j.kind)
+    try:
+        new_id = media_queue.retry(ctx.st, ctx.s, ctx.principal, ctx.user, j)
+    except media_queue.QueueError as e:
+        raise HTTPException(e.status, {"code": e.code, "message": e.message}) from None
+    ctx.s.commit()
+    if not ctx.st.cfg.background:
+        await media_queue.dispatch_once(ctx.st)
+    ctx.s.expire_all()
+    return media_svc.job_out(ctx.st, ctx.s, ctx.principal, ctx.s.get(MediaJob, new_id))
 
 
 @router.get("/jobs/{jid}")

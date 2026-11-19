@@ -24,6 +24,7 @@ from . import (
     embed_svc,
     files_svc,
     jobs_svc,
+    media_queue,
     media_svc,
     services,
     goose_svc,
@@ -86,6 +87,8 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             print(f"\n  Semechka is waiting for its owner. The one-time setup token is in {cfg.setup_token_path}\n"
                   f"  (read it with: cat {cfg.setup_token_path})\n", flush=True)
         task = asyncio.create_task(_sweeper(st)) if cfg.background else None
+        if cfg.background:
+            await asyncio.to_thread(media_queue.recover_on_startup, st)
         media_task = asyncio.create_task(media_svc.pump(st)) if cfg.background else None  # media block
         if cfg.background:
             n = await asyncio.to_thread(jobs_svc.recover_on_start, st)  # jobs a previous process left running resume now

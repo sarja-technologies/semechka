@@ -4,7 +4,10 @@ import {
   advancedActiveCount,
   aspectResolutions,
   buildVideoParams,
+  defaultStepsOf,
   defaultVideoSettings,
+  fastStepsFor,
+  fixedStepsOf,
   loadVideoSettings,
   reconcileForModel,
   resolutionSummary,
@@ -229,4 +232,45 @@ test('persistence saves and restores video settings cleanly', () => {
   assert.equal(restored.byModel[WAN5B.id].steps, '14');
   assert.equal(restored.byModel[WAN5B.id].guidance, '4.5');
   assert.equal(restored.byModel[WAN5B.id].resolution, '544x960');
+});
+
+test('MiniMax H3 exposes 8-step Fast Turbo vs 9-50 Quality steps and never silently clamps invalid values', () => {
+  const H3: VideoModelOpt = {
+    id: 'm_h3', alias: 'MiniMax H3', negative_prompt: false, audio: true, speed_switch: true,
+    fast_steps: 8, mode_fast_steps: { t2v: 8, i2v: 8, r2v: 4 },
+    limits: { resolutions: [[832, 480], [1024, 576]], steps: [9, 50] },
+    defaults: { width: 832, height: 480, steps: 20, seconds: 5.042 },
+    duration: WAN5B.duration,
+    resolution: makePlans(['16:9'], { '16:9': [1024, 576] })
+  };
+  assert.equal(fastStepsFor(H3, false), 8);
+  assert.equal(fastStepsFor(H3, true), 4);
+  assert.equal(defaultStepsOf(H3), 20);
+  assert.equal(fixedStepsOf(H3), null);
+
+  const s = reconcileForModel(defaultVideoSettings(SPEC), H3, SPEC);
+  // Explicit Fast uses 8 steps (not 4!)
+  s.byModel[H3.id].speed = 'fast';
+  assert.deepEqual(buildVideoParams(s, H3, SPEC), { quality: '1080p', aspect: '16:9', seconds: 5.0417, speed: 'fast', steps: 8 });
+
+  // Entering manual 28 steps while Speed is default automatically switches to Quality and passes 28 verbatim
+  s.byModel[H3.id].speed = '';
+  s.byModel[H3.id].steps = '28';
+  assert.equal(validateVideoSettings(s, H3, SPEC), '');
+  assert.deepEqual(buildVideoParams(s, H3, SPEC), { quality: '1080p', aspect: '16:9', seconds: 5.0417, speed: 'quality', steps: 28 });
+
+  // Out-of-range value (e.g. 60 or 6) is rejected, never silently clamped
+  s.byModel[H3.id].steps = '60';
+  assert.match(validateVideoSettings(s, H3, SPEC), /between 9 and 50/i);
+  s.byModel[H3.id].steps = '6';
+  assert.match(validateVideoSettings(s, H3, SPEC), /between 9 and 50/i);
+});
+
+test('fixed-step workflow (LTX-2.3) reports fixedStepsOf and never emits unsupported steps', () => {
+  const LTX_FIXED: VideoModelOpt = { ...LTX, steps_fixed: 8, defaults: { ...LTX.defaults, steps: 8 } };
+  assert.equal(fixedStepsOf(LTX_FIXED), 8);
+  const s = reconcileForModel(defaultVideoSettings(SPEC), LTX_FIXED, SPEC);
+  s.byModel[LTX_FIXED.id].steps = '20';
+  const p = buildVideoParams(s, LTX_FIXED, SPEC);
+  assert.equal('steps' in p, false);
 });

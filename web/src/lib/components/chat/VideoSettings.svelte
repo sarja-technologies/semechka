@@ -9,7 +9,10 @@
     advancedActiveCount,
     allResolutions,
     aspectResolutions,
+    defaultStepsOf,
     emptyOverrides,
+    fastStepsFor,
+    fixedStepsOf,
     hasFpsOverride,
     hasGuidance,
     hasSchedulers,
@@ -34,6 +37,7 @@
     maxSeconds = null,
     editParams = true,
     disabled = false,
+    defaultAdvancedOpen = false,
     durationRaw = $bindable<string | null>(null)
   }: {
     model: VideoModelOpt;
@@ -42,8 +46,14 @@
     maxSeconds?: number | null;
     editParams?: boolean;
     disabled?: boolean;
+    defaultAdvancedOpen?: boolean;
     durationRaw?: string | null;
   } = $props();
+
+  let advOpen = $state(false);
+  $effect(() => {
+    if (defaultAdvancedOpen) advOpen = true;
+  });
 
   const ov = $derived<ModelVideoOverrides>(overridesFor(value, model.id));
   const useRes = $derived(Boolean(resSpec && model.resolution));
@@ -119,6 +129,9 @@
 
   const fastLocked = $derived(isFastLocked(model, ov));
   const showSteps = $derived(editParams && hasSteps(model));
+  const fixedSteps = $derived(fixedStepsOf(model));
+  const fastStepsN = $derived(fastStepsFor(model));
+  const defStepsN = $derived(defaultStepsOf(model));
   const showGuidance = $derived(hasGuidance(model));
   const showSpeed = $derived(hasSpeedSwitch(model));
   const showFps = $derived(hasFpsOverride(model));
@@ -128,6 +141,13 @@
   const problem = $derived(validateVideoSettings(value, model, resSpec, { maxSeconds, editParams, durationRaw }));
   const durInvalid = $derived(durationRaw !== null && (!durationRaw.trim() || !Number.isFinite(Number(durationRaw.trim().replace(',', '.'))) || Number(durationRaw.trim().replace(',', '.')) <= 0));
   const ltxNegHint = $derived(needsGuidanceForNegative(model) && ov.negative.trim() !== '' && (ov.guidance.trim() === '' || Number(ov.guidance) <= 1));
+  const stepsInvalid = $derived.by(() => {
+    const raw = String(ov.steps ?? '').trim();
+    if (!raw || !showSteps || fastLocked) return false;
+    const [lo, hi] = model.limits!.steps!;
+    const n = Number(raw);
+    return !Number.isInteger(n) || n < lo || n > hi;
+  });
 </script>
 
 <div class="vs" data-testid="video-settings">
@@ -213,7 +233,7 @@
     </div>
   {/if}
 
-  <details class="adv" data-testid="video-advanced">
+  <details class="adv" bind:open={advOpen} data-testid="video-advanced">
     <summary class="adv-sum">
       <span>Advanced</span>
       {#if advCount > 0}<span class="badge" data-testid="video-advanced-count">{advCount} set</span>{/if}
@@ -230,30 +250,44 @@
           <div class="field">
             <label for="cmp-vid-speed">Speed</label>
             <select id="cmp-vid-speed" class="input" value={ov.speed} {disabled} onchange={(e) => updateOv({ speed: e.currentTarget.value as SpeedMode })} data-testid="video-speed">
-              <option value="">Model default</option>
-              <option value="fast">Fast (4 steps)</option>
-              <option value="quality">Quality</option>
+              <option value="">Model default (Fast · {fastStepsN} steps)</option>
+              <option value="fast">Fast ({fastStepsN} steps · accelerated)</option>
+              <option value="quality">Quality{defStepsN ? ` (default ${defStepsN} steps)` : ''}</option>
             </select>
           </div>
         {/if}
 
         {#if showSteps}
           <div class="field">
-            <label for="cmp-vid-steps">Inference steps</label>
+            <label for="cmp-vid-steps">Inference Steps</label>
             <input
               id="cmp-vid-steps"
               class="input"
               type="number"
+              inputmode="numeric"
               min={model.limits!.steps![0]}
               max={model.limits!.steps![1]}
               step="1"
-              placeholder={model.defaults?.steps ? `Default (${model.defaults.steps})` : `${model.limits!.steps![0]}–${model.limits!.steps![1]}`}
-              value={ov.steps}
+              placeholder={fastLocked ? `Fixed (${fastStepsN})` : defStepsN ? `Default (${defStepsN})` : `${model.limits!.steps![0]}–${model.limits!.steps![1]}`}
+              value={fastLocked ? '' : ov.steps}
               disabled={disabled || fastLocked}
+              aria-invalid={stepsInvalid}
               data-testid="video-steps"
               oninput={(e) => updateOv({ steps: e.currentTarget.value })}
             />
-            <span class="tiny muted">{model.limits!.steps![0]} to {model.limits!.steps![1]}</span>
+            {#if fastLocked}
+              <span class="tiny muted" data-testid="video-steps-limits">Fixed at {fastStepsN} steps in Fast mode · switch to Quality for {model.limits!.steps![0]}–{model.limits!.steps![1]}</span>
+            {:else}
+              <span class="tiny muted" data-testid="video-steps-limits">
+                Min {model.limits!.steps![0]} – Max {model.limits!.steps![1]}{defStepsN ? ` · Default ${defStepsN}` : ''}{showSpeed ? ' (Quality mode)' : ''}
+              </span>
+            {/if}
+          </div>
+        {:else if fixedSteps !== null}
+          <div class="field" data-testid="video-steps-fixed">
+            <span class="field-lbl">Inference Steps</span>
+            <div class="fixed-val">Fixed at {fixedSteps} steps</div>
+            <span class="tiny muted">Distilled workflow · steps cannot be overridden</span>
           </div>
         {/if}
 
@@ -368,7 +402,8 @@
   .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
   .res-wide { grid-column: 1 / -1; }
   .field { display: grid; gap: 3px; min-width: 0; margin: 0; }
-  .field label { font-size: 12px; color: var(--fg-muted); font-weight: 500; }
+  .field label, .field-lbl { font-size: 12px; color: var(--fg-muted); font-weight: 500; }
+  .fixed-val { min-height: 32px; padding: 4px 8px; font-size: 13px; color: var(--fg-muted); background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--radius-sm); display: flex; align-items: center; }
   .field .input { min-height: 32px; padding: 4px 8px; font-size: 13px; color: var(--fg); width: 100%; box-sizing: border-box; }
   .chk { display: inline-flex; align-items: center; gap: 8px; font-size: 13.5px; cursor: pointer; width: fit-content; }
   .chk input { width: 16px; height: 16px; margin: 0; }

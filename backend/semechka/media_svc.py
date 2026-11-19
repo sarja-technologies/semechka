@@ -187,11 +187,60 @@ def validate_params(kind: str, m: Model, body: dict, video_max_s: int) -> dict:
     if isinstance(seed, bool) or not isinstance(seed, int) or not -1 <= seed <= 2**31 - 1:
         raise ParamError("seed must be -1 (random) or a whole number up to 2147483647.")
     out["seed"] = seed
-    s_lo, s_hi = (lim.get("steps") or [1, 100])[:2]
-    if info.get("speed_switch"):
-        s_lo = min(1, s_lo)
+    speed = body.get("speed")
+    if speed is not None:
+        if not isinstance(speed, str) or speed.lower() not in ("fast", "quality"):
+            raise ParamError("speed must be 'fast' or 'quality'.")
+        speed = speed.lower()
+        if not info.get("speed_switch"):
+            raise ParamError(f"{m.alias} does not have a Fast/Quality speed switch.")
+        out["speed"] = speed
+
+    raw_steps = body.get("steps")
+    steps_lim = lim.get("steps")
+    steps_fixed = info.get("steps_fixed")
+    if kind == "video" and not steps_lim and isinstance(steps_fixed, int) and steps_fixed > 0:
+        if raw_steps is not None:
+            if isinstance(raw_steps, bool) or not isinstance(raw_steps, (int, float)) or int(raw_steps) != raw_steps:
+                raise ParamError("steps must be a whole number.")
+            if int(raw_steps) != steps_fixed:
+                raise ParamError(f"{m.alias} uses a fixed {steps_fixed}-step workflow; inference steps cannot be changed.")
+            out["steps"] = steps_fixed
+    elif info.get("speed_switch") and steps_lim:
+        q_lo, q_hi = int(steps_lim[0]), int(steps_lim[1])
+        mfs = info.get("mode_fast_steps") or {}
+        if body.get("references") and isinstance(mfs.get("r2v"), int):
+            fast_allowed = {int(mfs["r2v"])}
+        elif mfs:
+            fast_allowed = {int(v) for v in mfs.values() if isinstance(v, int) and v > 0}
+        elif isinstance(info.get("fast_steps"), int) and info["fast_steps"] > 0:
+            fast_allowed = {int(info["fast_steps"])}
+        else:
+            fast_allowed = {4, 8}
+        if raw_steps is not None:
+            if isinstance(raw_steps, bool) or not isinstance(raw_steps, (int, float)) or int(raw_steps) != raw_steps:
+                raise ParamError("steps must be a whole number.")
+            iv = int(raw_steps)
+            if speed == "fast":
+                if iv not in fast_allowed:
+                    flist = "/".join(str(x) for x in sorted(fast_allowed))
+                    raise ParamError(f"{m.alias} Fast mode uses a fixed {flist}-step accelerated recipe. Switch to Quality to set {q_lo}–{q_hi} inference steps.")
+            elif speed == "quality":
+                if not q_lo <= iv <= q_hi:
+                    raise ParamError(f"steps must be between {q_lo} and {q_hi} in Quality mode for this model.")
+            else:
+                if iv not in fast_allowed and not q_lo <= iv <= q_hi:
+                    flist = "/".join(str(x) for x in sorted(fast_allowed))
+                    raise ParamError(f"steps must be {flist} (Fast) or between {q_lo} and {q_hi} (Quality) for this model.")
+            out["steps"] = iv
+    else:
+        s_lo, s_hi = (steps_lim or [1, 100])[:2]
+        if info.get("speed_switch"):
+            s_lo = min(1, s_lo)
+        if raw_steps is not None or not info.get("speed_switch"):
+            out["steps"] = num("steps", s_lo, s_hi)
+
     g_lo, g_hi = (lim.get("guidance") or [0, 20])[:2]
-    out["steps"] = num("steps", s_lo, s_hi)
     out["guidance"] = num("guidance", g_lo, g_hi, integer=False)
     mult = int(lim.get("multiple") or 8)
     if kind == "image":
@@ -479,6 +528,18 @@ def _queue_tech(j: MediaJob) -> dict:
     return {"state": j.status, "position": None, "note": "Jobs run one at a time on the inference engine's GPU."}
 
 
+def display_status(st, j: MediaJob, res: dict | None = None) -> str:
+    """Unified queue status: pending | generating | enhancing | completed | failed | cancelled."""
+    if j.status == "queued":
+        return "pending"
+    if j.status == "running":
+        stage = (res or {}).get("stage")
+        if stage in ("enhancing", "finalizing"):
+            return "enhancing"
+        return "generating"
+    return j.status
+
+
 def job_out(st, s, p, j: MediaJob, models: dict | None = None) -> dict:
     from .models import Model as M
     m = (models or {}).get(j.model_id) or s.get(M, j.model_id)
@@ -497,11 +558,18 @@ def job_out(st, s, p, j: MediaJob, models: dict | None = None) -> dict:
     if res:
         params = {**params, "res": res}
         assets = media_post.rank_assets(assets)
-    return {"id": j.id, "kind": j.kind, "status": j.status, "model_id": j.model_id, "model": m.alias if m else None,
+    dstatus = display_status(st, j, res)
+    return {"id": j.id, "kind": j.kind, "status": j.status, "display_status": dstatus, "model_id": j.model_id, "model": m.alias if m else None,
             "prompt": st.vault.decrypt(j.prompt_enc, "media") if j.prompt_enc else "", "params": params,
+            "applied": params.get("applied") if isinstance(params.get("applied"), dict) else None,
             "progress": j.progress, "progress_text": j.progress_text, "queue_position": j.queue_position,
+            "queue_order": j.queue_order, "dispatched": j.remote_id is not None,
+            "project_id": j.project_id, "origin": j.origin, "retry_of": j.retry_of,
+            "can_cancel": j.status in ACTIVE,
+            "can_retry": j.status in ("failed", "cancelled") and bool(j.save),
+            "can_reorder": j.status == "queued" and j.remote_id is None and not j.cancel_requested,
             "elapsed_s": round(elapsed, 1), "error": j.error, "save": j.save, "created_at": j.created_at,
-            "finished_at": j.finished_at, "assets": assets, "conversation_id": j.conversation_id,
+            "started_at": j.started_at, "finished_at": j.finished_at, "assets": assets, "conversation_id": j.conversation_id,
             "stage": ((res or {}).get("stage") or ("generating" if j.status in ACTIVE else "complete")) if res else None,
             "tech": services.filter_tech(p, {
                 "model_real_id": services.display_id(m.real_id) if m else None, "gen_params": params or None,
@@ -516,6 +584,7 @@ def _finish(st, job_id: str, status: str, error: str | None = None, text: str | 
         if j is None or j.status not in ACTIVE:
             return
         j.status, j.finished_at = status, time.time()
+        j.queue_position = None
         j.error = error[:400] if error else None
         j.progress_text = text or {"completed": "Done", "failed": "Failed", "cancelled": "Cancelled"}[status]
         if status == "completed":
@@ -527,6 +596,8 @@ def _finish(st, job_id: str, status: str, error: str | None = None, text: str | 
         s.add(UsageEvent(user_id=j.user_id, model_id=j.model_id, kind=j.kind, tokens_source="unavailable",
                          duration_s=j.finished_at - (j.started_at or j.created_at), ephemeral=not j.save,
                          status={"completed": "complete"}.get(status, status)))
+    from . import media_queue
+    media_queue.kick(st)
 
 
 async def upload_inputs(st, b: Backend, uploads: dict[str, list[tuple[Any, str, str]]]) -> dict[str, Any]:
@@ -542,27 +613,33 @@ async def upload_inputs(st, b: Backend, uploads: dict[str, list[tuple[Any, str, 
 
 async def submit(st, user: User, kind: str, m: Model, b: Backend, params: dict, save: bool,
                  expires_at: float | None, *, job_id: str | None = None, conversation_id: str | None = None,
-                 message_id: str | None = None, origin: str | None = None, extra_params: dict | None = None) -> str:
+                 message_id: str | None = None, origin: str | None = None, project_id: str | None = None,
+                 source_id: str | None = None, references: list[str] | None = None, extra_params: dict | None = None) -> str:
     """Create the job row and hand the job to the engine. Raises AdapterError (nothing is left behind).
     `params` may carry engine-side source images (reference_image / extra_references / mask_image / start_image, as engine file ids); they are not stored
     here. ``extra_params`` is kept with the job's (encrypted) parameters and never sent to the engine (Imajutsu keeps its project snapshot there)."""
     job_id = job_id or "mj_" + uuid.uuid4().hex[:24]
     ad = adapter_for(b, st)
     real = m.real_id.split(":", 1)[1]
+    raw_for_retry = dict(params)
     params = dict(params)
     res = params.pop("_res", None)
     if res:
         extra_params = {**(extra_params or {}), "res": res}
         _mem_res_set(st, job_id, res)
+    if source_id:
+        extra_params = {**(extra_params or {}), "source_id": source_id}
     remote = await ad.media_submit(kind, {**params, "model": real}, job_id, **({"title": f"{origin} {kind}"} if origin else {}))
     params = {k: v for k, v in params.items() if k not in ("reference_image", "start_image", "extra_references", "mask_image")}
+    from . import media_queue
+    req_enc = media_queue._encode_request(st, params=raw_for_retry, source_id=source_id, references=references, extra_params=extra_params) if save else None
     with st.db.session(write=True) as s:
         j = MediaJob(id=job_id, user_id=user.id, kind=kind, model_id=m.id, backend_id=b.id, remote_id=remote, save=save,
                      prompt_enc=st.vault.encrypt(params["prompt"], "media") if save else None,
                      params_enc=st.vault.encrypt(json.dumps({**{k: v for k, v in params.items() if k != "prompt"}, **(extra_params or {})}), "media")
                      if save else None, status="queued", progress_text="Queued", started_at=None,
                      expires_at=expires_at if save else None, conversation_id=conversation_id,
-                     message_id=message_id)
+                     message_id=message_id, project_id=project_id, origin=origin, request_enc=req_enc)
         s.add(j)
     return job_id
 
@@ -602,6 +679,8 @@ async def refresh(st, job_id: str) -> None:
             j = s.get(MediaJob, job_id)
             if j is None or j.status not in ACTIVE:
                 return
+            if not j.remote_id:
+                return             # pending in Semechka's server-side queue; media_queue.dispatch_once owns dispatch
             from . import media_post
             _r = media_post.get_res(st, j)
             if _r and _r.get("stage") in ("enhancing", "finalizing"):
@@ -627,10 +706,23 @@ async def refresh(st, job_id: str) -> None:
                         j.progress_text = "Waiting for the inference backend" if e.kind == "unreachable" else str(e)[:300]
             return
         status = r["status"]
+        applied = r.get("applied") if isinstance(r.get("applied"), dict) else None
         with st.db.session(write=True) as s:
             j = s.get(MediaJob, job_id)
             j.last_ok = time.time()
             j.queue_position = r.get("queue_position")
+            if applied and j.save:
+                cur_p = json.loads(st.vault.decrypt(j.params_enc, "media")) if j.params_enc else {}
+                if not isinstance(cur_p, dict):
+                    cur_p = {}
+                cur_p["applied"] = applied
+                if isinstance(applied.get("steps"), int) and not isinstance(applied.get("steps"), bool):
+                    cur_p["steps"] = int(applied["steps"])
+                if isinstance(applied.get("speed"), str) and applied["speed"]:
+                    cur_p["speed"] = applied["speed"].lower()
+                if isinstance(applied.get("guidance"), (int, float)) and not isinstance(applied.get("guidance"), bool):
+                    cur_p["guidance"] = float(applied["guidance"])
+                j.params_enc = params_enc = st.vault.encrypt(json.dumps(cur_p), "media")
             if status in ("running", "completed") and j.started_at is None:
                 j.started_at = time.time()
             if status in ACTIVE:
@@ -748,34 +840,51 @@ async def _discard(ad, o) -> None:
 
 
 async def cancel(st, job_id: str) -> None:
+    backend_id = None
     with st.db.session(write=True) as s:
         j = s.get(MediaJob, job_id)
         if j is None or j.status not in ACTIVE:
             return
-        b = s.get(Backend, j.backend_id)
-        ad, remote = adapter_for(b, st), j.remote_id
+        backend_id = j.backend_id
         j.cancel_requested = True
+        remote = j.remote_id
+        if not remote:
+            # Pending in Semechka's server-side queue (not yet sent to engine): cancel immediately.
+            j.status, j.finished_at, j.progress_text, j.queue_position = "cancelled", time.time(), "Cancelled", None
+            from . import media_queue
+            media_queue.recalculate_positions(s, backend_id)
+            st.__dict__.get("media_ephemeral_req", {}).pop(job_id, None)
+            return
+        b = s.get(Backend, j.backend_id)
+        ad = adapter_for(b, st) if b is not None else None
         from . import media_post
         enhancing = (media_post.get_res(st, j) or {}).get("stage") in ("enhancing", "finalizing")
     if enhancing:
         return          # the original result is already stored; media_post sees the flag within seconds, stops the enhancement and keeps the original
+    if ad is None:
+        _finish(st, job_id, "cancelled")
+        return
     await ad.media_cancel(remote)
     await refresh(st, job_id)
+    from . import media_queue
+    media_queue.kick(st)
 
 
 async def pump(st) -> None:
-    """Background: advance every active job so results are collected even when nobody is polling."""
+    """Background: dispatch pending queued jobs and advance every active job so results are collected even when nobody is polling."""
+    from . import media_post, media_queue
     while True:
         try:
+            await media_queue.dispatch_once(st)
             with st.db.session() as s:
-                ids = [r for r in s.execute(select(MediaJob.id).where(MediaJob.status.in_(ACTIVE))).scalars()]
+                ids = [r for r in s.execute(select(MediaJob.id).where(MediaJob.status.in_(ACTIVE), MediaJob.remote_id != None)).scalars()]  # noqa: E711
             for i in ids:
                 await refresh(st, i)
-            from . import media_post
             await media_post.resume_pending(st)
+            await media_queue.dispatch_once(st)
         except Exception:  # noqa: BLE001
             log.exception("media pump failed")
-        await asyncio.sleep(3)
+        await media_queue.wait_tick(st, 3.0)
 
 
 def sweep(st) -> dict:
@@ -834,7 +943,7 @@ class AdmitError(Exception):
         self.status, self.code, self.message = status, code, message
 
 
-def admit(st, s, principal, user_id: str, save: bool, kind: str, n: int = 1) -> bool:
+def admit(st, s, principal, user_id: str, save: bool, kind: str, n: int = 1, *, queued: bool = False) -> bool:
     """Server-side limits for ``n`` new generations at once (the Video/Image routes and Work Mode's engine tools share this one gate; Imajutsu starts up to
     four variations together and wants all of them admitted or none). Returns whether the result will be saved; raises AdmitError."""
     def val(key):
@@ -846,9 +955,11 @@ def admit(st, s, principal, user_id: str, save: bool, kind: str, n: int = 1) -> 
         raise AdmitError(403, "ephemeral_forbidden", "No-save generation is not available to you.")
     if days == 0:
         save = False  # the organisation stores nothing; the result is only held briefly for download
-    limit = val("media.max_concurrent_jobs")
+    limit = max(val("media.max_queued_jobs"), val("media.max_concurrent_jobs")) if queued else val("media.max_concurrent_jobs")
     if count_active(s, user_id) + n > limit:
         free = max(0, limit - count_active(s, user_id))
+        if queued:
+            raise AdmitError(429, "queue_full", f"Your generation queue is full ({limit} pending or running jobs). Wait for one to finish or cancel one before adding more.")
         raise AdmitError(429, "busy", "You already have the maximum number of generations running. Wait for one to finish or cancel it." if n == 1 else
                          f"You can have {limit} generations queued or running at once and {free} {'is' if free == 1 else 'are'} free. Ask for {free} variation{'s' if free != 1 else ''} "
                          "or wait for a running one to finish.")

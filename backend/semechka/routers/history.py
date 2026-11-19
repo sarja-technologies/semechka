@@ -20,7 +20,7 @@ from ..models import Message, Model
 
 router = APIRouter(prefix="/api/history")
 
-SAFE_PARAMS = ("width", "height", "steps", "guidance", "seed", "scheduler", "frames", "fps", "seconds", "quality", "aspect", "negative_prompt", "enhance_2k")
+SAFE_PARAMS = ("width", "height", "steps", "speed", "guidance", "seed", "scheduler", "frames", "fps", "seconds", "quality", "aspect", "negative_prompt", "enhance_2k")
 STATUSES = ("queued", "running", "completed", "failed", "cancelled")
 MAX_PAGE = 50
 
@@ -80,11 +80,14 @@ def row_out(ctx: Ctx, j: MediaJob, models: dict, msg: Message | None) -> dict:
     seconds = params.get("seconds") or (first or {}).get("duration")
     gone = j.status == "completed" and not assets
     return {
-        "id": j.id, "kind": j.kind, "status": j.status,
-        "model_id": j.model_id, "model": o["model"], "origin": _origin(j, m, params),
+        "id": j.id, "kind": j.kind, "status": j.status, "display_status": o["display_status"],
+        "model_id": j.model_id, "model": o["model"], "origin": j.origin or _origin(j, m, params),
+        "project_id": j.project_id, "retry_of": j.retry_of, "queue_order": j.queue_order,
+        "can_cancel": o["can_cancel"], "can_retry": o["can_retry"], "can_reorder": o["can_reorder"],
         "preset": preset,
         "prompt": own or sent, "sent_prompt": sent if own and sent and own != sent else None, "prompt_kept": bool(j.prompt_enc),
         "params": {k: params[k] for k in SAFE_PARAMS if params.get(k) is not None},
+        "applied": o["applied"],
         "width": w, "height": h, "seconds": seconds,
         "references": [r.get("asset") if isinstance(r, dict) else r for r in refs][:12] if isinstance(refs, list) else [],
         "created_at": j.created_at, "started_at": j.started_at, "finished_at": j.finished_at, "elapsed_s": o["elapsed_s"],

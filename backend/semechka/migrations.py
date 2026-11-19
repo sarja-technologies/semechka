@@ -485,6 +485,35 @@ def _down_11(conn: Connection, c: Ctx) -> None:
         shutil.rmtree(c.data_dir / "work_artifacts", ignore_errors=True)
 
 
+# ---- 12: shared server-side media queue (ordering, project link, origin, retry lineage, dispatch payload) ---
+_COLS_12 = (
+    ("queue_order", "INTEGER"),
+    ("project_id", "VARCHAR(64)"),
+    ("origin", "VARCHAR(32)"),
+    ("retry_of", "VARCHAR(32)"),
+    ("request_enc", "TEXT"),
+)
+_IDX_12 = (
+    ("ix_media_jobs_queue_order", "queue_order"),
+    ("ix_media_jobs_project_id", "project_id"),
+    ("ix_media_jobs_retry_of", "retry_of"),
+)
+
+
+def _up_12(conn: Connection, _c: Ctx) -> None:
+    for col, ddl in _COLS_12:
+        add_column_if_missing(conn, "media_jobs", col, ddl)
+    for idx, col in _IDX_12:
+        conn.execute(text(f'CREATE INDEX IF NOT EXISTS "{idx}" ON "media_jobs" ("{col}")'))
+
+
+def _down_12(conn: Connection, _c: Ctx) -> None:
+    for idx, _col in _IDX_12:
+        conn.execute(text(f'DROP INDEX IF EXISTS "{idx}"'))
+    for col, _ddl in _COLS_12:
+        drop_column_if_present(conn, "media_jobs", col)
+
+
 # version -> step. Version 1 is the 0.1.0/0.2.0 schema and needs no step.
 MIGRATIONS: dict[int, Step] = {
     2: Step("0.3.0: pinned conversations, folders, message kinds, attachments, media in conversations", _up_2, _down_2),
@@ -500,6 +529,7 @@ MIGRATIONS: dict[int, Step] = {
     9: Step("0.4.3: workspace files and versions, durable jobs, contexts and the retrieval index", _up_9, _down_9),
     10: Step("0.5.0: cloud agents, durable run steps and agent memory", _up_10, _down_10),
     11: Step("0.6.0: Work Mode (sessions, timeline, artifacts, skills; Work agent kind, run-to-session link)", _up_11, _down_11),
+    12: Step("0.15.0: shared server-side media queue (ordering, project association, origin, retry lineage, persisted dispatch payload)", _up_12, _down_12),
 }
 
 SCHEMA_VERSION = max([1, *MIGRATIONS])

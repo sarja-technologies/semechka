@@ -10,6 +10,8 @@
   import Icon from '$lib/components/Icon.svelte';
   import ModelChooser from '$lib/components/chat/ModelChooser.svelte';
   import MediaCard from '$lib/components/chat/MediaCard.svelte';
+  import VideoSettings from '$lib/components/chat/VideoSettings.svelte';
+  import VideoQueue from '$lib/components/media/VideoQueue.svelte';
   import DurationControl from '$lib/components/media/DurationControl.svelte';
   import MediaAssetPicker from '$lib/components/media/MediaAssetPicker.svelte';
   import MediaThumb from '$lib/components/media/MediaThumb.svelte';
@@ -19,6 +21,7 @@
   import GenerationHistory from '$lib/components/history/GenerationHistory.svelte';
   import { History } from '$lib/history/store.svelte';
   import type { HistoryRow } from '$lib/history/types';
+  import { toast } from '$lib/toast.svelte';
   import { loadDraft, saveDraft } from '$lib/media/drafts';
   import { PRESET_KEY, portraitSizes, presetDefaultModel, tierOf, withPreset, type PresetInfo } from '$lib/media/preset';
   import { defaultRes, nearestAspect, planFor, resParams, type ResState } from '$lib/media/resolution';
@@ -26,6 +29,19 @@
   import { planDuration } from '$lib/media/duration';
   import { handoff } from '$lib/media/handoff.svelte';
   import { type Asset } from '$lib/media/assets';
+  import { MediaQueue, type QueueJob } from '$lib/media/queue.svelte';
+  import {
+    buildVideoParams,
+    defaultVideoSettings,
+    emptyOverrides,
+    loadVideoSettings,
+    overridesFor,
+    reconcileForModel,
+    saveVideoSettings,
+    validateVideoSettings,
+    type VideoModelOpt,
+    type VideoSettingsState
+  } from '$lib/media/videoSettings';
   import { blockReason, mediaParams, referenceRules, sizeChoices, startFromReference, startFromWords, type Kind, type MediaModel } from '$lib/media/studio';
 
   let { kind, advanced = false, history: hist, reuseRow = null, onreused, onkind }:
@@ -38,6 +54,9 @@
       onkind?: (k: Kind, r: HistoryRow) => void } = $props();
   // svelte-ignore state_referenced_locally
   const history = hist ?? new History();
+  // svelte-ignore state_referenced_locally
+  const isVideoQueue = $derived(kind === 'video');
+  const videoQueue = new MediaQueue({ kind: 'video' });
   const noun = $derived(kind === 'image' ? 'picture' : 'video');
   const ui = $derived(app.me.ui);
   const op = $derived(ui.operations?.[kind]);
@@ -164,31 +183,154 @@
   // when the model changes to one without references, the pictures stay out of the way (never sent)
   $effect(() => { if (!multi && items.length) untrack(() => { for (const i of items) i.up?.cancel(); items = []; }); });
 
-  // ---- result --------------------------------------------------------------------------------------------------------------
+  // ---- shared video settings (Phase 1 + Phase 2: identical model-aware settings across Chat, Experiments, and Video Studio) ----
+  let videoSettings = $state<VideoSettingsState>(defaultVideoSettings(null));
+  let videoSettingsLoaded = $state(false);
+  let videoDurRaw = $state<string | null>(null);
+  let lastReconciledVideoModel = '';
+  $effect(() => {
+    if (!isVideoQueue || !opts || !uid || videoSettingsLoaded) return;
+    untrack(() => {
+      videoSettings = loadVideoSettings(uid, opts.resolution);
+      videoSettingsLoaded = true;
+    });
+  });
+  $effect(() => {
+    if (!isVideoQueue || !videoSettingsLoaded || !model) return;
+    const mid = model.id;
+    if (mid === lastReconciledVideoModel) return;
+    lastReconciledVideoModel = mid;
+    untrack(() => {
+      videoSettings = reconcileForModel(videoSettings, model as unknown as VideoModelOpt, opts?.resolution ?? null, vmax);
+      videoDurRaw = null;
+    });
+  });
+  $effect(() => {
+    if (!isVideoQueue || !videoSettingsLoaded || !uid) return;
+    const snap = videoSettings;
+    saveVideoSettings(uid, snap);
+  });
+
+  // ---- result / queue ------------------------------------------------------------------------------------------------------
   let job = $state<any>(null), starting = $state(false), err = $state('');
   let stage: HTMLElement | undefined = $state();
-  const running = $derived(starting || (!!job && (job.status === 'queued' || job.status === 'running')));
-  onMount(() => { if (!hist) history.load(); history.start(); return () => { if (!hist) history.stop(); }; });
+  const running = $derived(isVideoQueue ? starting : (starting || (!!job && (job.status === 'queued' || job.status === 'running'))));
+  onMount(() => {
+    if (!hist) history.load();
+    history.start();
+    if (kind === 'video') {
+      videoQueue.oncomplete = (j) => { history.track(j.id); };
+      videoQueue.start();
+    }
+    return () => {
+      if (!hist) history.stop();
+      if (kind === 'video') videoQueue.stop();
+    };
+  });
 
-  const why = $derived(iphoneNoText ? `${model?.alias ?? 'This model'} cannot make a new picture from words. Choose another quality for iPhone Photo.` : (multi && itemsBusy ? 'Wait for the pictures to finish uploading.' : multi && items.some((i) => i.error) ? 'Remove the picture that did not upload.' : '') || blockReason({ kind, model, prompt, hasRef: multi ? (!refMode && items.length > 0) : (!!ref || refBusy), refBusy, secondsOver: !!vmax && !!dplan && dplan.seconds > vmax + 1e-9,
-    noDuration: kind === 'video' && !!model?.duration && !dplan, tooLong: prompt.length > promptMax }) || (rplan && !rplan.supported ? rplan.reason ?? 'This model cannot make that shape.' : ''));
+  const videoSettingsErr = $derived(
+    isVideoQueue && model
+      ? validateVideoSettings(videoSettings, model as unknown as VideoModelOpt, opts?.resolution ?? null, {
+          maxSeconds: vmax,
+          editParams: !!ui.composer.edit_params,
+          durationRaw: videoDurRaw
+        })
+      : ''
+  );
+
+  const why = $derived(
+    isVideoQueue
+      ? (multi && itemsBusy
+          ? 'Wait for the pictures to finish uploading.'
+          : multi && items.some((i) => i.error)
+            ? 'Remove the picture that did not upload.'
+            : '') ||
+        blockReason({
+          kind,
+          model,
+          prompt,
+          hasRef: multi ? (!refMode && items.length > 0) : (!!ref || refBusy),
+          refBusy,
+          secondsOver: false,
+          noDuration: false,
+          tooLong: prompt.length > promptMax
+        }) ||
+        videoSettingsErr
+      : (iphoneNoText ? `${model?.alias ?? 'This model'} cannot make a new picture from words. Choose another quality for iPhone Photo.` : (multi && itemsBusy ? 'Wait for the pictures to finish uploading.' : multi && items.some((i) => i.error) ? 'Remove the picture that did not upload.' : '') || blockReason({ kind, model, prompt, hasRef: multi ? (!refMode && items.length > 0) : (!!ref || refBusy), refBusy, secondsOver: !!vmax && !!dplan && dplan.seconds > vmax + 1e-9,
+          noDuration: kind === 'video' && !!model?.duration && !dplan, tooLong: prompt.length > promptMax }) || (rplan && !rplan.supported ? rplan.reason ?? 'This model cannot make that shape.' : ''))
+  );
 
   async function generate() {
     if (why || running) return;
     err = ''; starting = true;
-    const media = mediaParams({ kind, size: advanced ? size : '', seed: advanced ? seed : '', negative, steps: advanced ? steps : '', guidance: advanced ? guidance : '',
-      seconds: dplan?.seconds ?? null, fps: advanced ? fps : null, model, editParams: !!ui.composer.edit_params });
-    if (useRes) Object.assign(media, resParams(rs));
     try {
-      if (iphone) {
-        const [w, h] = pSize.split('x').map(Number);
-        job = await startFromWords(kind, modelId, prompt, { ...(seed.trim() !== '' && advanced ? { seed: Number(seed) } : {}), width: w, height: h, preset: 'iphone_photo', scenes: pScenes });
-      } else if (multi && refMode) job = await startFromWords(kind, modelId, prompt, { ...media, references: readyItems.slice(0, usable).map((i) => i.asset!.id) });
-      else if (multi && readyItems.length === 1) job = await startFromReference(uid, kind, modelId, prompt, readyItems[0].asset!.id, media);
-      else job = ref ? await startFromReference(uid, kind, modelId, prompt, ref.id, media) : await startFromWords(kind, modelId, prompt, media);
-      history.track(job.id);
-      stage?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      if (isVideoQueue) {
+        const vmedia = buildVideoParams(videoSettings, model as unknown as VideoModelOpt, opts?.resolution ?? null, {
+          maxSeconds: vmax,
+          editParams: !!ui.composer.edit_params
+        });
+        const body: Record<string, unknown> = {
+          kind: 'video',
+          model_id: modelId,
+          prompt: prompt.trim(),
+          save: true,
+          origin: 'experiments',
+          ...vmedia
+        };
+        if (multi && refMode && readyItems.length) {
+          body.references = readyItems.slice(0, usable).map((i) => i.asset!.id);
+        } else if (multi && readyItems.length === 1) {
+          body.source_id = readyItems[0].asset!.id;
+        } else if (ref) {
+          body.source_id = ref.id;
+        }
+        const created = await videoQueue.enqueue(body);
+        history.track(created.id);
+        prompt = '';
+        toast(created.queue_position ? `Added to queue (#${created.queue_position}). You can prepare the next video now.` : 'Video queued. You can prepare the next video now.', 'ok');
+      } else {
+        const media = mediaParams({ kind, size: advanced ? size : '', seed: advanced ? seed : '', negative, steps: advanced ? steps : '', guidance: advanced ? guidance : '',
+          seconds: dplan?.seconds ?? null, fps: advanced ? fps : null, model, editParams: !!ui.composer.edit_params });
+        if (useRes) Object.assign(media, resParams(rs));
+        if (iphone) {
+          const [w, h] = pSize.split('x').map(Number);
+          job = await startFromWords(kind, modelId, prompt, { ...(seed.trim() !== '' && advanced ? { seed: Number(seed) } : {}), width: w, height: h, preset: 'iphone_photo', scenes: pScenes });
+        } else if (multi && refMode) job = await startFromWords(kind, modelId, prompt, { ...media, references: readyItems.slice(0, usable).map((i) => i.asset!.id) });
+        else if (multi && readyItems.length === 1) job = await startFromReference(uid, kind, modelId, prompt, readyItems[0].asset!.id, media);
+        else job = ref ? await startFromReference(uid, kind, modelId, prompt, ref.id, media) : await startFromWords(kind, modelId, prompt, media);
+        history.track(job.id);
+        stage?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
     } catch (e) { err = errText(e); } finally { starting = false; }
+  }
+  /** Reuse a video queue item's prompt and settings back into the form so the user can tweak and enqueue another clip. */
+  async function reuseQueueJob(q: QueueJob) {
+    reuseNote = '';
+    prompt = q.prompt ?? '';
+    const have = opts?.models?.some((m: MediaModel) => m.id === q.model_id);
+    if (have) modelId = q.model_id;
+    else reuseNote = `${q.model ?? 'The model used before'} is not available now, so the current model is kept.`;
+    await tick();
+    const p = q.params ?? {};
+    const curOv = { ...emptyOverrides(), ...overridesFor(videoSettings, modelId) };
+    const next: VideoSettingsState = { ...videoSettings, byModel: { ...videoSettings.byModel } };
+    if (p.res?.quality) next.quality = p.res.quality;
+    if (p.res?.aspect) { next.aspect = p.res.aspect; next.aspectTouched = true; }
+    next.enhance2k = Boolean(p.res?.enhance_2k ?? p.enhance_2k);
+    const sSec = p.seconds ?? (p.frames && p.fps ? p.frames / p.fps : null);
+    if (typeof sSec === 'number' && sSec > 0) { next.seconds = sSec; next.secsTouched = true; }
+    next.seed = p.seed != null && p.seed >= 0 ? String(p.seed) : '';
+    if (p.width && p.height && !p.res) curOv.resolution = `${p.width}x${p.height}`;
+    else curOv.resolution = '';
+    curOv.steps = p.steps != null ? String(p.steps) : '';
+    curOv.speed = p.speed === 'fast' || p.speed === 'quality' ? p.speed : '';
+    curOv.guidance = p.guidance != null ? String(p.guidance) : '';
+    curOv.negative = typeof p.negative_prompt === 'string' ? p.negative_prompt : '';
+    next.byModel[modelId] = curOv;
+    videoSettings = reconcileForModel(next, model as unknown as VideoModelOpt, opts?.resolution ?? null, vmax);
+    videoDurRaw = null;
+    promptBox?.focus({ preventScroll: false });
+    promptBox?.scrollIntoView({ block: 'center', behavior: 'smooth' });
   }
   /** Show a job from the history in the result area (the full job record, so progress, downloads and "use as reference" all work). */
   async function showJob(r: HistoryRow) {
@@ -201,6 +343,16 @@
   async function reuse(r: HistoryRow) {
     reuseNote = '';
     if (r.kind !== kind) { if (onkind) onkind(r.kind, r); else reuseNote = `That was ${r.kind === 'image' ? 'a picture' : 'a video'}. Open ${r.kind === 'image' ? 'Images' : 'Videos'} to reuse it.`; return; }
+    if (kind === 'video') {
+      await reuseQueueJob({
+        id: r.id, kind: 'video', status: r.status as any, display_status: (r.status === 'queued' ? 'pending' : r.status === 'running' ? 'generating' : r.status) as any,
+        model_id: r.model_id, model: r.model, prompt: r.prompt ?? '', params: { ...(r.params ?? {}), ...(r.seconds ? { seconds: r.seconds } : {}), ...(r.width && r.height ? { width: r.width, height: r.height } : {}) },
+        progress: null, progress_text: '', queue_position: null, queue_order: null, dispatched: true, can_cancel: false, can_retry: false, can_reorder: false,
+        elapsed_s: 0, error: null, save: true, created_at: r.created_at, assets: []
+      });
+      if (r.references?.length) reuseNote = (reuseNote ? reuseNote + ' ' : '') + 'The reference pictures are not re-attached; add them again if you need them.';
+      return;
+    }
     prompt = r.prompt ?? ''; negative = r.params?.negative_prompt ?? '';
     const have = opts?.models?.some((m: MediaModel) => m.id === r.model_id);
     if (r.preset) { iphone = true; pScenes = [...(r.preset.scenes ?? [])]; }
@@ -214,7 +366,6 @@
     if (r.width && r.height && sizes.some((s) => s.v === `${r.width}x${r.height}`)) size = `${r.width}x${r.height}`;
     if (p.seed != null) seed = String(p.seed);
     if (p.steps) steps = String(p.steps);
-    if (kind === 'video' && r.seconds) { secs = r.seconds; secsTouched = true; }
     if (r.references?.length) reuseNote = (reuseNote ? reuseNote + ' ' : '') + 'The reference pictures are not re-attached; add them again if you need them.';
     promptBox?.focus({ preventScroll: false });
     promptBox?.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -255,7 +406,7 @@
 {:else}
   <div class="studio" class:adv={advanced}>
     <form class="form" onsubmit={(e) => { e.preventDefault(); generate(); }} aria-label={kind === 'image' ? 'Make a picture' : 'Make a video'}>
-      <PromptComposer id="st" bind:value={prompt} bind:negative bind:el={promptBox} showNegative={!!model?.negative_prompt && !iphone} max={promptMax} onsubmit={generate}
+      <PromptComposer id="st" bind:value={prompt} bind:negative bind:el={promptBox} showNegative={!isVideoQueue && !!model?.negative_prompt && !iphone} max={promptMax} onsubmit={generate}
         label={kind === 'image' ? (iphone ? 'Describe the photo' : 'What should the picture show?') : 'What should happen in the video?'}
         placeholder={iphone ? 'My friend laughing at a street market, late afternoon, a little motion blur' : kind === 'image' ? 'A lighthouse on a cliff at dusk, long shadows, calm sea' : 'A paper boat drifts down a rain-soaked street, the camera follows at water level'} />
 
@@ -269,7 +420,19 @@
         {:else if model?.description}<span class="hint tiny">{model.description}</span>{/if}
       </div>
 
-      {#if iphone && presetInfo}
+      {#if isVideoQueue && model}
+        <div class="field vset-wrap">
+          <VideoSettings
+            model={model as unknown as VideoModelOpt}
+            resSpec={opts?.resolution ?? null}
+            bind:value={videoSettings}
+            bind:durationRaw={videoDurRaw}
+            maxSeconds={vmax}
+            editParams={!!ui.composer.edit_params}
+            defaultAdvancedOpen={advanced}
+          />
+        </div>
+      {:else if iphone && presetInfo}
         <div class="field"><PresetOptions info={presetInfo} modelId={modelId} sizes={pSizes} bind:size={pSize} bind:scenes={pScenes} onpick={(id) => (modelId = id)} disabled={running} /></div>
       {:else if useRes && opts?.resolution}
         <div class="field"><ResolutionPicker spec={opts.resolution} res={model?.resolution} bind:value={rs} id="st-res" onuser={(w) => { if (w === 'aspect') aspectTouched = true; }} /></div>
@@ -280,7 +443,7 @@
         </div>
       {/if}
 
-      {#if kind === 'video' && model?.duration}
+      {#if !isVideoQueue && kind === 'video' && model?.duration}
         <DurationControl spec={model.duration} bind:seconds={secs} {fps} maxSeconds={vmax} onuser={() => (secsTouched = true)} />
       {/if}
 
@@ -351,7 +514,7 @@
       </div>
       {/if}
 
-      {#if advanced}
+      {#if advanced && !isVideoQueue}
         <fieldset class="adv-set">
           <legend>Model controls</legend>
           {#if kind === 'video' && sizes.length}
@@ -378,17 +541,29 @@
 
       <div class="go">
         <button type="submit" class="btn primary go-btn" disabled={!!why || running} aria-describedby="st-why" data-testid="generate">
-          {#if running}{starting ? 'Sending…' : 'Working…'}{:else}Generate {noun}{/if}
+          {#if isVideoQueue}
+            {#if starting}Adding to queue…{:else if videoQueue.hasLive}Add to queue ({videoQueue.counts.active + videoQueue.counts.pending} in queue){:else}Add to queue{/if}
+          {:else}
+            {#if running}{starting ? 'Sending…' : 'Working…'}{:else}Generate {noun}{/if}
+          {/if}
         </button>
-        <p id="st-why" class="tiny muted" role="status">{running ? `The ${noun} is being made. Cancel it from the result if you need to.` : why}</p>
+        <p id="st-why" class="tiny muted" role="status">
+          {#if isVideoQueue}
+            {why || (videoQueue.hasLive ? 'You can keep adding videos to the queue while others are running.' : 'Each queued video keeps its own prompt, model, duration, steps, and 2K settings.')}
+          {:else}
+            {running ? `The ${noun} is being made. Cancel it from the result if you need to.` : why}
+          {/if}
+        </p>
       </div>
       {#if reuseNote}<div class="notice info" role="status"><div>{reuseNote}</div></div>{/if}
       {#if err}<div class="notice bad" role="alert"><div>{err}</div></div>{/if}
       {#if optsErr}<div class="notice bad" role="alert"><div>{optsErr}</div></div>{/if}
     </form>
 
-    <section class="stage" bind:this={stage} aria-label="Result" aria-live="polite">
-      {#if job}
+    <section class="stage" bind:this={stage} aria-label={isVideoQueue ? 'Video queue' : 'Result'} aria-live="polite">
+      {#if isVideoQueue}
+        <VideoQueue queue={videoQueue} onreuse={reuseQueueJob} />
+      {:else if job}
         {#key job.id}<MediaCard {job} {kind} large onchange={changed} onuse={kind === 'image' ? useAsRef : undefined} />{/key}
       {:else}
         <div class="blank">
@@ -408,6 +583,7 @@
   .studio { display: grid; grid-template-columns: minmax(300px, 420px) minmax(0, 1fr); gap: 32px; padding: 20px 24px 40px; width: 100%; max-width: 1440px; margin: 0 auto; align-items: start; }
   .form { display: grid; gap: 4px; min-width: 0; }
   .form .field { margin-bottom: 14px; }
+  .vset-wrap { padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card-bg, var(--bg)); }
   .req { color: var(--danger); font-weight: 500; font-size: 12px; margin-left: 4px; } .ref .muted { font-weight: 400; font-size: 12px; margin-left: 4px; }
   .refadd { display: flex; gap: 8px; flex-wrap: wrap; }
   .refcard { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card-bg); }

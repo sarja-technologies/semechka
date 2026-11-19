@@ -11,6 +11,9 @@ export type VideoModelOpt = {
   negative_prompt?: boolean;
   audio?: boolean;
   speed_switch?: boolean;
+  steps_fixed?: number | null;
+  fast_steps?: number | null;
+  mode_fast_steps?: Record<string, number>;
   controls_note?: string | null;
   schedulers?: string[];
   limits?: {
@@ -99,6 +102,25 @@ export const hasGuidance = (m: VideoModelOpt | null | undefined): boolean =>
   Array.isArray(m?.limits?.guidance) && m!.limits!.guidance!.length >= 2;
 
 export const hasSpeedSwitch = (m: VideoModelOpt | null | undefined): boolean => Boolean(m?.speed_switch);
+
+/** Fixed step count for workflows whose sampling steps cannot be configured (e.g. LTX-2.3 8-step distilled sigmas). */
+export const fixedStepsOf = (m: VideoModelOpt | null | undefined): number | null =>
+  !hasSteps(m) && typeof m?.steps_fixed === 'number' && Number.isInteger(m.steps_fixed) && m.steps_fixed > 0 ? m.steps_fixed : null;
+
+/** Exact Fast-mode step count for a speed-switch model (e.g. 8 for MiniMax H3 T2V/I2V, 4 for H3 R2V or Wan 2.2 14B). */
+export const fastStepsFor = (m: VideoModelOpt | null | undefined, refMode = false): number => {
+  if (refMode && typeof m?.mode_fast_steps?.r2v === 'number' && m.mode_fast_steps.r2v > 0) return m.mode_fast_steps.r2v;
+  if (typeof m?.fast_steps === 'number' && m.fast_steps > 0) return m.fast_steps;
+  if (typeof m?.mode_fast_steps?.t2v === 'number' && m.mode_fast_steps.t2v > 0) return m.mode_fast_steps.t2v;
+  return SPEED_FAST_STEPS;
+};
+
+/** Default Quality-mode (or standard) step count for display. */
+export const defaultStepsOf = (m: VideoModelOpt | null | undefined): number | null => {
+  if (typeof m?.defaults?.steps === 'number' && m.defaults.steps > 0) return m.defaults.steps;
+  if (hasSpeedSwitch(m) && hasSteps(m)) return SPEED_QUALITY_DEFAULT_STEPS;
+  return null;
+};
 
 export const isQualityOnlyControls = (m: VideoModelOpt | null | undefined): boolean =>
   hasSpeedSwitch(m) && (hasSteps(m) || hasGuidance(m) || Boolean(m?.negative_prompt));
@@ -355,22 +377,27 @@ export function buildVideoParams(
 
   const fastLocked = isFastLocked(m, ov);
 
-  // Speed switch & Inference steps (only where the model actually supports them)
+  // Speed switch & Inference steps (only where the model actually supports them; never silently clamp or drop)
   const stepsRaw = String(ov.steps ?? '').trim();
+  const parsedSteps = stepsRaw !== '' && Number.isInteger(Number(stepsRaw)) ? Number(stepsRaw) : null;
   if (hasSpeedSwitch(m)) {
+    const fastN = fastStepsFor(m);
     if (ov.speed === 'fast') {
-      out.steps = SPEED_FAST_STEPS;
+      out.speed = 'fast';
+      out.steps = fastN;
     } else if (ov.speed === 'quality') {
-      if (editParams && hasSteps(m) && stepsRaw !== '' && Number.isInteger(Number(stepsRaw))) {
-        out.steps = Number(stepsRaw);
+      out.speed = 'quality';
+      if (editParams && hasSteps(m) && parsedSteps !== null) {
+        out.steps = parsedSteps;
       } else {
-        out.steps = m.defaults?.steps && m.defaults.steps > 8 ? m.defaults.steps : SPEED_QUALITY_DEFAULT_STEPS;
+        out.steps = defaultStepsOf(m) ?? SPEED_QUALITY_DEFAULT_STEPS;
       }
-    } else if (editParams && hasSteps(m) && stepsRaw !== '' && Number.isInteger(Number(stepsRaw))) {
-      out.steps = Number(stepsRaw);
+    } else if (editParams && hasSteps(m) && parsedSteps !== null) {
+      out.steps = parsedSteps;
+      if (parsedSteps >= m.limits!.steps![0]) out.speed = 'quality';
     }
-  } else if (editParams && hasSteps(m) && stepsRaw !== '' && Number.isInteger(Number(stepsRaw))) {
-    out.steps = Number(stepsRaw);
+  } else if (editParams && hasSteps(m) && parsedSteps !== null) {
+    out.steps = parsedSteps;
   }
 
   // Guidance (only where the model publishes a guidance range, and not in Fast-locked mode)

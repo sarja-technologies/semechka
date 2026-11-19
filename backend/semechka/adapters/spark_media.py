@@ -24,7 +24,7 @@ from .sarness import _plain
 
 _IMAGE_KEYS = ("model", "prompt", "negative_prompt", "width", "height", "steps", "guidance", "seed", "scheduler",
                "reference_image", "denoise", "extra_references", "mask_image", "loras", "upscale", "batch_size")
-_VIDEO_KEYS = ("model", "prompt", "negative_prompt", "width", "height", "frames", "fps", "steps", "guidance", "seed",
+_VIDEO_KEYS = ("model", "prompt", "negative_prompt", "width", "height", "frames", "fps", "steps", "speed", "guidance", "seed",
                "flow_shift", "start_image", "end_image", "extra_references")
 
 
@@ -44,6 +44,15 @@ def media_meta(m: dict) -> dict:
         media["mode_pictures"] = {str(k): int(v) for k, v in mp.items() if isinstance(v, int) and not isinstance(v, bool)}
     if m.get("speed_switch"):
         media["speed_switch"] = True
+    sf = m.get("steps_fixed")
+    if isinstance(sf, int) and not isinstance(sf, bool) and sf > 0:
+        media["steps_fixed"] = sf
+    fs = m.get("fast_steps")
+    if isinstance(fs, int) and not isinstance(fs, bool) and fs > 0:
+        media["fast_steps"] = fs
+    mfs = m.get("mode_fast_steps")
+    if isinstance(mfs, dict) and mfs:
+        media["mode_fast_steps"] = {str(k): int(v) for k, v in mfs.items() if isinstance(v, int) and not isinstance(v, bool) and v > 0}
     if m.get("controls_note"):
         media["controls_note"] = clean_error(m["controls_note"])
     if m.get("caution"):
