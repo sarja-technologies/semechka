@@ -768,6 +768,8 @@ class EditTask:
     cancel: asyncio.Event = field(default_factory=asyncio.Event)
     key: str | None = None    # cache key of a prepared asset being made (so a second request for the same thing joins this task)
     mode: str | None = None   # copy | reencode
+    stage: str | None = None  # human-readable current stage (e.g. "Rendering...", "Enhancing to 2K...")
+    note: str | None = None   # factual completion note (e.g. "2K Enhanced (SeedVR2)" or fallback explanation)
 
 
 def tasks(st) -> dict:
@@ -776,7 +778,9 @@ def tasks(st) -> dict:
 
 def task_out(t: EditTask) -> dict:
     return {"id": t.id, "status": t.status, "progress": round(t.progress, 3), "error": t.error, "asset": t.asset, "source": t.source, "kind": t.kind,
-            **({"mode": t.mode} if t.mode else {})}
+            **({"mode": t.mode} if t.mode else {}),
+            **({"stage": t.stage} if t.stage else {}),
+            **({"note": t.note} if t.note else {})}
 
 
 def check_spec(kind: str, spec: EditSpec, w: int, h: int, dur: float | None) -> EditSpec:

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { emptyDoc, normalizeDoc, type AudioClip, type Clip, type TextOverlay } from './types.ts';
-import { evalAudioGain, evalTextAnim, frameStateAt, mainTrackLayout, totalDuration } from './timeline.ts';
+import { evalAudioGain, evalTextAnim, frameStateAt, mainTrackLayout, timelineExtent, totalDuration } from './timeline.ts';
 
 function clip(over: Partial<Clip>): Clip {
   return {
@@ -42,6 +42,16 @@ test('mainTrackLayout matches FFmpeg xfade overlap duration math', () => {
   assert.equal(slots[2].start, 3.5);
   assert.equal(slots[2].end, 5.5);
   assert.equal(total, 5.5);
+
+  // Short-clip transition clamp parity with editor_render.py (0.45 * min(prev, cur))
+  const shortClips = [
+    clip({ id: 's1', kind: 'image', start: 0, end: 2.5 }),
+    clip({ id: 's2', start: 0, end: 0.8, transition: { type: 'crossfade', duration: 0.5 } }),
+    clip({ id: 's3', start: 0, end: 1.0 })
+  ];
+  const shortLayout = mainTrackLayout(shortClips);
+  assert.equal(shortLayout.slots[1].trDur, 0.36);
+  assert.equal(shortLayout.total, 3.94);
 });
 
 test('frameStateAt evaluates transitions, V2 overlays, animated text, and audio fades', () => {
@@ -85,6 +95,12 @@ test('frameStateAt evaluates transitions, V2 overlays, animated text, and audio 
   doc.audio_clips = [au];
 
   assert.equal(totalDuration(doc), 4.0);
+  assert.equal(timelineExtent(doc), 4.0);
+  // Audio overhanging V1 does not inflate export/playback totalDuration, only timelineExtent
+  doc.audio_clips[0].at = 2.5;
+  assert.equal(totalDuration(doc), 4.0);
+  assert.equal(timelineExtent(doc), 6.5);
+  doc.audio_clips[0].at = 0.0;
 
   // Midpoint of crossfade (2.0 .. 2.5 => t = 2.25 => progress = 0.5)
   const mid = frameStateAt(doc, 2.25);

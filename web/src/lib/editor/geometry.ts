@@ -191,9 +191,9 @@ export function drawTextOverlay(
     const by = cy - totalH / 2 - padY;
     ctx.fillStyle = item.bg;
     ctx.save();
-    ctx.globalAlpha *= 0.72;
+    ctx.globalAlpha *= 0.58;
     ctx.beginPath();
-    const rad = Math.round(8 * scaleY);
+    const rad = Math.round(4 * scaleY);
     ctx.roundRect(bx, by, maxW + padX * 2, totalH + padY * 2, rad);
     ctx.fill();
     ctx.restore();

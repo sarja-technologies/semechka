@@ -64,9 +64,10 @@ export function mainTrackLayout(clips: Clip[]): { slots: MainSlot[]; total: numb
     let trDur = 0;
     if (slots.length > 0 && clip.transition && clip.transition.type !== 'none') {
       const prev = slots[slots.length - 1];
-      const maxOverlap = Math.max(0, Math.min(prev.dur, dur) - 0.05);
+      // Exact mirror of backend/semechka/editor_render.py main_track_layout()
+      const maxOverlap = Math.max(0, Math.min(prev.dur * 0.45, dur * 0.45));
       const reqDur = Math.max(0, Number(clip.transition.duration) || 0);
-      trDur = Math.min(reqDur, maxOverlap);
+      trDur = round3(Math.min(reqDur, maxOverlap));
       if (trDur >= 0.05) {
         trType = clip.transition.type;
         cursor = Math.max(0, cursor - trDur);
@@ -83,8 +84,15 @@ export function mainTrackLayout(clips: Clip[]): { slots: MainSlot[]; total: numb
   return { slots, total: round3(cursor) };
 }
 
-/** Total composition duration across main track, overlays, texts, and audio tracks. */
+/** Export/playback composition duration: matches V1 Main exactly (mirroring editor_render.py), falling back to track extent when V1 is empty. */
 export function totalDuration(doc: Doc): number {
+  const { slots, total: mainTotal } = mainTrackLayout(doc.clips);
+  if (slots.length > 0) return mainTotal;
+  return timelineExtent(doc);
+}
+
+/** Full scrollable extent of all tracks (including overhanging overlays, texts, and audio clips). */
+export function timelineExtent(doc: Doc): number {
   const { total: mainTotal } = mainTrackLayout(doc.clips);
   let maxEnd = mainTotal;
   for (const c of doc.clips) {
@@ -107,49 +115,49 @@ function sourceTime(clip: Clip, elapsed: number): number {
   return clamp(clip.start + Math.max(0, elapsed), clip.start, clip.end);
 }
 
-/** Evaluate text entrance/exit animation (fade, slide_up, slide_down) matching editor_render.py. */
+/** Evaluate text entrance/exit animation (fade, slide_up, slide_down) matching editor_render.py exactly. */
 export function evalTextAnim(item: TextOverlay, t: number): { opacity: number; offsetY: number } {
   const dur = Math.max(0.05, item.end - item.start);
-  const ad = Math.min(Math.max(0.05, item.anim_dur || 0.35), dur / 2);
+  const ad = Math.min(Math.max(0.05, item.anim_dur || 0.35), dur * 0.45);
   const relIn = t - item.start;
   const relOut = item.end - t;
-  const SLIDE_PX = 28; // reference 720p pixels (matches ~4% of frame height in FFmpeg)
+  const SLIDE_PX = 43.2; // 720 * 0.06, matching editor_render.py `max(18.0, H * 0.06)`
 
   let opacity = 1;
   let offsetY = 0;
 
   if (relIn < ad && item.anim_in !== 'none') {
     const p = clamp(relIn / ad, 0, 1);
-    const eased = 1 - Math.pow(1 - p, 2);
     opacity *= p;
-    if (item.anim_in === 'slide_up') offsetY += (1 - eased) * SLIDE_PX;
-    else if (item.anim_in === 'slide_down') offsetY -= (1 - eased) * SLIDE_PX;
+    if (item.anim_in === 'slide_up') offsetY += (1 - p) * SLIDE_PX;
+    else if (item.anim_in === 'slide_down') offsetY -= (1 - p) * SLIDE_PX;
   }
 
   if (relOut < ad && item.anim_out !== 'none') {
     const p = clamp(relOut / ad, 0, 1);
-    const eased = 1 - Math.pow(1 - p, 2);
     opacity *= p;
-    if (item.anim_out === 'slide_up') offsetY -= (1 - eased) * SLIDE_PX;
-    else if (item.anim_out === 'slide_down') offsetY += (1 - eased) * SLIDE_PX;
+    if (item.anim_out === 'slide_up') offsetY -= (1 - p) * SLIDE_PX;
+    else if (item.anim_out === 'slide_down') offsetY += (1 - p) * SLIDE_PX;
   }
 
   return { opacity: clamp(opacity, 0, 1), offsetY };
 }
 
-/** Evaluate audio clip gain at timeline time `t` including linear fade_in and fade_out. */
-export function evalAudioGain(clip: AudioClip, t: number): number {
+/** Evaluate audio clip gain at timeline time `t` including linear fade_in and fade_out (clamped to effDur * 0.5 like editor_render.py). */
+export function evalAudioGain(clip: AudioClip, t: number, exportEnd?: number): number {
   if (clip.mute || clip.volume <= 0) return 0;
-  const dur = Math.max(0.1, len(clip));
+  const rawDur = Math.max(0.1, len(clip));
+  const dur = exportEnd !== undefined ? Math.max(0, Math.min(rawDur, exportEnd - clip.at)) : rawDur;
+  if (dur < 0.1) return 0;
   const rel = t - clip.at;
   if (rel < -1e-6 || rel > dur + 1e-6) return 0;
   let mul = 1;
-  const fi = Math.min(Math.max(0, clip.fade_in || 0), dur);
-  const fo = Math.min(Math.max(0, clip.fade_out || 0), dur);
-  if (fi > 0.001 && rel < fi) {
+  const fi = Math.min(Math.max(0, clip.fade_in || 0), dur * 0.5);
+  const fo = Math.min(Math.max(0, clip.fade_out || 0), dur * 0.5);
+  if (fi > 0.01 && rel < fi) {
     mul *= clamp(rel / fi, 0, 1);
   }
-  if (fo > 0.001 && dur - rel < fo) {
+  if (fo > 0.01 && dur - rel < fo) {
     mul *= clamp((dur - rel) / fo, 0, 1);
   }
   return clip.volume * mul;
@@ -158,7 +166,7 @@ export function evalAudioGain(clip: AudioClip, t: number): number {
 /** Evaluate the entire multitrack composition state at timeline timestamp `t`. */
 export function frameStateAt(doc: Doc, t: number): FrameState {
   const { slots, total: mainTotal } = mainTrackLayout(doc.clips);
-  const total = Math.max(mainTotal, totalDuration(doc));
+  const total = slots.length > 0 ? mainTotal : timelineExtent(doc);
   const now = clamp(t, 0, Math.max(0, total));
 
   let primary: (ActiveVisual & { slot: MainSlot }) | null = null;
@@ -232,7 +240,7 @@ export function frameStateAt(doc: Doc, t: number): FrameState {
     .map((clip) => ({
       clip,
       local: clamp(clip.start + Math.max(0, now - clip.at), clip.start, clip.end),
-      gain: evalAudioGain(clip, now)
+      gain: evalAudioGain(clip, now, slots.length > 0 ? mainTotal : undefined)
     }));
 
   return { t: now, total, slots, primary, transition, overlays, texts, audio };

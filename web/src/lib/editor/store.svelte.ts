@@ -1,6 +1,6 @@
 // AI-Native Video Studio reactive state: saved multitrack project, project-scoped AI-generated media bin,
 // multitrack clips (V1 main images/videos + V2 overlays), animated text overlays, multitrack audio, undo/redo, and autosave.
-import { ApiError, api, get, post } from '$lib/api';
+import { ApiError, api, apiHeaders, get, post } from '$lib/api';
 import { errText } from '$lib/chat/thread.svelte';
 import { fetchAsset, type Asset } from '$lib/media/assets';
 import {
@@ -27,7 +27,7 @@ import {
   type Transition
 } from './types';
 import { centredCrop, type Dim } from './geometry';
-import { frameStateAt, mainTrackLayout, totalDuration, type MainSlot } from './timeline';
+import { frameStateAt, mainTrackLayout, timelineExtent, totalDuration, type MainSlot } from './timeline';
 
 const uid = (p: string) => p + Math.random().toString(36).slice(2, 10);
 const clone = <T,>(x: T): T => JSON.parse(JSON.stringify(x));
@@ -72,6 +72,7 @@ export class Editor {
   get layout(): { slots: MainSlot[]; total: number } { return mainTrackLayout(this.doc.clips); }
   get slots(): MainSlot[] { return this.layout.slots; }
   get total(): number { return totalDuration(this.doc); }
+  get extent(): number { return timelineExtent(this.doc); }
   get hasContent(): boolean { return this.doc.clips.length > 0 || this.doc.texts.length > 0 || this.doc.audio_clips.length > 0; }
 
   // Backward-compatible selection getters
@@ -237,12 +238,13 @@ export class Editor {
         if (!d.media_ids.includes(a.id)) d.media_ids.push(a.id);
         if (a.kind === 'audio') {
           const dur = round(Math.max(MIN_CLIP, a.duration ?? 5));
+          const defaultAt = this.total > 0.5 && this.t >= this.total - 0.25 ? 0 : this.t;
           const ac: AudioClip = {
             id: uid('a'),
             asset: a.id,
             label: cleanName(a.name, 'Audio'),
             track: opts.track ?? 0,
-            at: round(Math.max(0, opts.at ?? this.t)),
+            at: round(Math.max(0, opts.at ?? defaultAt)),
             start: 0,
             end: dur,
             volume: 0.85,
@@ -256,12 +258,13 @@ export class Editor {
           const isImg = a.kind === 'image';
           const track = opts.track ?? 0;
           const dur = isImg ? DEFAULT_IMAGE_DUR : round(Math.max(MIN_CLIP, a.duration ?? 4));
+          const defaultAt = this.total > 0.5 && this.t >= this.total - 0.25 ? 0 : this.t;
           const c: Clip = {
             id: uid('c'),
             asset: a.id,
             kind: isImg ? 'image' : 'video',
             track,
-            at: track > 0 ? round(Math.max(0, opts.at ?? this.t)) : null,
+            at: track > 0 ? round(Math.max(0, opts.at ?? defaultAt)) : null,
             start: 0,
             end: dur,
             volume: 1,
@@ -382,8 +385,10 @@ export class Editor {
 
   // ---- text overlay operations ----------------------------------------------------------------------------------------
   addText(partial: Partial<TextOverlay> = {}) {
-    const start = round(Math.max(0, partial.start ?? this.t));
-    const defaultEnd = Math.max(start + 2.5, Math.min(Math.max(this.total, start + 3), start + 3.0));
+    const defaultStart = this.total > 0.5 && this.t >= this.total - 0.3 ? 0 : this.t;
+    const start = round(Math.max(0, partial.start ?? defaultStart));
+    const maxWindow = this.total > 0.5 ? Math.min(this.total, start + 3.0) : start + 3.0;
+    const defaultEnd = Math.max(start + 1.0, maxWindow);
     const tx: TextOverlay = {
       id: uid('t'),
       text: partial.text ?? 'Your title here',
@@ -436,6 +441,30 @@ export class Editor {
     e = Math.min(isFinite(max) ? max : e, Math.max(e, s + MIN_CLIP));
     if (start != null && e - s < MIN_CLIP) s = e - MIN_CLIP;
     this.patchAudio(id, { start: round(s), end: round(e) }, key);
+  }
+
+  /** NLE left-edge trim for positioned audio clips: shifts `at` and `start` together so the right edge stays anchored. */
+  trimAudioLeft(id: string, deltaSec: number, at0: number, s0: number, e0: number, key = 'drag') {
+    const ac = this.doc.audio_clips.find((x) => x.id === id);
+    if (!ac) return;
+    const maxShiftRight = e0 - s0 - MIN_CLIP;
+    const minShiftLeft = Math.max(-s0, -at0);
+    const shift = Math.max(minShiftLeft, Math.min(maxShiftRight, deltaSec));
+    this.patchAudio(id, { at: round(at0 + shift), start: round(s0 + shift) }, key);
+  }
+
+  /** NLE left-edge trim for positioned V2 overlay clips: shifts `at` and `start` together so the right edge stays anchored. */
+  trimOverlayLeft(id: string, deltaSec: number, at0: number, s0: number, e0: number, key = 'drag') {
+    const c = this.doc.clips.find((x) => x.id === id);
+    if (!c) return;
+    const maxShiftRight = e0 - s0 - MIN_CLIP;
+    const minShiftLeft = c.kind === 'image' ? -at0 : Math.max(-s0, -at0);
+    const shift = Math.max(minShiftLeft, Math.min(maxShiftRight, deltaSec));
+    if (c.kind === 'image') {
+      this.patch(id, { at: round(at0 + shift), start: 0, end: round(Math.max(MIN_CLIP, e0 - shift)) }, key);
+    } else {
+      this.patch(id, { at: round(at0 + shift), start: round(s0 + shift) }, key);
+    }
   }
 
   moveAudio(id: string, at: number, track?: number, key = 'amove') {
@@ -534,13 +563,28 @@ export class Editor {
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => this.save(), 900);
   }
-  flush() {
+  flush(keepalive = false) {
     if (this.timer) { clearTimeout(this.timer); this.timer = null; }
-    if (this.saveState === 'dirty') return this.save();
+    if (this.saveState !== 'dirty' || !this.project) return;
+    if (keepalive && typeof fetch === 'function') {
+      const p = this.project;
+      const body = JSON.stringify({ title: p.title, doc: p.doc, version: p.version });
+      try {
+        fetch(`/api/editor/projects/${p.id}`, {
+          method: 'PUT',
+          credentials: 'same-origin',
+          keepalive: true,
+          headers: { 'content-type': 'application/json', ...apiHeaders('PUT') },
+          body
+        }).catch(() => {});
+        return;
+      } catch { /* fall back to normal save */ }
+    }
+    return this.save(this.project);
   }
 
-  async save(): Promise<boolean> {
-    const p = this.project;
+  async save(target?: Project | null): Promise<boolean> {
+    const p = target ?? this.project;
     if (!p) return true;
     if (this.inflight) { this.again = true; return false; }
     if (this.timer) { clearTimeout(this.timer); this.timer = null; }
@@ -555,7 +599,7 @@ export class Editor {
       else { this.saveState = 'error'; this.saveError = errText(e); }
     } finally {
       this.inflight = false;
-      if (this.again && this.saveState === 'dirty') { this.again = false; return this.save(); }
+      if (this.again && this.saveState === 'dirty') { this.again = false; return this.save(p); }
       this.again = false;
     }
     return this.saveState === 'saved';

@@ -18,7 +18,7 @@
   let fps = $state(0);
   let enhance2k = $state(false);
   let name = $state('');
-  let task = $state<{ id: string; status: string; progress: number; error: string | null; asset: Asset | null } | null>(null);
+  let task = $state<{ id: string; status: string; progress: number; stage?: string | null; note?: string | null; error: string | null; asset: Asset | null } | null>(null);
   let err = $state('');
   let poll: ReturnType<typeof setInterval> | null = null;
 
@@ -94,10 +94,11 @@
       <!-- svelte-ignore a11y_media_has_caption -->
       <video class="res" controls preload="metadata" src={contentUrl(task.asset as Asset)} data-testid="export-video"></video>
       <p class="small"><strong>{task.asset.name}</strong> · {task.asset.width} × {task.asset.height} · {fmtSize(task.asset.size)}. Saved to your Library.</p>
+      {#if task.note}<p class="tiny muted" data-testid="export-note">{task.note}</p>{/if}
     </div>
   {:else if task && (running || task.status === 'failed' || task.status === 'cancelled')}
     <div class="prog" role="status" aria-live="polite">
-      <p>{running ? 'Rendering multitrack video with FFmpeg…' : task.status === 'cancelled' ? 'The export was cancelled.' : 'The export failed.'}</p>
+      <p data-testid="export-stage">{running ? (task.stage || 'Rendering multitrack video with FFmpeg…') : task.status === 'cancelled' ? 'The export was cancelled.' : 'The export failed.'}</p>
       {#if running}
         <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(task.progress * 100)}>
           <span style:width="{Math.round(task.progress * 100)}%"></span>

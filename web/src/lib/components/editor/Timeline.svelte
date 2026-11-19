@@ -21,12 +21,13 @@
   let drag = $state<DragState | null>(null);
 
   const PAD = 12;
-  const minDur = $derived(Math.max(12, ed.total + 4));
+  const minDur = $derived(Math.max(12, Math.max(ed.total, ed.extent) + 4));
   const trackWidth = $derived(Math.max(760, Math.round(PAD * 2 + minDur * zoom + 100)));
   const pxOf = (sec: number) => PAD + Math.max(0, sec) * zoom;
   const wOf = (dur: number) => Math.max(26, dur * zoom);
   const secOf = (px: number) => Math.max(0, (px - PAD) / zoom);
   const headX = $derived(pxOf(ed.t));
+  const hasOverhang = $derived(ed.slots.length > 0 && ed.extent > ed.total + 0.05);
 
   const ticks = $derived.by(() => {
     const out: { x: number; label: string }[] = [];
@@ -83,7 +84,7 @@
     if (drag.kind === 'main-in') ed.trim(drag.id, drag.s0 + dt, null, 'drag');
     else if (drag.kind === 'main-out') ed.trim(drag.id, null, drag.e0 + dt, 'drag');
     else if (drag.kind === 'ov-move') ed.moveOverlay(drag.id, drag.at0 + dt, 'drag');
-    else if (drag.kind === 'ov-in') ed.trim(drag.id, drag.s0 + dt, null, 'drag');
+    else if (drag.kind === 'ov-in') ed.trimOverlayLeft(drag.id, dt, drag.at0, drag.s0, drag.e0, 'drag');
     else if (drag.kind === 'ov-out') ed.trim(drag.id, null, drag.e0 + dt, 'drag');
     else if (drag.kind === 'txt-move') {
       const dur = drag.e0 - drag.s0;
@@ -92,7 +93,7 @@
     } else if (drag.kind === 'txt-in') ed.patchText(drag.id, { start: Math.min(drag.e0 - 0.1, Math.max(0, drag.s0 + dt)) }, 'drag');
     else if (drag.kind === 'txt-out') ed.patchText(drag.id, { end: Math.max(drag.s0 + 0.1, drag.e0 + dt) }, 'drag');
     else if (drag.kind === 'aud-move') ed.moveAudio(drag.id, drag.at0 + dt, undefined, 'drag');
-    else if (drag.kind === 'aud-in') ed.trimAudio(drag.id, drag.s0 + dt, null, 'drag');
+    else if (drag.kind === 'aud-in') ed.trimAudioLeft(drag.id, dt, drag.at0, drag.s0, drag.e0, 'drag');
     else if (drag.kind === 'aud-out') ed.trimAudio(drag.id, null, drag.e0 + dt, 'drag');
   }
 
@@ -254,9 +255,7 @@
             >
               <span class="lbl"><span>{nameOf(c)}</span><span class="d">{len(c).toFixed(1)}s</span></span>
               {#if isSel('clip', c.id)}
-                {#if c.kind === 'video'}
-                  <span class="h in" role="separator" aria-label="Trim overlay start" onpointerdown={(e) => ovDown(e, c, 'ov-in')} onpointermove={itemMove} onpointerup={itemUp}></span>
-                {/if}
+                <span class="h in" role="separator" aria-label="Trim overlay start" onpointerdown={(e) => ovDown(e, c, 'ov-in')} onpointermove={itemMove} onpointerup={itemUp}></span>
                 <span class="h out" role="separator" aria-label="Trim overlay end" onpointerdown={(e) => ovDown(e, c, 'ov-out')} onpointermove={itemMove} onpointerup={itemUp}></span>
               {/if}
             </div>
@@ -323,7 +322,7 @@
                 onclick={(e) => { e.stopPropagation(); cycleTransition(c); }}
                 data-testid="transition-pill"
               >
-                {slot.trType === 'none' ? 'Cut' : slot.trType.replace('fadeblack', 'FadeB').replace('crossfade', 'Fade')}
+                {slot.trType === 'none' ? '+' : slot.trType.replace('fadeblack', 'FB').replace('crossfade', 'XF').replace('wipeleft', 'WL').replace('wiperight', 'WR').replace('slideleft', 'SL').replace('slideright', 'SR')}
               </button>
             {/if}
           {/each}
@@ -399,6 +398,11 @@
           </div>
         {/if}
 
+        <!-- Export end boundary marker when overlays/texts/audio overhang V1 Main -->
+        {#if hasOverhang}
+          <span class="end-mark" style:left="{pxOf(ed.total)}px" title={`Export ends at ${fmtDuration(ed.total, true)} (end of V1 Main)`} aria-hidden="true"></span>
+        {/if}
+
         <!-- Global Playhead -->
         <span class="head" style:left="{headX}px" aria-hidden="true"></span>
       </div>
@@ -454,13 +458,14 @@
   .lbl .d { font-weight: 400; font-size: 10.5px; opacity: 0.85; font-variant-numeric: tabular-nums; flex: none; }
   .it-txt { font-size: 11.5px; font-weight: 500; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
 
-  .tr-pill { all: unset; position: absolute; top: 50%; transform: translate(-50%, -50%); z-index: 5; font-size: 10px; font-weight: 600; padding: 2px 6px; border-radius: 999px; background: var(--surface); color: var(--fg-muted); border: 1px solid var(--border-strong); cursor: pointer; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35); }
+  .tr-pill { all: unset; position: absolute; top: 50%; transform: translate(-50%, -50%); z-index: 5; min-width: 18px; height: 18px; padding: 0 5px; display: inline-flex; align-items: center; justify-content: center; font-size: 9.5px; font-weight: 700; border-radius: 999px; background: var(--surface); color: var(--fg-muted); border: 1px solid var(--border-strong); cursor: pointer; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35); }
   .tr-pill:hover { color: var(--fg); border-color: var(--accent); }
   .tr-pill.on { background: var(--accent); color: #fff; border-color: transparent; }
 
   .h { position: absolute; top: 0; bottom: 0; width: 9px; background: var(--accent); opacity: 0.92; cursor: ew-resize; touch-action: none; }
   .h.in { left: 0; }
   .h.out { right: 0; }
+  .end-mark { position: absolute; top: 24px; bottom: 0; width: 0; border-left: 1.5px dashed var(--fg-muted); opacity: 0.55; pointer-events: none; z-index: 5; }
   .head { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--danger); pointer-events: none; z-index: 6; }
   .none { margin: 0; padding: 20px 12px; color: var(--fg-muted); font-size: 12.5px; }
 </style>

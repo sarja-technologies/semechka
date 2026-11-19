@@ -388,3 +388,44 @@ def test_silent_ai_video_with_missing_media_audio_metadata_exports_cleanly(media
     w, h, dur, has_audio = probe(out.read_bytes(), tmp_path)
     assert (w, h) == (640, 360) and has_audio is True and abs(dur - 3.1) < 0.35
 
+
+def test_v1_opacity_and_short_clip_transition_clamp_parity(media_samples, tmp_path):
+    """V1 opacity < 1 composites over canvas bg in FFmpeg, and transition overlaps clamp to 0.45 * min(prev, cur)."""
+    from types import SimpleNamespace
+    from semechka import editor_render as er
+    from semechka import media_lib
+
+    p_img = tmp_path / "op_still.png"
+    p_vid = tmp_path / "op_vid.mp4"
+    p_img.write_bytes(media_samples["img1"])
+    p_vid.write_bytes(media_samples["vid2"])
+
+    doc = {
+        "v": 2,
+        "canvas": {"aspect": "16:9", "fit": "contain", "fps": 24, "bg": "#112233"},
+        "volume": 1.0,
+        "clips": [
+            {"id": "c1", "asset": "ma_img", "kind": "image", "track": 0, "start": 0, "end": 2.5, "opacity": 0.5},
+            {"id": "c2", "asset": "ma_vid", "kind": "video", "track": 0, "start": 0, "end": 0.8, "transition": {"type": "fadeblack", "duration": 0.5}},
+            {"id": "c3", "asset": "ma_vid", "kind": "video", "track": 0, "start": 0, "end": 1.0, "transition": {"type": "wiperight", "duration": 0.5}},
+        ],
+    }
+    infos = {
+        "ma_img": {"kind": "image", "mime": "image/png", "width": 640, "height": 360, "duration": None, "media": {}},
+        "ma_vid": {"kind": "video", "mime": "video/mp4", "width": 320, "height": 180, "duration": 2.5, "media": {"audio": False}},
+    }
+    req = SimpleNamespace(height=360, format="mp4", quality="draft", fps=24)
+    plan = er.plan_timeline(doc, infos, req)
+    assert plan["clips"][1]["tr_dur"] == 0.36
+    assert plan["clips"][2]["tr_dur"] == 0.36
+    assert abs(plan["total"] - 3.58) < 0.01
+
+    out = tmp_path / "op_out.mp4"
+    cmd = er.build_command(media_lib.ffbin("ffmpeg"), plan, {"ma_img": p_img, "ma_vid": p_vid}, req, out, tmp_dir=tmp_path)
+    assert any("colorchannelmixer=aa=0.500" in x for x in cmd)
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr[-800:]
+    w, h, dur, _ = probe(out.read_bytes(), tmp_path)
+    assert (w, h) == (640, 360) and abs(dur - 3.58) < 0.3
+
+

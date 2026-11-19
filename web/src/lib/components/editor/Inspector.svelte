@@ -126,6 +126,9 @@
               </label>
             {/if}
           </div>
+          {#if mainSlot && c.transition && c.transition.type !== 'none' && mainSlot.trDur < c.transition.duration - 0.01}
+            <p class="tiny muted">Applied as {mainSlot.trDur.toFixed(2)}s (capped to 45% of the shorter adjacent clip).</p>
+          {/if}
         </fieldset>
       {/if}
 
@@ -263,7 +266,7 @@
         <label class="f">
           <span>Track</span>
           <select class="input" value={ac.track} onchange={(e) => ed.moveAudio(ac.id, ac.at, Number(e.currentTarget.value))}>
-            <option value={0}>A1 Music / Bed</option>
+            <option value={0}>A1 Music</option>
             <option value={1}>A2 Voice / SFX</option>
           </select>
         </label>

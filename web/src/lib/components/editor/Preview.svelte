@@ -181,19 +181,36 @@
       }
     }
 
-    // 2. V2+ Overlays (images or videos positioned/scaled on top)
+    // 2. V2+ Overlays (images or videos positioned/scaled on top — always 'contain' to match FFmpeg force_original_aspect_ratio=decrease)
     for (const ov of st.overlays) {
       const c = ov.clip;
       if (ed.missing[c.asset]) continue;
       if (c.kind === 'image') {
         const img = getImage(c.asset);
-        if (img) drawVisualLayer(ctx, img, c, w, h, fit);
+        if (img) drawVisualLayer(ctx, img, c, w, h, 'contain');
       } else {
         activeVideoKeys.add(c.id);
         const v = getVideo(c.id, c.asset);
         if (v) {
           syncVideo(v, ov.local, ed.playing, c.mute, c.volume * masterVol);
-          if (v.readyState >= 2) drawVisualLayer(ctx, v, c, w, h, fit);
+          if (v.readyState >= 2) drawVisualLayer(ctx, v, c, w, h, 'contain');
+        }
+      }
+    }
+
+    // 2b. Preload upcoming main-track clip within 2.0s ahead so cuts & transitions play seamlessly without seek flashes
+    if (st.primary) {
+      const nextSlot = st.slots[st.primary.slot.mainIndex + 1];
+      if (nextSlot && nextSlot.start - ed.t <= 2.0 && nextSlot.start > ed.t) {
+        const nc = nextSlot.clip;
+        if (!ed.missing[nc.asset]) {
+          if (nc.kind === 'image') getImage(nc.asset);
+          else {
+            const nv = getVideo(nc.id, nc.asset);
+            if (nv && nv.readyState >= 1 && Math.abs(nv.currentTime - nc.start) > 0.08 && nv.paused) {
+              try { nv.currentTime = nc.start; } catch { /* ignore */ }
+            }
+          }
         }
       }
     }

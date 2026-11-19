@@ -487,6 +487,70 @@ async def export_project(pid: str, body: ExportIn, ctx: Ctx = Depends(current)):
     return media_lib.task_out(t)
 
 
+async def _enhance_export_2k(st, t: media_lib.EditTask, backend_id: str, src: Path, tmp: Path, mult: float) -> Path:
+    """Run SeedVR2 GPU video enhancement for an editor export with live EditTask progress & cancellation."""
+    from ..adapters import AdapterError
+
+    with st.db.session() as s:
+        b = s.get(Backend, backend_id)
+        if b is None:
+            raise MediaError(503, "no_upscaler", "The media engine is no longer available.")
+        up = media_post.video_upscaler(st, s, backend_id)
+    if up is None:
+        raise MediaError(503, "no_upscaler", "SeedVR2 video upscaler is not ready on the media engine.")
+    ad = media_svc.adapter_for(b, st)
+    inputs: dict[str, object] = {"seed": 0}
+    if up["scale"]:
+        inputs["scale"] = round(max(1.0, min(float(mult), float(up["max_scale"]))), 3)
+    elif mult > 2.0:
+        raise MediaError(422, "scale_limit", "The video upscaler can only enlarge up to 2x.")
+
+    t.stage = "Uploading rendered video to GPU upscaler…"
+    with open(src, "rb") as fh:
+        vid = await ad.media_upload(fh, "video/mp4", "studio-export-2k.mp4")
+    remote = await ad.media_submit_profile(media_post.VIDEO_PROFILE, {**inputs, "video": vid}, f"ex2k_{t.id}")
+    t0 = time.monotonic()
+    outputs = None
+    try:
+        while True:
+            if t.cancel.is_set():
+                with contextlib.suppress(AdapterError):
+                    await ad.media_cancel(remote)
+                raise asyncio.CancelledError
+            r = await ad.media_status(remote)
+            status = r.get("status")
+            if status == "queued":
+                qpos = r.get("queue_position")
+                t.stage = f"Waiting for GPU for 2K enhancement{f' (position {qpos})' if qpos else ''}…"
+            elif status == "running":
+                p = r.get("progress")
+                if isinstance(p, (int, float)) and p >= 0:
+                    t.progress = max(t.progress, min(0.93, 0.50 + float(p) * 0.43))
+                    t.stage = f"Enhancing to 2K with SeedVR2 on GPU ({int(p * 100)}%)…"
+                else:
+                    t.stage = "Enhancing to 2K with SeedVR2 on GPU…"
+            elif status == "completed":
+                outputs = r.get("outputs") or []
+                break
+            elif status in ("failed", "cancelled"):
+                raise MediaError(502, "enhance_failed", r.get("error") or "SeedVR2 2K enhancement failed.")
+            if time.monotonic() - t0 > media_post.ENHANCE_MAX_WAIT_S:
+                with contextlib.suppress(AdapterError):
+                    await ad.media_cancel(remote)
+                raise MediaError(504, "enhance_timeout", "2K enhancement timed out.")
+            await asyncio.sleep(media_post.POLL_S)
+        if not outputs:
+            raise MediaError(502, "enhance_empty", "SeedVR2 finished without returning a video.")
+        t.stage = "Downloading 2K enhanced video…"
+        t.progress = max(t.progress, 0.94)
+        dest = tmp / "enhanced_raw.mp4"
+        await ad.media_fetch_to(outputs[-1]["ref"], dest, media_svc.MAX_BYTES["video"])
+        return dest
+    finally:
+        for o in outputs or []:
+            await media_svc._discard(ad, o)
+
+
 async def _run_export(
     st,
     t: media_lib.EditTask,
@@ -512,7 +576,9 @@ async def _run_export(
             out = tmp / f"out.{ext}"
             cmd = er.build_command(ff, plan, paths, req, out, tmp_dir=tmp)
             total = max(plan["total"], 0.1)
-            max_p = 0.75 if (req.enhance_2k and upscale_bid and req.format == "mp4") else 0.99
+            will_2k = bool(req.enhance_2k and upscale_bid and req.format == "mp4" and min(plan["w"], plan["h"]) < 1440)
+            max_p = 0.48 if will_2k else 0.99
+            t.stage = "Rendering multitrack timeline with FFmpeg…"
 
             def on_out(line: str) -> None:
                 if line.startswith(("out_time_us=", "out_time_ms=")):
@@ -533,24 +599,33 @@ async def _run_export(
 
             final_out = out
             enhanced_2k = False
-            if req.enhance_2k and upscale_bid and req.format == "mp4" and max(plan["w"], plan["h"]) < 2560:
+            if will_2k:
                 try:
-                    t.progress = max(t.progress, 0.78)
-                    mult = min(2.0, 2560.0 / max(plan["w"], plan["h"]))
-                    up_path = await media_post._enhance_video(st, t.id, upscale_bid, out, tmp, mult, {"available": True})
+                    t.progress = max(t.progress, 0.50)
+                    ar = plan["w"] / plan["h"]
+                    tw, th = (er._even(1440 * ar), 1440) if ar >= 1 else (1440, er._even(1440 / ar))
+                    mult = max(tw / plan["w"], th / plan["h"])
+                    up_path = await _enhance_export_2k(st, t, upscale_bid, out, tmp, mult)
+                    t.stage = f"Muxing audio & fitting 2K ({tw}×{th})…"
+                    t.progress = max(t.progress, 0.96)
                     orig_pr = await media_post.probe_file(out)
-                    tw = er._even(plan["w"] * mult)
-                    th = er._even(plan["h"] * mult)
                     fitted = tmp / "out_2k.mp4"
                     await media_post.fit_file(st, up_path, out, fitted, "video", tw, th, orig_pr)
                     final_out = fitted
                     enhanced_2k = True
-                    t.progress = 0.98
+                    t.note = f"2K Enhanced via SeedVR2 ({tw}×{th})"
+                    t.progress = 0.99
+                except asyncio.CancelledError:
+                    raise
                 except Exception as exc:  # noqa: BLE001
-                    log.warning("export 2K enhancement skipped, keeping base export: %s", exc)
+                    log.warning("export 2K enhancement failed, keeping base export: %s", exc)
+                    t.note = f"2K enhancement unavailable ({exc}); exported at {plan['w']}×{plan['h']}."
+            elif req.enhance_2k and req.format == "mp4" and not upscale_bid:
+                t.note = f"SeedVR2 upscaler not ready; exported at {plan['w']}×{plan['h']}."
 
             if final_out.stat().st_size > cap:
                 raise MediaError(413, "too_large", "The exported video is larger than this server allows. Choose a lower quality or size.")
+            t.stage = "Saving to Library…"
             mime, dem = ("video/mp4", "mov,mp4,m4a,3gp,3g2,mj2") if ext == "mp4" else ("video/webm", "matroska,webm")
             pr = await media_lib.probe(final_out, media_lib.Sniffed("video", mime, dem), b"")
             thumb = tmp / "thumb.jpg"
@@ -581,7 +656,7 @@ async def _run_export(
                     },
                 },
             )
-            t.asset, t.progress, t.status = asset, 1.0, "completed"
+            t.asset, t.progress, t.stage, t.status = asset, 1.0, None, "completed"
     except MediaError as e:
         t.status, t.error = "failed", e.message
     except asyncio.CancelledError:

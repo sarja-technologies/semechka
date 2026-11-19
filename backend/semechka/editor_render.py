@@ -358,7 +358,7 @@ def _visual_chain(in_idx: int, c: dict, W: int, H: int, F: int, fit: str, bg: st
             v.append(f"colorchannelmixer=aa={c['opacity']:.3f}")
         return [f"[{in_idx}:v:0]{','.join(v)}[{out_label}]"]
 
-    custom_pos = abs(sc - 1.0) > 1e-3 or abs(ox_n) > 1e-3 or abs(oy_n) > 1e-3
+    custom_pos = abs(sc - 1.0) > 1e-3 or abs(ox_n) > 1e-3 or abs(oy_n) > 1e-3 or c["opacity"] < 0.999
     if not custom_pos:
         if fit == "stretch":
             v.append(f"scale={W}:{H}:flags=lanczos")
@@ -369,7 +369,7 @@ def _visual_chain(in_idx: int, c: dict, W: int, H: int, F: int, fit: str, bg: st
         v += ["setsar=1", f"fps={F}", f"trim=duration={c['dur']:.3f}", "setpts=PTS-STARTPTS", "format=yuv420p"]
         return [f"[{in_idx}:v:0]{','.join(v)}[{out_label}]"]
 
-    # Positioned / scaled main clip composited over a solid canvas of WxH
+    # Positioned / scaled / transparent main clip composited over a solid canvas of WxH
     tw = _even(max(16, W * sc))
     th = _even(max(16, H * sc))
     if fit == "stretch":
@@ -379,6 +379,8 @@ def _visual_chain(in_idx: int, c: dict, W: int, H: int, F: int, fit: str, bg: st
     else:
         v.append(f"scale={tw}:{th}:force_original_aspect_ratio=decrease:flags=lanczos")
     v += ["setsar=1", f"fps={F}", f"trim=duration={c['dur']:.3f}", "setpts=PTS-STARTPTS", "format=rgba"]
+    if c["opacity"] < 0.999:
+        v.append(f"colorchannelmixer=aa={c['opacity']:.3f}")
     fg_lbl = f"{out_label}_fg"
     bg_lbl = f"{out_label}_bg"
     px = int(round(ox_n * W * 0.5))

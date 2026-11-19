@@ -89,8 +89,8 @@
   });
 
   onMount(() => {
-    const leave = () => ed.flush();
-    const hide = () => { if (document.visibilityState === 'hidden') ed.flush(); };
+    const leave = () => ed.flush(true);
+    const hide = () => { if (document.visibilityState === 'hidden') ed.flush(true); };
     addEventListener('pagehide', leave);
     document.addEventListener('visibilitychange', hide);
     return () => {
@@ -423,8 +423,8 @@
     grid-template-columns: var(--left-w, 348px) 6px minmax(0, 1fr) 6px var(--right-w, 304px);
     gap: 0;
     align-items: stretch;
-    min-height: 460px;
-    max-height: 60vh;
+    min-height: 380px;
+    max-height: 54vh;
   }
   .panel { border: 1px solid var(--border); border-radius: var(--radius-menu); background: var(--card-bg); display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
   .ptabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-bottom: 1px solid var(--border); background: var(--bg-2); flex: none; }
