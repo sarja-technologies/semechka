@@ -51,7 +51,7 @@
   function details(a: any) {
     const p = { ...(job?.params ?? {}), ...(a.params ?? {}) };
     return [a.width && a.height ? `${a.width}×${a.height}` : null, a.duration ? `${Math.round(a.duration * 10) / 10} s` : p.frames && p.fps ? `${p.frames} frames at ${p.fps} fps` : null,
-      p.steps ? `${p.steps} steps` : null, a.seed != null && a.seed >= 0 ? `seed ${a.seed}` : p.seed != null && p.seed >= 0 ? `seed ${p.seed}` : null].filter(Boolean).join(' · ');
+      p.steps ? `${p.steps} steps` : null, p.guidance != null ? `guidance ${p.guidance}` : null, a.seed != null && a.seed >= 0 ? `seed ${a.seed}` : p.seed != null && p.seed >= 0 ? `seed ${p.seed}` : null].filter(Boolean).join(' · ');
   }
   // a job made with a quality choice: the file asked for, the optional 2K copy and the original, one shown at a time
   const vs = $derived(variantsOf(job?.assets));

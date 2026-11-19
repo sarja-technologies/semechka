@@ -73,6 +73,8 @@ def options(kind: str, ctx: Ctx = Depends(current)):
         models.append({"resolution": resolution, "id": m.id, "alias": m.alias, "display_name": display_name(m), "pinned": m.pinned, "external": services.is_external(m, b),
                        "description": (m.meta or {}).get("description"), "negative_prompt": bool(info.get("negative_prompt")),
                        "modes": info.get("modes") or [], "audio": bool(info.get("audio")),
+                       "speed_switch": bool(info.get("speed_switch")),
+                       **({"controls_note": info.get("controls_note")} if info.get("controls_note") else {}),
                        "references": int(info.get("references") or 0), "mode_pictures": info.get("mode_pictures") or {},
                        **({"ref_cap": media_svc.video_ref_cap(m)} if kind == "video" else {}),       # reference pictures a video model takes for reference-to-video (0 = none)
                        "schedulers": info.get("schedulers") or [], "limits": info.get("limits") or {},

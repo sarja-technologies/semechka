@@ -2,8 +2,6 @@
   // The one place a turn starts: write, attach, choose what to make (reply, picture, video) and with which model.
   // Everything offered here is what /api/me says this person may do; the server checks each request again.
   import { tick, untrack } from 'svelte';
-  import DurationControl from '$lib/components/media/DurationControl.svelte';
-  import { planDuration } from '$lib/media/duration';
   import { app } from '$lib/session.svelte';
   import { get, del, qs, ApiError } from '$lib/api';
   import { loadCatalog, catalog, type Operation } from '$lib/chat/store.svelte';
@@ -14,6 +12,7 @@
   import WebSearchControl from './WebSearchControl.svelte';
   import { webFor } from '$lib/chat/websearch.svelte';
   import ProfileForm from './ProfileForm.svelte';
+  import VideoSettings from './VideoSettings.svelte';
   import MediaDropzone from '$lib/components/media/MediaDropzone.svelte';
   import MediaAttachmentTray from '$lib/components/media/MediaAttachmentTray.svelte';
   import MediaAssetPicker from '$lib/components/media/MediaAssetPicker.svelte';
@@ -21,6 +20,7 @@
   import PresetOptions from './PresetOptions.svelte';
   import ResolutionPicker from '$lib/components/media/ResolutionPicker.svelte';
   import { defaultRes, nearestAspect, planFor, resParams, type ResState } from '$lib/media/resolution';
+  import { buildVideoParams, loadVideoSettings, reconcileForModel, saveVideoSettings, validateVideoSettings, type VideoSettingsState } from '$lib/media/videoSettings';
   import { PRESET_KEY, portraitSizes, tierOf, withPreset, type PresetInfo } from '$lib/media/preset';
   import { trayFor, type AddContext } from '$lib/media/tray.svelte';
   import { autoAssign, currentOperation, evaluate, opLabel, plainSlots, profileSlots, type Slot } from '$lib/media/roles';
@@ -135,7 +135,7 @@
   // ---- picture and video settings (from the engine's limits for the chosen model) ------------------------------
   const mediaOpts = $state<Record<string, any>>({});
   let mediaErr = $state(''), setOpen = $state(false);
-  let mp = $state<{ size: string; seed: string; negative: string; steps: string | number; secs: number; fpsOv: number | null }>({ size: '', seed: '', negative: '', steps: '', secs: 0, fpsOv: null });
+  let mp = $state<{ size: string; seed: string; negative: string; steps: string | number }>({ size: '', seed: '', negative: '', steps: '' });
   $effect(() => {
     if (op === 'text' || mediaOpts[op]) return;
     const k = op;
@@ -156,7 +156,7 @@
     return Object.entries(sch).find(([, x]) => x.type === 'string' && uses(x) && (x.max_length ?? 500) <= 1000)?.[0] ?? null;
   });
   const textSpec = $derived<any>(textField ? prof?.inputs_schema?.[textField] : null);
-  /** Video models list their resolutions; picture models give a side range and a multiple, so offer common shapes. */
+  /** Picture models give a side range and a multiple, so offer common shapes. */
   const sizes = $derived.by<{ v: string; label: string }[]>(() => {
     const lim = mopt?.limits ?? {};
     if (op === 'video') return (lim.resolutions ?? []).map(([w, h]: number[]) => ({ v: `${w}x${h}`, label: `${w} × ${h}` }));
@@ -172,21 +172,36 @@
     return out;
   });
   const rng = (k: string): [number | undefined, number | undefined] => { const r = mopt?.limits?.[k]; return Array.isArray(r) ? [r[0], r[1]] : [undefined, undefined]; };
-  let lastM = '', secsTouched = false;      // a length the person chose follows them to another model (clamped, with the note); an untouched one follows each model's own default
+  let lastImgM = '';
   $effect(() => {
-    if (!mopt || mopt.id === lastM) return;
-    lastM = mopt.id; const d = mopt.defaults ?? {};
-    mp = { size: d.width && d.height ? `${d.width}x${d.height}` : '', seed: '', negative: '', steps: d.steps ? String(d.steps) : '', secs: secsTouched && mp.secs > 0 ? mp.secs : (d.seconds ?? mopt.duration?.default ?? 0), fpsOv: null };
+    if (op !== 'image' || !mopt || mopt.id === lastImgM) return;
+    lastImgM = mopt.id; const d = mopt.defaults ?? {};
+    mp = { size: d.width && d.height ? `${d.width}x${d.height}` : '', seed: '', negative: '', steps: d.steps ? String(d.steps) : '' };
   });
-  // quality + aspect ratio (+ 2K), the same two lists as on the Images and Videos screens; iPhone Photo keeps its own 9:16 sizes
+  // quality + aspect ratio (+ 2K) for pictures; iPhone Photo keeps its own 9:16 sizes
   let rs = $state<ResState>(defaultRes(null)), rsSet = false;
   const resSpec = $derived<any>(op !== 'text' ? mediaOpts[op]?.resolution ?? null : null);
-  $effect(() => { if (resSpec && !rsSet) { rsSet = true; rs = defaultRes(resSpec); } });
+  $effect(() => { if (op === 'image' && resSpec && !rsSet) { rsSet = true; rs = defaultRes(resSpec); } });
   const vmax = $derived(mediaOpts.video?.video_max_seconds ?? null);
-  // the length is asked for in SECONDS; the model's frame rate and valid frame counts are automatic (media/duration.ts mirrors the server's rules)
-  const dplan = $derived(op === 'video' && mopt?.duration ? planDuration(mp.secs, mopt.duration, { fps: mp.fpsOv, maxSeconds: vmax }) : null);
-  const seconds = $derived(dplan?.seconds ?? 0);
+  // Model-aware video settings persisted across normal navigation (per user, in sessionStorage)
+  let vs = $state<VideoSettingsState>(loadVideoSettings(app.me.user.id, null));
+  let vsDurRaw = $state<string | null>(null);
+  let lastVidKey = '';
+  $effect(() => {
+    if (op !== 'video' || !mopt || prof) return;
+    const k = `${mopt.id}|${resSpec ? 1 : 0}|${vmax ?? ''}`;
+    if (k === lastVidKey) return;
+    const modelChanged = lastVidKey.split('|')[0] !== mopt.id;
+    lastVidKey = k;
+    untrack(() => {
+      if (modelChanged) vsDurRaw = null;
+      vs = reconcileForModel(vs, mopt, resSpec, vmax);
+    });
+  });
+  $effect(() => { saveVideoSettings(app.me.user.id, vs); });
+  const vidProblem = $derived(op === 'video' && !prof && mopt ? validateVideoSettings(vs, mopt, resSpec, { maxSeconds: vmax, editParams: !!ui.composer.edit_params, durationRaw: vsDurRaw }) : '');
   function mediaParams(): Record<string, unknown> {
+    if (op === 'video') return buildVideoParams(vs, mopt, resSpec, { maxSeconds: vmax, editParams: !!ui.composer.edit_params });
     const out: Record<string, unknown> = {};
     // iPhone Photo is always 9:16: its own size list (the server checks the shape and the model's limits again)
     const size = presetOn ? preset.size : useRes ? '' : mp.size;
@@ -195,7 +210,6 @@
     if (String(mp.seed).trim() !== '' && Number.isInteger(Number(mp.seed))) out.seed = Number(mp.seed);
     if (mp.negative.trim() && mopt?.negative_prompt && !presetOn) out.negative_prompt = mp.negative.trim();
     if (mp.steps && ui.composer.edit_params && !presetOn) out.steps = Number(mp.steps);
-    if (op === 'video' && dplan) { out.seconds = dplan.seconds; if (mp.fpsOv && mopt?.duration?.fps_configurable) out.fps = mp.fpsOv; }
     return out;
   }
   // ---- the iPhone Photo option of the picture operation (state first: the slots below depend on it)
@@ -203,13 +217,24 @@
   let preset = $state<{ on: boolean; scenes: string[]; size: string; back: string }>({ on: false, scenes: [], size: '', back: '' });
   const presetOn = $derived(preset.on && op === 'image' && !prof && !!presetInfo);
   const useRes = $derived(!!resSpec && !!mopt?.resolution && !presetOn && !prof);
-  const rplan = $derived(useRes ? planFor(mopt?.resolution, rs) : undefined);
+  const rplan = $derived(op === 'image' && useRes ? planFor(mopt?.resolution, rs) : undefined);
   // an attached picture sets the starting shape to its own (until the person chooses another): nothing is trimmed or extended by surprise
   let aspectTouched = false;
   const srcAsset = $derived(tray.ready.find((i) => i.kind === 'image')?.asset);
   // (reference pictures are not the shape of the video: only a first frame, or the picture to change, sets it)
   $effect(() => {
     const a = op !== 'text' && !refMode ? nearestAspect(srcAsset?.width, srcAsset?.height) : null;
+    if (op === 'video') {
+      if (vs.aspectTouched) return;
+      const target = a ?? (refMode && resSpec ? defaultRes(resSpec).aspect : null);
+      if (target && target !== untrack(() => vs.aspect)) {
+        untrack(() => {
+          const cur = mopt && vs.byModel[mopt.id] ? { ...vs.byModel, [mopt.id]: { ...vs.byModel[mopt.id], resolution: '' } } : vs.byModel;
+          vs = { ...vs, aspect: target, byModel: cur };
+        });
+      }
+      return;
+    }
     if (aspectTouched) return;
     if (a) rs.aspect = a;
     else if (refMode && resSpec) rs.aspect = defaultRes(resSpec).aspect;     // a picture that stopped being the first frame no longer decides the shape
@@ -337,7 +362,7 @@
   const promptRequired = $derived(!!textSpec?.required);
   const textTooLong = $derived(!!textSpec?.max_length && text.length > textSpec.max_length);
   const blocked = $derived(!modelId || tray.busy || tray.failed || tooLong || textTooLong || (op !== 'text' && (prof ? (!!pproblem || !!verdict.problems.length || (promptRequired && !text.trim()))
-    : (!text.trim() || (needSource && !hasImage) || presetNoText || (vmax && seconds > vmax + 1e-9) || (op === 'video' && !prof && !!mopt?.duration && !dplan) || (!!rplan && !rplan.supported) || !!verdict.problems.length))));
+    : (!text.trim() || (needSource && !hasImage) || presetNoText || (op === 'video' ? !!vidProblem : (!!rplan && !rplan.supported)) || !!verdict.problems.length))));
   const canSend = $derived(!busy && !blocked && (!!text.trim() || (op === 'text' && usedItems.length > 0) || (!!prof && usedItems.some((i) => i.kind === 'video'))));
   /** What the message carries, in the shape the thread sends. */
   const asAttachment = (i: (typeof tray.items)[number]): Attachment => i.legacy ?? { id: i.asset!.id, name: i.name, kind: i.kind === 'video' ? 'video' : 'image', mime: i.asset!.mime, size: i.asset!.size,
@@ -501,7 +526,7 @@
       {#if prof}
         <button type="button" class="round ghostr" class:on={profOpen} aria-expanded={profOpen} aria-controls="profile-settings" title="Settings for this operation" aria-label="Settings for this operation" onclick={() => (profOpen = !profOpen)}><Icon name="sliders" size={16} /></button>
       {:else if op !== 'text' && mopt}
-        <button type="button" class="round ghostr" class:on={setOpen} aria-expanded={setOpen} aria-controls="media-settings" title="Picture and video settings" aria-label="Settings" onclick={() => (setOpen = !setOpen)}><Icon name="sliders" size={16} /></button>
+        <button type="button" class="round ghostr" class:on={setOpen} aria-expanded={setOpen} aria-controls="media-settings" title={op === 'video' ? 'Video settings' : 'Picture settings'} aria-label="Settings" onclick={() => (setOpen = !setOpen)}><Icon name="sliders" size={16} /></button>
       {/if}
       {#if op === 'text' && model?.web_search}<WebSearchControl disabled={busy} />{/if}
       <span class="spacer"></span>
@@ -519,10 +544,6 @@
     </div>
   </div>
 
-  {#if op === 'video' && !prof && mopt?.duration}
-    <DurationControl spec={mopt.duration} bind:seconds={mp.secs} onuser={() => (secsTouched = true)} fps={mp.fpsOv} maxSeconds={vmax} disabled={busy} />
-  {/if}
-
   {#if presetOn && presetInfo}
     <div class="presetline" role="status">
       <span class="sum"><Icon name="phone" size={13} /> <strong>{presetInfo.label}</strong> · 9:16 · {preset.size.replace('x', ' × ')}{tier ? ` · ${tier.label}` : ''} · {alias}</span>
@@ -535,26 +556,27 @@
     {#if !profOpen && pproblem && prof.ready}<p class="tiny err" role="status">{pproblem} <button type="button" class="linkish" onclick={() => (profOpen = true)}>Open settings</button></p>{/if}
     {#if !prof.ready}<p class="tiny err" role="status">This can’t run yet: {prof.reason ?? 'the server has not finished setting it up.'}</p>{/if}
   {/if}
+  {#if !setOpen && vidProblem && op === 'video' && !prof}
+    <p class="tiny err" role="status">{vidProblem} <button type="button" class="linkish under" onclick={() => (setOpen = true)}>Open settings</button></p>
+  {/if}
   {#if setOpen && op !== 'text' && mopt && !prof}
     <div class="settings" id="media-settings">
-      {#if presetOn && presetInfo}
-        <PresetOptions info={presetInfo} modelId={modelId} sizes={sizeChoices} bind:size={preset.size} bind:scenes={preset.scenes} onpick={(id) => (chosen.image = id)} disabled={busy} />
-      {:else if useRes && resSpec}
-        <div class="fld wide"><ResolutionPicker spec={resSpec} res={mopt.resolution} bind:value={rs} id="cmp-res" disabled={busy} onuser={(w) => { if (w === 'aspect') aspectTouched = true; }} /></div>
-      {:else if sizes.length}
-        <label class="fld"><span>Size</span><select class="input" bind:value={mp.size}>{#each sizes as s}<option value={s.v}>{s.label}</option>{/each}</select></label>
-      {/if}
       {#if op === 'video'}
-        {#if mopt.duration?.fps_configurable}
-          <label class="fld"><span>Frame rate (advanced)</span><input class="input" type="number" min={mopt.duration.fps_range[0]} max={mopt.duration.fps_range[1]} placeholder={`Automatic (${mopt.duration.fps})`}
-            value={mp.fpsOv ?? ''} oninput={(e) => { const n = Number(e.currentTarget.value); mp.fpsOv = e.currentTarget.value === '' || !Number.isInteger(n) ? null : n; }} /></label>
+        <VideoSettings model={mopt} {resSpec} bind:value={vs} maxSeconds={vmax} editParams={!!ui.composer.edit_params} disabled={busy} bind:durationRaw={vsDurRaw} />
+      {:else}
+        {#if presetOn && presetInfo}
+          <PresetOptions info={presetInfo} modelId={modelId} sizes={sizeChoices} bind:size={preset.size} bind:scenes={preset.scenes} onpick={(id) => (chosen.image = id)} disabled={busy} />
+        {:else if useRes && resSpec}
+          <div class="fld wide"><ResolutionPicker spec={resSpec} res={mopt.resolution} bind:value={rs} id="cmp-res" disabled={busy} onuser={(w) => { if (w === 'aspect') aspectTouched = true; }} /></div>
+        {:else if sizes.length}
+          <label class="fld"><span>Size</span><select class="input" bind:value={mp.size}>{#each sizes as s}<option value={s.v}>{s.label}</option>{/each}</select></label>
         {/if}
+        {#if ui.composer.edit_params && !presetOn}
+          <label class="fld"><span>Steps</span><input class="input" type="number" min={rng('steps')[0] ?? 1} max={rng('steps')[1]} bind:value={mp.steps} /></label>
+        {/if}
+        <label class="fld"><span>Seed</span><input class="input" inputmode="numeric" placeholder="Random" bind:value={mp.seed} /></label>
+        {#if mopt.negative_prompt && !presetOn}<label class="fld wide"><span>Leave out</span><input class="input" placeholder="Things the result should not contain" bind:value={mp.negative} /></label>{/if}
       {/if}
-      {#if ui.composer.edit_params && !presetOn}
-        <label class="fld"><span>Steps</span><input class="input" type="number" min={rng('steps')[0] ?? 1} max={rng('steps')[1]} bind:value={mp.steps} /></label>
-      {/if}
-      <label class="fld"><span>Seed</span><input class="input" inputmode="numeric" placeholder="Random" bind:value={mp.seed} /></label>
-      {#if mopt.negative_prompt && !presetOn}<label class="fld wide"><span>Leave out</span><input class="input" placeholder="Things the result should not contain" bind:value={mp.negative} /></label>{/if}
       {#if mediaErr}<span class="err">{mediaErr}</span>{/if}
     </div>
   {/if}

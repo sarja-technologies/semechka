@@ -44,6 +44,8 @@ def media_meta(m: dict) -> dict:
         media["mode_pictures"] = {str(k): int(v) for k, v in mp.items() if isinstance(v, int) and not isinstance(v, bool)}
     if m.get("speed_switch"):
         media["speed_switch"] = True
+    if m.get("controls_note"):
+        media["controls_note"] = clean_error(m["controls_note"])
     if m.get("caution"):
         media["caution"] = clean_error(m["caution"])
     if m.get("timing"):

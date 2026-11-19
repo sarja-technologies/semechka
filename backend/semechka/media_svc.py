@@ -156,7 +156,20 @@ def validate_params(kind: str, m: Model, body: dict, video_max_s: int) -> dict:
     out: dict[str, Any] = {}
     res_block = _resolution_request(kind, m, body)       # quality + aspect (+ 2K): sets the size the model is asked for and what happens afterwards
     if res_block and res_block["native"]:
-        body = {**body, "width": res_block["native"]["w"], "height": res_block["native"]["h"]}
+        ew, eh = body.get("width"), body.get("height")
+        if ew is None and eh is None:
+            body = {**body, "width": res_block["native"]["w"], "height": res_block["native"]["h"]}
+        elif kind == "video":
+            if isinstance(ew, bool) or isinstance(eh, bool) or not isinstance(ew, int) or not isinstance(eh, int):
+                raise ParamError("width and height must be whole numbers.")
+            res_list = [tuple(r) for r in (lim.get("resolutions") or [])]
+            if res_list and (ew, eh) not in res_list:
+                raise ParamError("Pick one of the resolutions this model supports.")
+            if media_res._near(ew, eh, res_block["aspect"]) > media_res.ASPECT_TOL:
+                raise ParamError(f"{ew}×{eh} does not match the {res_block['aspect']} aspect ratio.")
+            res_block = {**res_block, "native": {"w": ew, "h": eh}}
+        else:
+            body = {**body, "width": res_block["native"]["w"], "height": res_block["native"]["h"]}
     prompt = str(body.get("prompt") or "").strip()
     if not prompt:
         raise ParamError("Write a prompt first.")
@@ -175,6 +188,8 @@ def validate_params(kind: str, m: Model, body: dict, video_max_s: int) -> dict:
         raise ParamError("seed must be -1 (random) or a whole number up to 2147483647.")
     out["seed"] = seed
     s_lo, s_hi = (lim.get("steps") or [1, 100])[:2]
+    if info.get("speed_switch"):
+        s_lo = min(1, s_lo)
     g_lo, g_hi = (lim.get("guidance") or [0, 20])[:2]
     out["steps"] = num("steps", s_lo, s_hi)
     out["guidance"] = num("guidance", g_lo, g_hi, integer=False)
