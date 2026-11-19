@@ -23,7 +23,6 @@
   let bufA: HTMLCanvasElement | null = null;
   let bufB: HTMLCanvasElement | null = null;
   let raf = 0;
-  let lastTick = 0;
 
   function mediaUrl(assetId: string): string {
     const a = ed.assets[assetId];
@@ -256,18 +255,19 @@
     untrack(() => paint());
   });
 
+  // Playback clock is anchored to wall time (not summed per-frame deltas), so a slow paint/decode frame never slows the timeline down.
+  let playAnchorWall = 0;
+  let playAnchorT = 0;
   function tick(now: number) {
     raf = requestAnimationFrame(tick);
     if (!ed.playing) {
-      lastTick = 0;
+      playAnchorWall = 0;
       return;
     }
-    if (!lastTick) lastTick = now;
-    const dt = Math.min(0.1, Math.max(0, (now - lastTick) / 1000));
-    lastTick = now;
+    if (!playAnchorWall) { playAnchorWall = now; playAnchorT = ed.t; }
     const total = ed.total;
     if (total <= 0) { ed.playing = false; return; }
-    const next = ed.t + dt;
+    const next = playAnchorT + (now - playAnchorWall) / 1000;
     if (next >= total) {
       ed.t = total;
       ed.playing = false;
@@ -281,10 +281,10 @@
   $effect(() => {
     if (ed.playing) {
       if (ed.t >= ed.total - 0.02) ed.t = 0;
-      lastTick = 0;
+      playAnchorWall = 0;
       untrack(() => paint());
     } else {
-      lastTick = 0;
+      playAnchorWall = 0;
       for (const v of videoPool.values()) if (!v.paused) v.pause();
       for (const a of audioPool.values()) if (!a.paused) a.pause();
     }

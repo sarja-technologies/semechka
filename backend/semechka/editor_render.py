@@ -526,7 +526,10 @@ def build_command(ff: str, plan: dict, paths: dict[str, Path], req, out: Path, t
                 td = c["tr_dur"]
                 off = max(0.0, cur_dur - td)
                 xf = XFADE_MAP[c["tr_type"]]
-                fg.append(f"[{cur_v}][v{i}]xfade=transition={xf}:duration={td:.3f}:offset={off:.3f},format=yuv420p[{nxt_v}]")
+                # FFmpeg 6.x requires identical timebases on both xfade inputs; xfade's own output is AV_TIME_BASE, so chained transitions need every input normalised.
+                fg.append(f"[{cur_v}]settb=AVTB[{cur_v}_tb]")
+                fg.append(f"[v{i}]settb=AVTB[v{i}_tb]")
+                fg.append(f"[{cur_v}_tb][v{i}_tb]xfade=transition={xf}:duration={td:.3f}:offset={off:.3f},format=yuv420p[{nxt_v}]")
                 fg.append(f"[{cur_a}][a{i}]acrossfade=d={td:.3f}:c1=tri:c2=tri[{nxt_a}]")
                 cur_dur = cur_dur + c["dur"] - td
             else:
