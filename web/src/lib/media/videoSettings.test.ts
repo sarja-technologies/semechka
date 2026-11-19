@@ -140,6 +140,10 @@ test('model-aware controls: steps, guidance, seed, negative_prompt, speed_switch
     seed: 42, steps: 16, guidance: 6.5, negative_prompt: 'blurry, text'
   });
   assert.equal(advancedActiveCount(s, WAN5B), 4);
+  // Enhance to 2K lives inside Advanced and increments the count when enabled
+  s.enhance2k = true;
+  assert.equal(advancedActiveCount(s, WAN5B), 5);
+  s.enhance2k = false;
 
   // Switching to HunyuanVideo 1.5 (no steps, no guidance, no negative_prompt) keeps seed and NEVER leaks steps/guidance/negative
   const s2 = reconcileForModel(s, HUNYUAN, SPEC);

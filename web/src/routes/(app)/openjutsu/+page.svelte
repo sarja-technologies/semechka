@@ -5,6 +5,7 @@
   import { goto } from '$app/navigation';
   import { onMount } from 'svelte';
   import { app } from '$lib/session.svelte';
+  import ExpBack from '$lib/components/ExpBack.svelte';
   import MediaStudio from '$lib/components/media/MediaStudio.svelte';
   import ReplaceStudio from '$lib/components/studio/ReplaceStudio.svelte';
   import { History } from '$lib/history/store.svelte';
@@ -49,7 +50,7 @@
 
 <div class="os">
   <header class="top">
-    <h1>OpenJutsu Studio</h1>
+    <div class="head"><ExpBack /><h1>OpenJutsu Studio</h1></div>
     {#if offered.length > 1}
       <div class="tabs" role="tablist" aria-label="What to make">
         {#each offered as m (m.id)}
@@ -80,6 +81,7 @@
 <style>
   .os { width: 100%; max-width: 1440px; margin: 0 auto; padding: 16px 24px 0; display: grid; gap: 4px; align-content: start; min-width: 0; }
   .top { display: flex; align-items: center; justify-content: space-between; gap: 12px 24px; flex-wrap: wrap; }
+  .head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
   .top h1 { margin: 0; font-size: 20px; }
   .tabs { display: inline-flex; gap: 2px; padding: 2px; border-radius: 999px; background: var(--bg-2); }
   .tabs button { all: unset; box-sizing: border-box; height: 32px; padding: 0 16px; border-radius: 999px; cursor: pointer; font-size: 13.5px; color: var(--fg-muted); display: inline-flex; align-items: center; }

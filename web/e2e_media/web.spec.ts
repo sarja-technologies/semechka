@@ -33,10 +33,10 @@ test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
 });
 
-test('1 the main navigation is Chat, OpenJutsu Studio, Video Editor and Experiments; the removed places are nowhere in it or in the palette', async ({ page }) => {
+test('1 the main navigation is Chat and Experiments (with OpenJutsu Studio and Video Editor under Experiments); the removed places are nowhere in it or in the palette', async ({ page }) => {
   await page.goto('/');
   await expect(page).toHaveURL(/\/chat/);
-  await expect(main(page).getByRole('link')).toHaveText(['Chat', 'OpenJutsu Studio', 'Video Editor', 'Experiments']);
+  await expect(main(page).getByRole('link')).toHaveText(['Chat', 'Experiments']);
   await expect(main(page).getByRole('link', { name: 'Chat' })).toHaveAttribute('aria-current', 'page');
   for (const gone of [/Imajutsu/, /Trinodal/, /Workspaces/, /OpenSfield/, /^Code$/]) await expect(page.getByRole('link', { name: gone })).toHaveCount(0);
   await page.keyboard.press('Control+k');

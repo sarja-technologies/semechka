@@ -393,11 +393,17 @@ export function buildVideoParams(
 }
 
 /** Count how many non-default Advanced settings are active for `m`, for the collapsed Advanced summary badge. */
-export function advancedActiveCount(state: VideoSettingsState, m: VideoModelOpt | null | undefined, editParams = true): number {
+export function advancedActiveCount(
+  state: VideoSettingsState,
+  m: VideoModelOpt | null | undefined,
+  editParams = true,
+  useRes = Boolean(m?.resolution)
+): number {
   if (!m) return 0;
   const ov = overridesFor(state, m.id);
   const fastLocked = isFastLocked(m, ov);
   let n = 0;
+  if (useRes && state.enhance2k) n++;
   if (String(state.seed ?? '').trim() !== '') n++;
   if (hasSpeedSwitch(m) && ov.speed) n++;
   if (!fastLocked && editParams && hasSteps(m) && String(ov.steps ?? '').trim() !== '') n++;

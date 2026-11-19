@@ -24,8 +24,8 @@ test('the Studio opens on pictures and names itself OpenJutsu Studio', async ({ 
   await expect(page.getByRole('heading', { name: 'OpenJutsu Studio', level: 1 })).toBeVisible();
   await expect(page.getByRole('tab', { name: 'Pictures' })).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByRole('heading', { name: 'Generation history' })).toBeVisible();
-  await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'OpenJutsu Studio' })).toBeVisible();
-  await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Video Editor' })).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link')).toHaveText(['Chat', 'Experiments']);
+  await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Experiments' })).toHaveAttribute('aria-current', 'page');
   await expect(page.getByText('Video editor', { exact: true })).toHaveCount(0);
   await shot(page, '01-empty');
 });

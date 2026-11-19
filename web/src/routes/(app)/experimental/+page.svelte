@@ -6,6 +6,10 @@
   const x = $derived<Record<string, number>>(o.extras?.enabled ? o.extras.groups ?? {} : {});
   type Tool = { href: string; icon: string; title: string; what: string; on: boolean };
   const groups = $derived<{ title: string; tools: Tool[] }[]>([
+    { title: 'Studios & editors', tools: [
+      { href: '/openjutsu', icon: 'openjutsu', title: 'OpenJutsu Studio', what: 'Generate pictures and videos from words with shared generation history, or replace subjects in an uploaded video.', on: !!(o.image?.enabled || o.video?.enabled || o.openjutsu?.enabled) },
+      { href: '/editor', icon: 'film', title: 'Video Editor', what: 'Cut, join, trim, crop, turn and balance clips on a timeline and export a finished video file.', on: !!o.editor?.enabled }
+    ] },
     { title: 'Pictures', tools: [
       { href: '/imajutsu', icon: 'image', title: 'Picture studio', what: 'Edit a picture with words, replace a subject, paint over or extend an area, work from reference pictures, restyle, adjust. Shows exactly what is sent to the model (Imajutsu).', on: !!o.imajutsu?.enabled },
       { href: '/imajutsu?mode=upscale', icon: 'zoomin', title: 'Upscale', what: 'Make a picture larger: plain scaling (no new detail), or AI detail restoration with SeedVR2 or Real-ESRGAN where the server offers them.', on: !!o.imajutsu?.enabled },

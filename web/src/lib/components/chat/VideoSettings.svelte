@@ -1,8 +1,8 @@
 <script lang="ts">
   // Model-aware video generation settings inside the Chat composer's sliders/settings panel.
-  // Primary controls: direct numeric duration in seconds, Quality, Aspect ratio, Resolution, and optional Enhance to 2K.
-  // Technical controls (Inference steps, Seed, Guidance, Speed, Negative prompt, Frame rate, Scheduler) live inside a
-  // collapsed Advanced section, showing only what the chosen model actually supports.
+  // Primary controls: direct numeric duration in seconds, Quality, Aspect ratio, and Resolution.
+  // Technical controls (Enhance to 2K, Inference steps, Seed, Guidance, Speed, Negative prompt, Frame rate, Scheduler)
+  // live inside a collapsed Advanced section, showing only what the chosen model actually supports.
   import { describePlan, fmtSeconds, planDuration } from '$lib/media/duration';
   import { aspectBlock, planFor, type ResSpec } from '$lib/media/resolution';
   import {
@@ -124,7 +124,7 @@
   const showFps = $derived(hasFpsOverride(model));
   const showSched = $derived(hasSchedulers(model));
   const showNeg = $derived(Boolean(model.negative_prompt));
-  const advCount = $derived(advancedActiveCount(value, model, editParams));
+  const advCount = $derived(advancedActiveCount(value, model, editParams, useRes));
   const problem = $derived(validateVideoSettings(value, model, resSpec, { maxSeconds, editParams, durationRaw }));
   const durInvalid = $derived(durationRaw !== null && (!durationRaw.trim() || !Number.isFinite(Number(durationRaw.trim().replace(',', '.'))) || Number(durationRaw.trim().replace(',', '.')) <= 0));
   const ltxNegHint = $derived(needsGuidanceForNegative(model) && ov.negative.trim() !== '' && (ov.guidance.trim() === '' || Number(ov.guidance) <= 1));
@@ -199,10 +199,6 @@
           </div>
         {/if}
       </div>
-      <label class="chk">
-        <input type="checkbox" checked={value.enhance2k} {disabled} onchange={(e) => onEnhanceChange(e.currentTarget.checked)} data-testid="res-2k" />
-        <span>Enhance to 2K{#if twokDims}{' '}<span class="muted">({twokDims[0]}×{twokDims[1]})</span>{/if}</span>
-      </label>
       {#if summary.text}<p class="tiny note" class:warn={summary.unsupported} role="status" data-testid="res-note">{summary.text}</p>{/if}
     </div>
   {:else if resChoices.length}
@@ -223,6 +219,12 @@
       {#if advCount > 0}<span class="badge" data-testid="video-advanced-count">{advCount} set</span>{/if}
     </summary>
     <div class="adv-body">
+      {#if useRes && resSpec}
+        <label class="chk">
+          <input type="checkbox" checked={value.enhance2k} {disabled} onchange={(e) => onEnhanceChange(e.currentTarget.checked)} data-testid="res-2k" />
+          <span>Enhance to 2K{#if twokDims}{' '}<span class="muted">({twokDims[0]}×{twokDims[1]})</span>{/if}</span>
+        </label>
+      {/if}
       <div class="adv-grid">
         {#if showSpeed}
           <div class="field">

@@ -5,6 +5,7 @@
   import { goto } from '$app/navigation';
   import { onMount, untrack } from 'svelte';
   import { app } from '$lib/session.svelte';
+  import ExpBack from '$lib/components/ExpBack.svelte';
   import Icon from '$lib/components/Icon.svelte';
   import MediaDropzone from '$lib/components/media/MediaDropzone.svelte';
   import MediaAssetPicker from '$lib/components/media/MediaAssetPicker.svelte';
@@ -101,7 +102,7 @@
   <MediaDropzone onfiles={onFiles} hint="Drop videos to add them" sub="They are added to the timeline in order.">
     <div class="ve">
       {#if !id}
-        <div class="top"><h1>Video Editor</h1><button type="button" class="btn primary" onclick={() => newProject()} data-testid="new-project"><Icon name="plus" size={15} /> New project</button></div>
+        <div class="top"><div class="head"><ExpBack /><h1>Video Editor</h1></div><button type="button" class="btn primary" onclick={() => newProject()} data-testid="new-project"><Icon name="plus" size={15} /> New project</button></div>
         {#if ed.error}<div class="notice bad" role="alert"><div>{ed.error}</div></div>{/if}
         {#if ed.loading}<p class="muted" role="status">Loading…</p>
         {:else if !ed.projects.length}
@@ -186,7 +187,7 @@
 <style>
   .gate { max-width: 560px; margin: 48px auto; padding: 0 var(--pad); display: grid; gap: var(--s3); }
   .ve { width: 100%; max-width: 1440px; margin: 0 auto; padding: 16px 24px 32px; display: grid; gap: 12px; align-content: start; min-width: 0; }
-  .top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; } .top h1 { margin: 0; font-size: 20px; }
+  .top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; } .head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; } .top h1 { margin: 0; font-size: 20px; }
   .ttl { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1 1 280px; }
   .back { display: inline-flex; align-items: center; gap: 2px; font-size: 13px; color: var(--fg-muted); text-decoration: none; padding: 2px 6px 2px 2px; border-radius: var(--radius-sm); flex: none; } .back:hover { color: var(--fg); background: var(--hover); text-decoration: none; }
   .back:focus-visible { outline: 2px solid var(--accent); } .fl { display: grid; transform: rotate(180deg); }

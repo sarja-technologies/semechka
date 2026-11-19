@@ -35,6 +35,13 @@ registerSource({
     if (!app.me) return [];
     const out: Command[] = [];
     for (const n of primaryNav(app.me.ui)) out.push({ id: `go:${n.id}`, group: 'Go to', label: n.label, run: () => goto(n.href) });
+    const ops = app.me.ui?.operations ?? {};
+    if (ops.image?.enabled || ops.video?.enabled || ops.openjutsu?.enabled) {
+      out.push({ id: 'go:exp:studio', group: 'Experiments', label: 'OpenJutsu Studio', keywords: 'studio pictures videos replace', run: () => goto('/openjutsu') });
+    }
+    if (ops.editor?.enabled) {
+      out.push({ id: 'go:exp:editor', group: 'Experiments', label: 'Video Editor', keywords: 'timeline cut trim crop export', run: () => goto('/editor') });
+    }
     for (const n of secondaryNav(app.me.ui)) out.push({ id: `go:${n.id}`, group: 'Go to', label: n.label, run: () => goto(n.href) });
     out.push({ id: 'go:account', group: 'Go to', label: 'Account and security', keywords: 'password mfa two-factor sessions', run: () => goto('/account') });
     if (can('admin.overview')) {

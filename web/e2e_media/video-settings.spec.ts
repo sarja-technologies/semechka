@@ -49,23 +49,25 @@ test('1 no permanently visible Duration strip beneath composer; video settings o
   await expect(panel.getByRole('radiogroup', { name: /Duration/i })).toHaveCount(0);
   await expect(panel.locator('input[type="range"]')).toHaveCount(0);
 
-  // Primary controls: Quality, Aspect ratio, Resolution, Enhance to 2K
+  // Primary controls: Quality, Aspect ratio, Resolution (Enhance to 2K is inside collapsed Advanced)
   await expect(panel.getByTestId('res-quality')).toHaveValue('1080p');
   await expect(panel.getByTestId('res-aspect')).toHaveValue('16:9');
   await expect(panel.getByTestId('video-resolution')).toBeVisible();
-  await expect(panel.getByTestId('res-2k')).not.toBeChecked();
 
   // Advanced section exists and is collapsed by default
   const adv = panel.getByTestId('video-advanced');
   await expect(adv).toBeVisible();
   await expect(adv).not.toHaveAttribute('open', '');
+  await expect(panel.getByTestId('res-2k')).toBeHidden();
   await expect(panel.getByTestId('video-steps')).toBeHidden();
   await expect(panel.getByTestId('video-guidance')).toBeHidden();
   await expect(panel.getByTestId('video-seed')).toBeHidden();
 
-  // Expanding Advanced reveals technical controls supported by Fake Wide (steps, guidance, seed; no negative prompt, no fps)
+  // Expanding Advanced reveals Enhance to 2K and technical controls supported by Fake Wide
   await adv.locator('summary').click();
   await expect(adv).toHaveAttribute('open', '');
+  await expect(panel.getByTestId('res-2k')).toBeVisible();
+  await expect(panel.getByTestId('res-2k')).not.toBeChecked();
   await expect(panel.getByTestId('video-steps')).toBeVisible();
   await expect(panel.getByTestId('video-guidance')).toBeVisible();
   await expect(panel.getByTestId('video-seed')).toBeVisible();
@@ -86,12 +88,12 @@ test('2 settings are model-aware and persist across normal navigation and reload
   await expect(panel.getByTestId('duration-note')).toContainText('Will make 3.04 s');
   await panel.getByTestId('res-quality').selectOption('768p');
   await panel.getByTestId('res-aspect').selectOption('4:3');
-  await panel.getByTestId('res-2k').check();
   await panel.getByTestId('video-advanced').locator('summary').click();
+  await panel.getByTestId('res-2k').check();
   await panel.getByTestId('video-steps').fill('16');
   await panel.getByTestId('video-guidance').fill('3.5');
   await panel.getByTestId('video-seed').fill('4242');
-  await expect(panel.getByTestId('video-advanced-count')).toContainText('3 set');
+  await expect(panel.getByTestId('video-advanced-count')).toContainText('4 set');
 
   // Switch to Fake Clip (no 4:3 support; HAS negative_prompt and configurable fps; shorter max duration 3.06 s)
   await pickVideoModel(page, /Fake Clip/);
@@ -118,8 +120,8 @@ test('2 settings are model-aware and persist across normal navigation and reload
 
   await expect(panel.getByTestId('duration-input')).toHaveValue('3.04');
   await expect(panel.getByTestId('res-quality')).toHaveValue('768p');
-  await expect(panel.getByTestId('res-2k')).toBeChecked();
   await panel.getByTestId('video-advanced').locator('summary').click();
+  await expect(panel.getByTestId('res-2k')).toBeChecked();
   await expect(panel.getByTestId('video-steps')).toHaveValue('16');
   await expect(panel.getByTestId('video-guidance')).toHaveValue('3.5');
   await expect(panel.getByTestId('video-seed')).toHaveValue('4242');
@@ -130,6 +132,7 @@ test('2 settings are model-aware and persist across normal navigation and reload
   await pickVideoModel(page, /Fake Wide/);
   await settingsBtn(page).click();
   await expect(panel.getByTestId('res-quality')).toHaveValue('768p');
+  await panel.getByTestId('video-advanced').locator('summary').click();
   await expect(panel.getByTestId('res-2k')).toBeChecked();
 });
 
@@ -144,8 +147,8 @@ test('3 generation actually sends and applies selected duration, quality, aspect
   await panel.getByTestId('duration-input').blur();
   await panel.getByTestId('res-quality').selectOption('768p');
   await panel.getByTestId('res-aspect').selectOption('16:9');
-  if (await panel.getByTestId('res-2k').isChecked()) await panel.getByTestId('res-2k').uncheck();
   await panel.getByTestId('video-advanced').locator('summary').click();
+  if (await panel.getByTestId('res-2k').isChecked()) await panel.getByTestId('res-2k').uncheck();
   await panel.getByTestId('video-steps').fill('12');
   await panel.getByTestId('video-guidance').fill('2.5');
   await panel.getByTestId('video-seed').fill('777');
