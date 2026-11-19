@@ -487,28 +487,26 @@ async def export_project(pid: str, body: ExportIn, ctx: Ctx = Depends(current)):
     return media_lib.task_out(t)
 
 
-async def _enhance_export_2k(st, t: media_lib.EditTask, backend_id: str, src: Path, tmp: Path, mult: float) -> Path:
-    """Run SeedVR2 GPU video enhancement for an editor export with live EditTask progress & cancellation."""
+async def _enhance_one_2k_segment(
+    st,
+    t: media_lib.EditTask,
+    ad,
+    inputs: dict[str, object],
+    seg_path: Path,
+    dest_path: Path,
+    seg_idx: int,
+    seg_count: int,
+) -> Path:
     from ..adapters import AdapterError
 
-    with st.db.session() as s:
-        b = s.get(Backend, backend_id)
-        if b is None:
-            raise MediaError(503, "no_upscaler", "The media engine is no longer available.")
-        up = media_post.video_upscaler(st, s, backend_id)
-    if up is None:
-        raise MediaError(503, "no_upscaler", "SeedVR2 video upscaler is not ready on the media engine.")
-    ad = media_svc.adapter_for(b, st)
-    inputs: dict[str, object] = {"seed": 0}
-    if up["scale"]:
-        inputs["scale"] = round(max(1.0, min(float(mult), float(up["max_scale"]))), 3)
-    elif mult > 2.0:
-        raise MediaError(422, "scale_limit", "The video upscaler can only enlarge up to 2x.")
+    part_tag = f" (part {seg_idx + 1}/{seg_count})" if seg_count > 1 else ""
+    base_p = 0.50 + (seg_idx / seg_count) * 0.44
+    span_p = 0.44 / seg_count
 
-    t.stage = "Uploading rendered video to GPU upscaler…"
-    with open(src, "rb") as fh:
-        vid = await ad.media_upload(fh, "video/mp4", "studio-export-2k.mp4")
-    remote = await ad.media_submit_profile(media_post.VIDEO_PROFILE, {**inputs, "video": vid}, f"ex2k_{t.id}")
+    t.stage = f"Uploading video{part_tag} to GPU upscaler…"
+    with open(seg_path, "rb") as fh:
+        vid = await ad.media_upload(fh, "video/mp4", f"studio-export-2k-{seg_idx}.mp4")
+    remote = await ad.media_submit_profile(media_post.VIDEO_PROFILE, {**inputs, "video": vid}, f"ex2k_{t.id}_{seg_idx}")
     t0 = time.monotonic()
     outputs = None
     try:
@@ -521,14 +519,14 @@ async def _enhance_export_2k(st, t: media_lib.EditTask, backend_id: str, src: Pa
             status = r.get("status")
             if status == "queued":
                 qpos = r.get("queue_position")
-                t.stage = f"Waiting for GPU for 2K enhancement{f' (position {qpos})' if qpos else ''}…"
+                t.stage = f"Waiting for GPU for 2K enhancement{part_tag}{f' (position {qpos})' if qpos else ''}…"
             elif status == "running":
                 p = r.get("progress")
                 if isinstance(p, (int, float)) and p >= 0:
-                    t.progress = max(t.progress, min(0.93, 0.50 + float(p) * 0.43))
-                    t.stage = f"Enhancing to 2K with SeedVR2 on GPU ({int(p * 100)}%)…"
+                    t.progress = max(t.progress, min(0.94, base_p + float(p) * span_p))
+                    t.stage = f"Enhancing to 2K with SeedVR2 on GPU{part_tag} ({int(p * 100)}%)…"
                 else:
-                    t.stage = "Enhancing to 2K with SeedVR2 on GPU…"
+                    t.stage = f"Enhancing to 2K with SeedVR2 on GPU{part_tag}…"
             elif status == "completed":
                 outputs = r.get("outputs") or []
                 break
@@ -541,14 +539,82 @@ async def _enhance_export_2k(st, t: media_lib.EditTask, backend_id: str, src: Pa
             await asyncio.sleep(media_post.POLL_S)
         if not outputs:
             raise MediaError(502, "enhance_empty", "SeedVR2 finished without returning a video.")
-        t.stage = "Downloading 2K enhanced video…"
-        t.progress = max(t.progress, 0.94)
-        dest = tmp / "enhanced_raw.mp4"
-        await ad.media_fetch_to(outputs[-1]["ref"], dest, media_svc.MAX_BYTES["video"])
-        return dest
+        t.stage = f"Downloading 2K enhanced video{part_tag}…"
+        await ad.media_fetch_to(outputs[-1]["ref"], dest_path, media_svc.MAX_BYTES["video"])
+        t.progress = max(t.progress, min(0.94, base_p + span_p))
+        return dest_path
     finally:
         for o in outputs or []:
             await media_svc._discard(ad, o)
+
+
+async def _enhance_export_2k(
+    st,
+    t: media_lib.EditTask,
+    backend_id: str,
+    src: Path,
+    tmp: Path,
+    mult: float,
+    total_dur: float,
+    ff: str,
+) -> Path:
+    """Run SeedVR2 GPU video enhancement for an editor export.
+    Automatically splits timelines longer than 2.4s into 2.0s segments (~48–60 frames) so SeedVR2's
+    float32 frame buffers never exceed INT32_MAX CUDA tensor indexing or unified memory on DGX Spark."""
+    with st.db.session() as s:
+        b = s.get(Backend, backend_id)
+        if b is None:
+            raise MediaError(503, "no_upscaler", "The media engine is no longer available.")
+        up = media_post.video_upscaler(st, s, backend_id)
+    if up is None:
+        raise MediaError(503, "no_upscaler", "SeedVR2 video upscaler is not ready on the media engine.")
+    ad = media_svc.adapter_for(b, st)
+    inputs: dict[str, object] = {"seed": 0}
+    if up.get("chunking"):
+        inputs["chunking"] = "on"
+    if up["scale"]:
+        inputs["scale"] = round(max(1.0, min(float(mult), float(up["max_scale"]))), 3)
+    elif mult > 2.0:
+        raise MediaError(422, "scale_limit", "The video upscaler can only enlarge up to 2x.")
+
+    CHUNK_S = 2.0
+    if total_dur <= 2.4:
+        return await _enhance_one_2k_segment(st, t, ad, inputs, src, tmp / "enhanced_raw.mp4", 0, 1)
+
+    # Split into exact CHUNK_S video-only segments (audio is re-muxed from unbroken `src` afterward by fit_file)
+    starts: list[tuple[float, float]] = []
+    cur = 0.0
+    while cur < total_dur - 0.08:
+        dur = min(CHUNK_S, total_dur - cur)
+        if total_dur - (cur + dur) < 0.45:
+            dur = total_dur - cur
+        starts.append((round(cur, 3), round(dur, 3)))
+        cur += dur
+
+    enhanced_parts: list[Path] = []
+    for idx, (st_s, dur_s) in enumerate(starts):
+        seg_in = tmp / f"seg_in_{idx}.mp4"
+        seg_cmd = [
+            ff, *media_lib._IN,
+            "-ss", f"{st_s:.3f}", "-t", f"{dur_s:.3f}", "-i", f"file:{src}",
+            "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p",
+            "-y", str(seg_in),
+        ]
+        code, err = await media_lib.run(seg_cmd, timeout=180, cancel=t.cancel)
+        if code != 0 or not seg_in.exists() or seg_in.stat().st_size == 0:
+            raise MediaError(500, "segment_failed", f"Could not prepare segment {idx + 1} for 2K enhancement.")
+        seg_out = tmp / f"seg_2k_{idx}.mp4"
+        await _enhance_one_2k_segment(st, t, ad, inputs, seg_in, seg_out, idx, len(starts))
+        enhanced_parts.append(seg_out)
+
+    concat_list = tmp / "concat_2k.txt"
+    concat_list.write_text("".join(f"file '{p.name}'\n" for p in enhanced_parts), encoding="utf-8")
+    merged = tmp / "enhanced_raw.mp4"
+    cat_cmd = [ff, "-nostdin", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(concat_list), "-c", "copy", "-y", str(merged)]
+    code, err = await media_lib.run(cat_cmd, timeout=180, cancel=t.cancel)
+    if code != 0 or not merged.exists() or merged.stat().st_size == 0:
+        raise MediaError(500, "concat_failed", "Could not assemble 2K enhanced segments.")
+    return merged
 
 
 async def _run_export(
@@ -605,7 +671,7 @@ async def _run_export(
                     ar = plan["w"] / plan["h"]
                     tw, th = (er._even(1440 * ar), 1440) if ar >= 1 else (1440, er._even(1440 / ar))
                     mult = max(tw / plan["w"], th / plan["h"])
-                    up_path = await _enhance_export_2k(st, t, upscale_bid, out, tmp, mult)
+                    up_path = await _enhance_export_2k(st, t, upscale_bid, out, tmp, mult, total, ff)
                     t.stage = f"Muxing audio & fitting 2K ({tw}×{th})…"
                     t.progress = max(t.progress, 0.96)
                     orig_pr = await media_post.probe_file(out)

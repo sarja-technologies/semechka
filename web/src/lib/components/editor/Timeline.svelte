@@ -458,9 +458,16 @@
   .lbl .d { font-weight: 400; font-size: 10.5px; opacity: 0.85; font-variant-numeric: tabular-nums; flex: none; }
   .it-txt { font-size: 11.5px; font-weight: 500; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
 
-  .tr-pill { all: unset; position: absolute; top: 50%; transform: translate(-50%, -50%); z-index: 5; min-width: 18px; height: 18px; padding: 0 5px; display: inline-flex; align-items: center; justify-content: center; font-size: 9.5px; font-weight: 700; border-radius: 999px; background: var(--surface); color: var(--fg-muted); border: 1px solid var(--border-strong); cursor: pointer; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35); }
+  .tr-pill { all: unset; position: absolute; top: 13px; transform: translate(-50%, -50%); z-index: 5; min-width: 18px; height: 16px; padding: 0 5px; display: inline-flex; align-items: center; justify-content: center; font-size: 9px; font-weight: 700; border-radius: 999px; background: var(--surface); color: var(--fg-muted); border: 1px solid var(--border-strong); cursor: pointer; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35); }
   .tr-pill:hover { color: var(--fg); border-color: var(--accent); }
   .tr-pill.on { background: var(--accent); color: #fff; border-color: transparent; }
+
+  @media (max-height: 850px) {
+    .h-lane.txt, .lane.txt { height: 30px; }
+    .h-lane.v2, .lane.v2 { height: 34px; }
+    .h-lane.v1, .lane.v1 { height: 52px; }
+    .h-lane.aud, .lane.aud { height: 30px; }
+  }
 
   .h { position: absolute; top: 0; bottom: 0; width: 9px; background: var(--accent); opacity: 0.92; cursor: ew-resize; touch-action: none; }
   .h.in { left: 0; }

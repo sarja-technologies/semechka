@@ -193,8 +193,10 @@ def video_upscaler(st, s, backend_id: str) -> dict | None:
     for m in s.execute(select(Model).where(Model.backend_id == backend_id)).scalars():
         prof = ((m.meta or {}).get("media") or {}).get("profile")
         if prof and prof.get("id") == VIDEO_PROFILE and prof.get("ready") and m.real_id.endswith(VIDEO_PROFILE):
-            sc = ((prof.get("inputs_schema") or {}).get("scale")) or {}
-            return {"profile": VIDEO_PROFILE, "scale": bool(sc), "max_scale": float(sc.get("max") or 2.0)}
+            schema = prof.get("inputs_schema") or {}
+            sc = schema.get("scale") or {}
+            ck = schema.get("chunking") or {}
+            return {"profile": VIDEO_PROFILE, "scale": bool(sc), "max_scale": float(sc.get("max") or 2.0), "chunking": bool(ck)}
     return None
 
 
@@ -467,7 +469,9 @@ async def _enhance_video(st, job_id: str, backend_id: str, src: Path, tmp: Path,
     if up is None:
         raise _EnhanceFailed("The engine has no video upscaler ready.")
     ad = media_svc.adapter_for(b, st)
-    inputs = {"seed": 0}
+    inputs: dict[str, object] = {"seed": 0}
+    if up.get("chunking"):
+        inputs["chunking"] = "on"
     if up["scale"]:
         inputs["scale"] = max(1.0, min(float(mult), up["max_scale"]))
     elif mult > 2.0:

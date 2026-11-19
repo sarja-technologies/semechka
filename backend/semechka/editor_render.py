@@ -392,11 +392,32 @@ def _visual_chain(in_idx: int, c: dict, W: int, H: int, F: int, fit: str, bg: st
     ]
 
 
+@functools.lru_cache(maxsize=4)
+def _is_ffmpeg6(ff: str) -> bool:
+    """FFmpeg 6.x drawtext passes character count instead of UTF-8 byte count to HarfBuzz, truncating 1 trailing byte per multi-byte UTF-8 codepoint."""
+    try:
+        out = subprocess.run([ff, "-version"], capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL).stdout
+        return "ffmpeg version 6." in (out or "")
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _prepare_drawtext_content(text: str, ff: str) -> str:
+    if not _is_ffmpeg6(ff):
+        return text
+    lines = text.split("\n")
+    fixed = []
+    for line in lines:
+        extra = len(line.encode("utf-8")) - len(line)
+        fixed.append(line + (" " * extra if extra > 0 else ""))
+    return "\n".join(fixed)
+
+
 def _drawtext_filter(tx: dict, text_file: Path, W: int, H: int) -> str:
     """Build one safe FFmpeg drawtext filter string with real font, alignment, position, and entrance/exit animation."""
     fsize = max(12, int(round(tx["size"] * H / 720.0)))
     font_path = resolve_font(tx["font"], tx["weight"])
-    parts = [f"textfile='{_ff_escape_path(text_file)}'"]
+    parts = [f"textfile='{_ff_escape_path(text_file)}'", "expansion=none"]
     if font_path:
         parts.append(f"fontfile='{_ff_escape_path(Path(font_path))}'")
     parts += [f"fontsize={fsize}", f"fontcolor={tx['color']}"]
@@ -573,7 +594,7 @@ def build_command(ff: str, plan: dict, paths: dict[str, Path], req, out: Path, t
         dt_filters: list[str] = []
         for idx, tx in enumerate(texts):
             tf = text_dir / f"text_{idx}.txt"
-            tf.write_text(tx["text"], encoding="utf-8")
+            tf.write_text(_prepare_drawtext_content(tx["text"], ff), encoding="utf-8")
             dt_filters.append(_drawtext_filter(tx, tf, W, H))
         fg.append(f"[{cur_v}]{','.join(dt_filters)},format=yuv420p[vout]")
     else:

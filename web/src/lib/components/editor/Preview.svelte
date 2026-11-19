@@ -255,11 +255,13 @@
     untrack(() => paint());
   });
 
-  // Playback clock is anchored to wall time (not summed per-frame deltas), so a slow paint/decode frame never slows the timeline down.
+  // Playback clock is anchored to wall time (not summed per-frame deltas), with a 40ms interval fallback alongside rAF
+  // so headless/background tabs that throttle requestAnimationFrame still advance at accurate wall-clock speed.
   let playAnchorWall = 0;
   let playAnchorT = 0;
-  function tick(now: number) {
-    raf = requestAnimationFrame(tick);
+  let playTimer: ReturnType<typeof setInterval> | null = null;
+
+  function advancePlayhead(now = performance.now()) {
     if (!ed.playing) {
       playAnchorWall = 0;
       return;
@@ -278,12 +280,20 @@
     paint();
   }
 
+  function tick(now: number) {
+    raf = requestAnimationFrame(tick);
+    if (ed.playing) advancePlayhead(now);
+  }
+
   $effect(() => {
     if (ed.playing) {
       if (ed.t >= ed.total - 0.02) ed.t = 0;
-      playAnchorWall = 0;
+      playAnchorWall = performance.now();
+      playAnchorT = ed.t;
+      if (!playTimer) playTimer = setInterval(() => advancePlayhead(performance.now()), 40);
       untrack(() => paint());
     } else {
+      if (playTimer) { clearInterval(playTimer); playTimer = null; }
       playAnchorWall = 0;
       for (const v of videoPool.values()) if (!v.paused) v.pause();
       for (const a of audioPool.values()) if (!a.paused) a.pause();
@@ -294,6 +304,7 @@
     raf = requestAnimationFrame(tick);
     return () => {
       cancelAnimationFrame(raf);
+      if (playTimer) { clearInterval(playTimer); playTimer = null; }
       for (const v of videoPool.values()) { v.pause(); v.src = ''; }
       for (const a of audioPool.values()) { a.pause(); a.src = ''; }
       videoPool.clear();
@@ -303,7 +314,13 @@
   });
 
   const step = (d: number) => { ed.playing = false; ed.t = Math.max(0, Math.min(ed.total, ed.t + d)); };
-  const toggle = () => { if (ed.total > 0) ed.playing = !ed.playing; };
+  const toggle = () => {
+    if (ed.total <= 0) return;
+    if (ed.playing && playAnchorWall) {
+      ed.t = Math.min(ed.total, playAnchorT + (performance.now() - playAnchorWall) / 1000);
+    }
+    ed.playing = !ed.playing;
+  };
 </script>
 
 <div class="pv" data-testid="studio-preview-wrap">

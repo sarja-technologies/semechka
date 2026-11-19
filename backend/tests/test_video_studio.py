@@ -429,3 +429,60 @@ def test_v1_opacity_and_short_clip_transition_clamp_parity(media_samples, tmp_pa
     assert (w, h) == (640, 360) and abs(dur - 3.58) < 0.3
 
 
+@pytest.mark.asyncio
+async def test_chunked_2k_export_splits_and_concatenates_long_timelines(st, media_samples, tmp_path, monkeypatch):
+    """Long timelines (> 2.4s) are split into <= 2.0s segments for SeedVR2 2K enhancement and reassembled cleanly."""
+    from semechka import media_lib, media_post
+    from semechka.models import Backend
+    from semechka.routers import editor as ed_router
+
+    src = tmp_path / "long_base.mp4"
+    src.write_bytes(
+        ff(
+            "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=4.5",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=4.5",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+            out=src,
+        )
+    )
+    uploaded_segments: list[str] = []
+    submitted_inputs: list[dict] = []
+
+    class FakeUpscaleAdapter:
+        async def media_upload(self, fh, mime, name):
+            data = fh.read()
+            p = tmp_path / f"up_{len(uploaded_segments)}.mp4"
+            p.write_bytes(data)
+            uploaded_segments.append(str(p))
+            return p.name
+
+        async def media_submit_profile(self, profile, inputs, key):
+            submitted_inputs.append(dict(inputs))
+            return f"rem_{len(submitted_inputs) - 1}"
+
+        async def media_status(self, remote_id):
+            idx = int(remote_id.split("_")[1])
+            return {"status": "completed", "progress": 1.0, "outputs": [{"ref": uploaded_segments[idx], "discard_id": remote_id}]}
+
+        async def media_fetch_to(self, ref, dest, cap):
+            # Simulate SeedVR2 2x upscale of the segment
+            ff("-i", ref, "-vf", "scale=1280:720", "-c:v", "libx264", "-pix_fmt", "yuv420p", out=dest)
+
+        async def media_discard(self, *a, **kw):
+            pass
+
+    with st.db.session(write=True) as s:
+        b = Backend(id="b_2k_test", name="Spark2K", adapter="sarness", base_url="http://127.0.0.1:9", enabled=True)
+        s.add(b)
+    monkeypatch.setattr(media_post, "video_upscaler", lambda _st, _s, _bid: {"profile": media_post.VIDEO_PROFILE, "scale": True, "max_scale": 4.0, "chunking": True})
+    monkeypatch.setattr("semechka.media_svc.adapter_for", lambda _b, _st: FakeUpscaleAdapter())
+
+    t = media_lib.EditTask(id="ex_chunk2k", user_id="u1", source="ep_1", kind="video", mode="reencode")
+    merged = await ed_router._enhance_export_2k(st, t, "b_2k_test", src, tmp_path, 2.0, 4.5, media_lib.ffbin("ffmpeg"))
+    assert len(submitted_inputs) == 3  # 4.5s split into 2.0s + 2.0s + 0.5s
+    assert all(inp.get("chunking") == "on" and inp.get("scale") == 2.0 for inp in submitted_inputs)
+    w, h, dur, _ = probe(merged.read_bytes(), tmp_path)
+    assert (w, h) == (1280, 720) and abs(dur - 4.5) < 0.35
+
+
+
