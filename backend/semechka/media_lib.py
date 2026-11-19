@@ -34,7 +34,8 @@ log = logging.getLogger("semechka.media_lib")
 
 IMAGE_EXT = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif"}
 VIDEO_EXT = {"video/mp4": "mp4", "video/quicktime": "mov", "video/webm": "webm", "video/x-matroska": "mkv", "video/x-msvideo": "avi"}
-SERVE_MIME = {**IMAGE_EXT, **VIDEO_EXT}
+AUDIO_EXT = {"audio/mpeg": "mp3", "audio/wav": "wav", "audio/x-wav": "wav", "audio/mp4": "m4a", "audio/ogg": "ogg", "audio/flac": "flac"}
+SERVE_MIME = {**IMAGE_EXT, **VIDEO_EXT, **AUDIO_EXT}
 EPHEMERAL_UPLOAD_MAX = 256 * 1024 * 1024
 ORIGINS = ("upload", "edit", "prepared", "export", "adjusted", "scaled", "upscaled", "composited")  # prepared: made for an OpenJutsu Studio run; export: a result scaled to a requested size
 # Imajutsu (docs/IMAJUTSU_BACKEND.md): adjusted = photographic adjustments of a picture (no model); scaled = Lanczos resize (never presented as AI);
@@ -166,6 +167,8 @@ def sniff(head: bytes) -> Sniffed:
         brand = head[8:12]
         if brand in (b"heic", b"heix", b"hevc", b"mif1", b"msf1", b"avif", b"avis"):
             raise MediaError(415, "unsupported_type", "HEIC and AVIF pictures are not supported. Export the picture as JPEG or PNG.")
+        if brand in (b"M4A ", b"M4B "):
+            return Sniffed("audio", "audio/mp4", "mov,mp4,m4a,3gp,3g2,mj2")
         return Sniffed("video", "video/quicktime" if brand == b"qt  " else "video/mp4", "mov,mp4,m4a,3gp,3g2,mj2")
     if head[4:8] in (b"moov", b"mdat", b"free", b"wide", b"skip"):
         return Sniffed("video", "video/quicktime", "mov,mp4,m4a,3gp,3g2,mj2")
@@ -173,12 +176,21 @@ def sniff(head: bytes) -> Sniffed:
         return Sniffed("video", "video/webm" if b"webm" in head[:64] else "video/x-matroska", "matroska,webm")
     if head[:4] == b"RIFF" and head[8:12] == b"AVI ":
         return Sniffed("video", "video/x-msvideo", "avi")
-    raise MediaError(415, "unsupported_type", "This file type is not supported. Use PNG, JPEG, WebP or GIF pictures, or MP4, MOV, WebM, MKV or AVI videos.")
+    if head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+        return Sniffed("audio", "audio/wav", "wav")
+    if head[:4] == b"fLaC":
+        return Sniffed("audio", "audio/flac", "flac")
+    if head[:4] == b"OggS":
+        return Sniffed("audio", "audio/ogg", "ogg")
+    if head[:3] == b"ID3" or (len(head) >= 2 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0):
+        return Sniffed("audio", "audio/mpeg", "mp3")
+    raise MediaError(415, "unsupported_type", "This file type is not supported. Use PNG, JPEG, WebP or GIF pictures, MP4, MOV, WebM, MKV or AVI videos, or WAV, MP3, M4A, OGG or FLAC audio.")
 
 
 def default_demuxer(mime: str) -> str:
     return {"image/png": "png_pipe", "image/jpeg": "jpeg_pipe", "image/webp": "webp_pipe", "image/gif": "gif", "video/webm": "matroska,webm",
-            "video/x-matroska": "matroska,webm", "video/x-msvideo": "avi"}.get(mime, "mov,mp4,m4a,3gp,3g2,mj2")
+            "video/x-matroska": "matroska,webm", "video/x-msvideo": "avi", "audio/wav": "wav", "audio/x-wav": "wav",
+            "audio/mpeg": "mp3", "audio/ogg": "ogg", "audio/flac": "flac", "audio/mp4": "mov,mp4,m4a,3gp,3g2,mj2"}.get(mime, "mov,mp4,m4a,3gp,3g2,mj2")
 
 
 def exif_orientation(head: bytes) -> int:
@@ -252,8 +264,22 @@ async def probe(path: Path, sn: Sniffed, head: bytes) -> Probe:
     except ValueError:
         raise MediaError(422, "unreadable", "This file could not be read.") from None
     streams = d.get("streams") or []
+    a_stream = next((s for s in streams if s.get("codec_type") == "audio"), None)
     v = next((s for s in streams if s.get("codec_type") == "video" and not (s.get("disposition") or {}).get("attached_pic")), None) \
         or next((s for s in streams if s.get("codec_type") == "video"), None)
+    if sn.kind == "audio":
+        if a_stream is None:
+            raise MediaError(422, "no_audio", "This file has no audio track.")
+        dur = None
+        for src in (a_stream.get("duration"), (d.get("format") or {}).get("duration")):
+            with contextlib.suppress(TypeError, ValueError):
+                dur = float(src)
+                break
+        if not dur or dur <= 0:
+            raise MediaError(422, "unreadable", "The length of this audio file could not be determined.")
+        if dur > 6 * 3600:
+            raise MediaError(422, "too_long", "Audio files longer than six hours are not supported.")
+        return Probe("audio", sn.mime, sn.demuxer, 0, 0, round(dur, 3), None, None, a_stream.get("codec_name"), 1, True, 0)
     if v is None:
         raise MediaError(422, "no_video", "This file has no picture in it." if sn.kind == "image" else "This file has no video track (it may be audio only).")
     w, h = int(v.get("width") or 0), int(v.get("height") or 0)
@@ -401,13 +427,13 @@ def is_chunked(st, a: MediaAsset) -> bool:
 
 
 def display_name(meta: dict, kind: str, aid: str) -> str:
-    return meta.get("name") or f"{'Picture' if kind == 'image' else 'Video'} {aid[-6:]}"
+    return meta.get("name") or f"{'Picture' if kind == 'image' else 'Audio' if kind == 'audio' else 'Video'} {aid[-6:]}"
 
 
 def clean_name(name: str | None, kind: str) -> str:
     n = os.path.basename((name or "").replace("\\", "/")).strip()
     n = re.sub(r"[\x00-\x1f\x7f]", "", n)[:120]
-    return n or ("picture" if kind == "image" else "video")
+    return n or ("picture" if kind == "image" else "audio" if kind == "audio" else "video")
 
 
 def new_asset_id() -> str:
@@ -474,7 +500,7 @@ async def ingest(st, *, user_id: str, name: str, body: AsyncIterator[bytes], dec
             if size == 0:
                 raise MediaError(422, "empty", "The file is empty.")
             sn = sniff(head)
-            if sn.kind == "video" or have_ffmpeg:
+            if sn.kind in ("video", "audio") or have_ffmpeg:
                 pr = await probe(raw, sn, head)
             else:  # pictures stay usable on a server without ffmpeg: size from the header
                 from .attachments_svc import image_size
@@ -483,7 +509,7 @@ async def ingest(st, *, user_id: str, name: str, body: AsyncIterator[bytes], dec
                     raise MediaError(422, "unreadable", "The picture size could not be determined.")
                 pr = Probe("image", sn.mime, sn.demuxer, int(w), int(h), orientation=exif_orientation(head) if sn.mime == "image/jpeg" else 1)
             thumb = tmp / "thumb.jpg"
-            has_thumb = await make_thumb(st, pr, raw, thumb)
+            has_thumb = False if pr.kind == "audio" else await make_thumb(st, pr, raw, thumb)
             return await _store(st, user_id=user_id, name=clean_name(name, pr.kind), pr=pr, src=raw, size=size, thumb=thumb if has_thumb else None,
                                 ephemeral=ephemeral, expires_at=expires_at, origin=origin, extra=extra_meta or {})
     except MediaError:

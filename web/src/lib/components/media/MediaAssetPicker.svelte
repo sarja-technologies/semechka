@@ -7,23 +7,28 @@
   import { fmtSize, listAssets, type Asset } from '$lib/media/assets';
 
   let { open = $bindable(false), onpick, accept = 'any', title = 'Add from your Library' }:
-    { open: boolean; onpick: (assets: Asset[]) => void; accept?: 'any' | 'image' | 'video'; title?: string } = $props();
+    { open: boolean; onpick: (assets: Asset[]) => void; accept?: 'any' | 'image' | 'video' | 'audio' | 'studio'; title?: string } = $props();
 
   type F = { id: string; label: string; kind?: string; origin?: string };
   const FILTERS: F[] = [{ id: 'all', label: 'All' }, { id: 'video', label: 'Videos', kind: 'video' }, { id: 'image', label: 'Pictures', kind: 'image' },
+    { id: 'audio', label: 'Audio', kind: 'audio' },
     { id: 'upload', label: 'Uploaded', origin: 'upload' }, { id: 'edit', label: 'Edited', origin: 'edit' }, { id: 'generated', label: 'Generated', origin: 'generated' }];
   let filter = $state('all'), items = $state<Asset[]>([]), loading = $state(false), more = $state(true), error = $state(''), chosen = $state<Asset[]>([]), dlg: HTMLDivElement | undefined = $state();
   let opener: Element | null = null;
   const f = $derived(FILTERS.find((x) => x.id === filter)!);
-  // pictures and videos only: sounds and 3D meshes from Experimental tools are not sources for these flows
-  const shown = $derived(accept === 'any' ? items.filter((a) => a.kind === 'image' || a.kind === 'video') : items.filter((a) => a.kind === accept));
+  const allowedKinds = $derived(
+    accept === 'studio' ? ['image', 'video', 'audio'] :
+    accept === 'any' ? ['image', 'video'] : [accept]
+  );
+  const shown = $derived(items.filter((a) => allowedKinds.includes(a.kind)));
 
   async function load(reset: boolean) {
     if (loading) return;
     loading = true; error = '';
     try {
       const before = reset ? undefined : items[items.length - 1]?.created_at;
-      const got = await listAssets({ kind: accept !== 'any' ? accept : f.kind, origin: f.origin, before, limit: 40 });
+      const reqKind = accept !== 'any' && accept !== 'studio' ? accept : f.kind;
+      const got = await listAssets({ kind: reqKind, origin: f.origin, before, limit: 40 });
       items = reset ? got : [...items, ...got]; more = got.length >= 40;
     } catch (e) { error = errText(e); } finally { loading = false; }
   }
@@ -51,7 +56,7 @@
     <header><h3>{title}</h3><button type="button" class="x" aria-label="Close" onclick={() => (open = false)}><Icon name="x" size={16} /></button></header>
     <div class="fl" role="radiogroup" aria-label="Show">
       {#each FILTERS as x (x.id)}
-        {#if !(accept !== 'any' && x.kind && x.kind !== accept)}<button type="button" role="radio" aria-checked={filter === x.id} class:on={filter === x.id} onclick={() => setFilter(x.id)}>{x.label}</button>{/if}
+        {#if !x.kind || allowedKinds.includes(x.kind)}<button type="button" role="radio" aria-checked={filter === x.id} class:on={filter === x.id} onclick={() => setFilter(x.id)}>{x.label}</button>{/if}
       {/each}
     </div>
     <div class="body">

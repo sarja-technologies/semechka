@@ -96,4 +96,6 @@ export function precheck(file: File, maxMb: number): string | null {
   return null;
 }
 
+export const isAudio = (f: File) => /^audio\//.test(f.type) || /\.(mp3|wav|m4a|aac|ogg|oga|flac)$/i.test(f.name);
 export const isMedia = (f: File) => /^(image|video)\//.test(f.type) || /\.(png|jpe?g|webp|gif|mp4|m4v|mov|webm|mkv|avi)$/i.test(f.name);
+export const isStudioFile = (f: File) => isMedia(f) || isAudio(f);

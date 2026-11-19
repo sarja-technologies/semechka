@@ -1,0 +1,344 @@
+"""Phase 3 AI-Native Video Studio backend tests:
+- Audio file uploads (WAV/MP3) sniffed & probed as kind='audio'
+- Real FFmpeg multitrack composition export (image clips + video clips + xfade transitions + V2 overlay + animated drawtext + multitrack audio with fades)
+- Project-scoped media aggregation (AI-generated MediaJobs via project_id + imported media_ids)
+- Curated fonts endpoint and full v2 project persistence."""
+from __future__ import annotations
+
+import shutil
+import subprocess
+import time
+
+import pytest
+
+from . import fake_sarness as fs
+from .imajutsu_helpers import boot_images
+from .test_media_library import ff, probe, up, wait_edit
+
+pytestmark = pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="ffmpeg not installed")
+
+
+@pytest.fixture
+def api(app, st, sarness_url):
+    a = boot_images(app, st, sarness_url)
+    with a.c:
+        yield a
+
+
+@pytest.fixture(scope="module")
+def media_samples(tmp_path_factory):
+    d = tmp_path_factory.mktemp("studio")
+    vid1 = ff(
+        "-f", "lavfi", "-i", "color=c=#1b3a57:size=320x180:rate=24:duration=3",
+        "-f", "lavfi", "-i", "sine=frequency=330:duration=3",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+        out=d / "vid1.mp4",
+    )
+    vid2 = ff(
+        "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=2.5",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p",
+        out=d / "vid2.mp4",
+    )
+    img1 = ff(
+        "-f", "lavfi", "-i", "color=c=#c84b31:size=640x360:duration=1",
+        "-frames:v", "1",
+        out=d / "img1.png",
+    )
+    img2 = ff(
+        "-f", "lavfi", "-i", "color=c=#2ec4b6:size=320x320:duration=1",
+        "-frames:v", "1",
+        out=d / "overlay.png",
+    )
+    wav = ff(
+        "-f", "lavfi", "-i", "sine=frequency=523.25:duration=4",
+        "-c:a", "pcm_s16le",
+        out=d / "music.wav",
+    )
+    mp3 = ff(
+        "-f", "lavfi", "-i", "sine=frequency=659.25:duration=2.5",
+        "-c:a", "libmp3lame", "-b:a", "128k",
+        out=d / "bed.mp3",
+    )
+    return {"vid1": vid1, "vid2": vid2, "img1": img1, "img2": img2, "wav": wav, "mp3": mp3}
+
+
+def test_audio_upload_wav_and_mp3(api, media_samples):
+    r_wav = up(api, media_samples["wav"], "music.wav")
+    assert r_wav.status_code == 200, r_wav.text
+    aw = r_wav.json()
+    assert aw["kind"] == "audio"
+    assert aw["mime"] == "audio/wav"
+    assert abs((aw["duration"] or 0) - 4.0) < 0.25
+
+    r_mp3 = up(api, media_samples["mp3"], "bed.mp3")
+    assert r_mp3.status_code == 200, r_mp3.text
+    am = r_mp3.json()
+    assert am["kind"] == "audio"
+    assert am["mime"] == "audio/mpeg"
+    assert abs((am["duration"] or 0) - 2.5) < 0.35
+
+    # Audio content is streamable from the Library endpoint
+    dl = api.get(f"/api/media/assets/{aw['id']}/content")
+    assert dl.status_code == 200
+    assert dl.headers["content-type"].startswith("audio/wav")
+    assert len(dl.content) > 1000
+
+
+def test_editor_fonts_and_v2_project_persistence(api, media_samples):
+    fonts_r = api.get("/api/editor/fonts")
+    assert fonts_r.status_code == 200
+    fonts = fonts_r.json()["fonts"]
+    assert len(fonts) >= 4
+    assert {f["id"] for f in fonts} >= {"sans", "serif", "mono", "condensed", "display"}
+
+    img = up(api, media_samples["img1"], "img1.png").json()
+    wav = up(api, media_samples["wav"], "music.wav").json()
+    doc = {
+        "v": 2,
+        "canvas": {"aspect": "16:9", "fit": "contain", "fps": 24, "bg": "#101014"},
+        "volume": 1.1,
+        "media_ids": [img["id"], wav["id"]],
+        "export_preset": {"height": 720, "format": "mp4", "quality": "standard", "fps": 24, "enhance_2k": False},
+        "clips": [
+            {
+                "id": "c1",
+                "asset": img["id"],
+                "kind": "image",
+                "track": 0,
+                "start": 0,
+                "end": 3.0,
+                "scale": 1.15,
+                "x": 0.05,
+                "y": -0.05,
+                "label": "Hero Still",
+                "prompt": "red studio backdrop",
+                "model": "FLUX.2 Klein",
+            }
+        ],
+        "texts": [
+            {
+                "id": "t1",
+                "text": "Opening Title",
+                "start": 0.2,
+                "end": 2.6,
+                "font": "serif",
+                "size": 56,
+                "weight": "bold",
+                "color": "#ffffff",
+                "bg": "#000000",
+                "x": 0.5,
+                "y": 0.8,
+                "align": "center",
+                "anim_in": "slide_up",
+                "anim_out": "fade",
+                "anim_dur": 0.4,
+            }
+        ],
+        "audio_clips": [
+            {
+                "id": "a1",
+                "asset": wav["id"],
+                "label": "Music Bed",
+                "track": 0,
+                "at": 0.25,
+                "start": 0.0,
+                "end": 2.5,
+                "volume": 0.75,
+                "mute": False,
+                "fade_in": 0.3,
+                "fade_out": 0.4,
+            }
+        ],
+    }
+    p = api.post("/api/editor/projects", json={"title": "Studio v2", "doc": doc}).json()
+    assert p["clips"] == 1 and p["texts"] == 1 and p["audio_clips"] == 1
+    assert abs(p["duration"] - 3.0) < 0.01
+
+    reopened = api.get(f"/api/editor/projects/{p['id']}").json()
+    assert reopened["doc"]["clips"][0]["kind"] == "image"
+    assert reopened["doc"]["clips"][0]["prompt"] == "red studio backdrop"
+    assert reopened["doc"]["texts"][0]["text"] == "Opening Title"
+    assert reopened["doc"]["audio_clips"][0]["fade_in"] == 0.3
+    assert reopened["doc"]["export_preset"]["height"] == 720
+    assert reopened["doc"]["media_ids"] == [img["id"], wav["id"]]
+
+
+def test_project_media_aggregates_generated_jobs_and_imports(api, media_samples):
+    fs.STATE["worker_alive"] = True
+    p = api.post("/api/editor/projects", json={"title": "AI Project"}).json()
+    pid = p["id"]
+
+    # Generate an AI image scoped to this Video Studio project via Phase 2 queue
+    img_model = next(
+        m for m in api.get("/api/media/options", params={"kind": "image"}).json()["models"]
+        if "klein" in (m["alias"] + m["id"]).lower()
+    )
+    job_r = api.post(
+        "/api/media/jobs",
+        json={
+            "kind": "image",
+            "model_id": img_model["id"],
+            "prompt": "cinematic neon alley in rain",
+            "width": 512,
+            "height": 512,
+            "steps": 4,
+            "project_id": pid,
+            "origin": "studio",
+            "enqueue": True,
+        },
+    )
+    assert job_r.status_code == 200, job_r.text
+    jid = job_r.json()["id"]
+
+    # Step fake_sarness manual clock until the queued image job completes
+    for _ in range(10):
+        fs.advance(5)
+        q = api.get("/api/media/queue", params={"project_id": pid}).json()
+        if any(j["id"] == jid and j["status"] == "completed" for j in q["finished"]):
+            break
+    else:
+        pytest.fail(f"Project-scoped image job did not complete: {q}")
+
+    # Also upload an audio file and pin it in media_ids
+    wav = up(api, media_samples["wav"], "score.wav").json()
+    saved = api.put(
+        f"/api/editor/projects/{pid}",
+        json={"title": "AI Project", "doc": {**p["doc"], "media_ids": [wav["id"]]}, "version": p["version"]},
+    )
+    assert saved.status_code == 200
+
+    pm = api.get(f"/api/editor/projects/{pid}/media")
+    assert pm.status_code == 200, pm.text
+    body = pm.json()
+    assert len(body["generated"]) == 1
+    assert body["generated"][0]["job_id"] == jid
+    assert body["generated"][0]["prompt"] == "cinematic neon alley in rain"
+    assert body["generated"][0]["kind"] == "image"
+    assert len(body["generated"][0]["variants"]) >= 1
+    assert len(body["imported"]) == 1
+    assert body["imported"][0]["id"] == wav["id"]
+    assert body["imported"][0]["kind"] == "audio"
+
+
+def test_multitrack_ffmpeg_export_image_video_transitions_overlay_text_audio(api, media_samples, tmp_path):
+    v1 = up(api, media_samples["vid1"], "vid1.mp4").json()
+    v2 = up(api, media_samples["vid2"], "vid2.mp4").json()
+    im1 = up(api, media_samples["img1"], "img1.png").json()
+    im2 = up(api, media_samples["img2"], "overlay.png").json()
+    wav = up(api, media_samples["wav"], "music.wav").json()
+
+    # Main track: img1 (2.5s) -> crossfade 0.5s -> vid1 (2.0s) -> wipeleft 0.5s -> vid2 (2.0s)
+    # Expected total duration = 2.5 + 2.0 + 2.0 - 0.5 - 0.5 = 5.5s
+    doc = {
+        "v": 2,
+        "canvas": {"aspect": "16:9", "fit": "contain", "fps": 24, "bg": "#000000"},
+        "volume": 1.0,
+        "clips": [
+            {
+                "id": "c_img",
+                "asset": im1["id"],
+                "kind": "image",
+                "track": 0,
+                "start": 0.0,
+                "end": 2.5,
+                "scale": 1.1,
+                "x": 0.0,
+                "y": 0.0,
+                "label": "Still Intro",
+            },
+            {
+                "id": "c_v1",
+                "asset": v1["id"],
+                "kind": "video",
+                "track": 0,
+                "start": 0.3,
+                "end": 2.3,
+                "volume": 0.6,
+                "transition": {"type": "crossfade", "duration": 0.5},
+                "label": "Scene One",
+            },
+            {
+                "id": "c_v2",
+                "asset": v2["id"],
+                "kind": "video",
+                "track": 0,
+                "start": 0.0,
+                "end": 2.0,
+                "transition": {"type": "wipeleft", "duration": 0.5},
+                "label": "Scene Two",
+            },
+            {
+                "id": "c_ov",
+                "asset": im2["id"],
+                "kind": "image",
+                "track": 1,
+                "at": 0.8,
+                "start": 0.0,
+                "end": 2.2,
+                "scale": 0.35,
+                "x": 0.25,
+                "y": -0.2,
+                "opacity": 0.85,
+                "label": "Corner Badge",
+            },
+        ],
+        "texts": [
+            {
+                "id": "tx1",
+                "text": "Semechka Video Studio",
+                "start": 0.2,
+                "end": 4.2,
+                "font": "sans",
+                "size": 48,
+                "weight": "bold",
+                "color": "#ffdd00",
+                "bg": "#111111",
+                "x": 0.5,
+                "y": 0.82,
+                "align": "center",
+                "anim_in": "slide_up",
+                "anim_out": "fade",
+                "anim_dur": 0.35,
+            }
+        ],
+        "audio_clips": [
+            {
+                "id": "au1",
+                "asset": wav["id"],
+                "label": "Score",
+                "track": 0,
+                "at": 0.4,
+                "start": 0.1,
+                "end": 3.5,
+                "volume": 0.85,
+                "mute": False,
+                "fade_in": 0.35,
+                "fade_out": 0.45,
+            }
+        ],
+    }
+
+    p = api.post("/api/editor/projects", json={"title": "Full Multitrack", "doc": doc}).json()
+    assert abs(p["duration"] - 5.5) < 0.02
+
+    exp = api.post(f"/api/editor/projects/{p['id']}/export", json={"height": 360, "format": "mp4", "quality": "draft", "fps": 24})
+    assert exp.status_code == 200, exp.text
+    done = wait_edit(api, exp.json()["id"], tries=600)
+    assert done["status"] == "completed", done
+    asset = done["asset"]
+    assert asset["kind"] == "video" and asset["mime"] == "video/mp4"
+
+    raw = api.get(f"/api/media/assets/{asset['id']}/content").content
+    w, h, dur, has_audio = probe(raw, tmp_path)
+    assert (w, h) == (640, 360)
+    assert has_audio is True
+    assert abs(dur - 5.5) < 0.35
+
+    # Extract two distinct frames (t=0.5s during image+text vs t=4.8s during testsrc2) and confirm they differ
+    mp4_path = tmp_path / "rendered.mp4"
+    mp4_path.write_bytes(raw)
+    f1 = tmp_path / "f1.ppm"
+    f2 = tmp_path / "f2.ppm"
+    subprocess.run(["ffmpeg", "-y", "-ss", "0.5", "-i", str(mp4_path), "-frames:v", "1", str(f1)], check=True, capture_output=True)
+    subprocess.run(["ffmpeg", "-y", "-ss", "4.8", "-i", str(mp4_path), "-frames:v", "1", str(f2)], check=True, capture_output=True)
+    assert f1.read_bytes() != f2.read_bytes()

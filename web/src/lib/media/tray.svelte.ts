@@ -7,6 +7,8 @@ import { fetchAsset, isMem, type Asset } from './assets';
 import { Upload, isMedia, precheck } from './upload.svelte';
 import { autoAssign, type Slot } from './roles';
 
+const trayKind = (k: Asset['kind']): TrayItem['kind'] => (k === 'image' || k === 'video' ? k : 'file');
+
 export type TrayItem = {
   key: string;
   kind: 'image' | 'video' | 'file';
@@ -78,7 +80,7 @@ export class Tray {
         const live = this.items[this.items.length - 1];
         up.start().then((asset) => {
           if (up.status === 'cancelled') { this.drop(live.key); return; }
-          if (asset) { live.asset = asset; this.watchPreview(live.key); live.upload = null; live.kind = asset.kind; live.name = asset.name ?? live.name; live.size = asset.size; autoAssign(this.items, cx.slots()); this.save(); }
+          if (asset) { live.asset = asset; this.watchPreview(live.key); live.upload = null; live.kind = trayKind(asset.kind); live.name = asset.name ?? live.name; live.size = asset.size; autoAssign(this.items, cx.slots()); this.save(); }
           else live.error = up.error;
         });
         autoAssign(this.items, cx.slots());
@@ -112,7 +114,7 @@ export class Tray {
 
   addAsset(a: Asset, slots: Slot[]): boolean {
     if (this.items.some((i) => i.asset?.id === a.id)) return false;
-    this.items.push({ key: `t${++seq}`, kind: a.kind, name: a.name ?? (a.kind === 'image' ? 'Picture' : 'Video'), size: a.size, role: null, roleAuto: true, asset: a });
+    this.items.push({ key: `t${++seq}`, kind: trayKind(a.kind), name: a.name ?? (a.kind === 'image' ? 'Picture' : 'Video'), size: a.size, role: null, roleAuto: true, asset: a });
     autoAssign(this.items, slots);
     this.save();
     return true;
@@ -123,7 +125,7 @@ export class Tray {
     const it = this.find(key);
     if (!it) return;
     it.asset = a; it.upload = null; it.legacy = null; it.error = undefined;
-    it.kind = a.kind; it.name = a.name ?? it.name; it.size = a.size;
+    it.kind = trayKind(a.kind); it.name = a.name ?? it.name; it.size = a.size;
     this.save();
   }
 
@@ -186,7 +188,7 @@ export class Tray {
     if (!it?.upload) return;
     it.error = undefined;
     it.upload.retry().then((asset) => {
-      if (asset) { it.asset = asset; it.upload = null; it.kind = asset.kind; it.name = asset.name ?? it.name; this.save(); }
+      if (asset) { it.asset = asset; it.upload = null; it.kind = trayKind(asset.kind); it.name = asset.name ?? it.name; this.save(); }
       else if (it.upload?.status !== 'cancelled') it.error = it.upload?.error;
     });
   }
