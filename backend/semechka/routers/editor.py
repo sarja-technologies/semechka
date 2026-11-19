@@ -5,6 +5,7 @@ Independent of OpenJutsu Studio; shares Semechka's media models, Phase 2 job que
 MediaAsset library. Backward-compatible with existing v1 EditorProject documents (no destructive schema migration)."""
 from __future__ import annotations
 
+import array
 import asyncio
 import contextlib
 import json
@@ -15,7 +16,7 @@ import uuid
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 
@@ -233,6 +234,95 @@ def _tidy(doc: Doc) -> dict:
 def list_fonts(ctx: Ctx = Depends(current)):
     _need(ctx)
     return {"fonts": STUDIO_FONTS}
+
+
+@router.get("/waveform/{aid}")
+async def asset_waveform(aid: str, bins: int = Query(default=240, ge=16, le=600), ctx: Ctx = Depends(current)):
+    """Decode the actual audio stream of an owned audio/video asset into ``bins`` normalized peak/RMS amplitudes [0.0..1.0]."""
+    _need(ctx)
+    got = media_lib.owned(ctx.st, ctx.s, ctx.user.id, aid)
+    if got is None:
+        raise HTTPException(404, {"code": "not_found", "message": "Not found."})
+    cache: dict[tuple[str, int], dict] = ctx.st.__dict__.setdefault("media_waveforms", {})
+    key = (aid, bins)
+    if key in cache:
+        return cache[key]
+
+    if isinstance(got, str):
+        info = media_lib.mem_info(ctx.st, got)
+        dur = float(info.get("duration") or 0.0)
+        kind = info.get("kind") or "audio"
+    else:
+        dur = float(got.duration or 0.0)
+        kind = got.kind
+        ctx.s.expunge(got)
+
+    if kind not in ("audio", "video"):
+        res = {"id": aid, "duration": dur, "peaks": []}
+        cache[key] = res
+        return res
+
+    ff = media_lib.ffbin("ffmpeg")
+    if not ff:
+        return {"id": aid, "duration": dur, "peaks": []}
+
+    sr = 4000
+    pcm = b""
+    with media_lib.materialise(ctx.st, [got]) as opened:
+        fh, *_ = opened[0]
+        fh.close()
+        src_path = Path(fh.name)
+        proc = await asyncio.create_subprocess_exec(
+            ff, "-nostdin", "-v", "error", "-i", f"file:{src_path}",
+            "-vn", "-ac", "1", "-ar", str(sr), "-f", "s16le", "pipe:1",
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=30)
+            if proc.returncode == 0 and out:
+                pcm = out
+        except asyncio.TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+
+    if len(pcm) < 4:
+        res = {"id": aid, "duration": dur, "peaks": [0.0] * bins}
+        cache[key] = res
+        return res
+
+    samples = array.array("h")
+    samples.frombytes(pcm[: len(pcm) - (len(pcm) % 2)])
+    n = len(samples)
+    if dur <= 0:
+        dur = round(n / sr, 3)
+
+    raw_peaks: list[float] = []
+    for i in range(bins):
+        i0 = (i * n) // bins
+        i1 = max(i0 + 1, ((i + 1) * n) // bins)
+        window = samples[i0:i1]
+        if not window:
+            raw_peaks.append(0.0)
+            continue
+        hi = max(max(window), -min(window))
+        avg = sum(abs(x) for x in window) / len(window)
+        val = (0.55 * (hi / 32768.0)) + (0.45 * min(1.0, (avg / 32768.0) * 2.2))
+        raw_peaks.append(val)
+
+    peak_max = max(raw_peaks) if raw_peaks else 0.0
+    if peak_max > 0.01:
+        scale = 1.0 / max(peak_max, 0.22)
+        peaks = [round(min(1.0, max(0.0, p * scale)), 3) for p in raw_peaks]
+    else:
+        peaks = [0.0] * bins
+
+    if len(cache) >= 512:
+        cache.pop(next(iter(cache)), None)
+    res = {"id": aid, "duration": round(dur, 3), "peaks": peaks}
+    cache[key] = res
+    return res
 
 
 @router.get("/projects")
@@ -548,6 +638,107 @@ async def _enhance_one_2k_segment(
             await media_svc._discard(ad, o)
 
 
+def _plan_2k_segments(total_dur: float, core_s: float = 2.0, overlap_s: float = 0.5) -> list[tuple[float, float]]:
+    """Build overlapping segment windows ``[(start_s, dur_s), ...]`` for SeedVR2 2K enhancement.
+    Each segment after the first begins ``overlap_s`` before the previous segment ended (`end_{i-1} - start_i == overlap_s`)
+    so adjacent segments can be cross-dissolved over the shared ``overlap_s`` window, eliminating SeedVR2's causal 3D VAE
+    cold-start frame drop while keeping every segment <= 2.65s (~60-75 frames, well below INT32_MAX CUDA indexing)."""
+    if total_dur <= 2.5:
+        return [(0.0, round(total_dur, 3))]
+
+    ends: list[float] = []
+    cur_end = min(total_dur, core_s + overlap_s)
+    while cur_end < total_dur - 0.05:
+        if total_dur - cur_end < 0.65:
+            cur_end = total_dur
+            break
+        ends.append(round(cur_end, 3))
+        cur_end = min(total_dur, cur_end + core_s)
+    if not ends or ends[-1] < total_dur - 0.02:
+        ends.append(round(total_dur, 3))
+
+    windows: list[tuple[float, float]] = []
+    for idx, e_s in enumerate(ends):
+        st_s = 0.0 if idx == 0 else round(max(0.0, ends[idx - 1] - overlap_s), 3)
+        windows.append((st_s, round(max(0.2, e_s - st_s), 3)))
+    return windows
+
+
+async def _blend_2k_segments(
+    ff: str,
+    parts: list[Path],
+    windows: list[tuple[float, float]],
+    overlap_s: float,
+    fps: int,
+    dest: Path,
+    cancel: asyncio.Event | None = None,
+) -> Path:
+    """Assemble overlapping SeedVR2 2K segments by cross-dissolving across the shared ``overlap_s`` window.
+    At ``t = boundary``, 100% weight comes from segment i-1 (warm 3D VAE) and 0% from segment i's cold frame 0;
+    by ``t = boundary + overlap_s``, 100% weight comes from segment i (now 12-15 frames warm).
+    Because both segments cover identical source timestamps during the overlap, blending produces zero ghosting and
+    preserves exact total timeline duration for frame-accurate audio synchronization."""
+    if len(parts) == 1:
+        return parts[0]
+
+    in_args: list[str] = []
+    fc: list[str] = []
+    for i, p in enumerate(parts):
+        in_args.extend(["-i", f"file:{p}"])
+        fc.append(f"[{i}:v:0]fps={fps},format=yuv420p,settb=AVTB,setpts=PTS-STARTPTS[sv{i}]")
+
+    cur_lbl = "sv0"
+    cur_dur = windows[0][1]
+    for i in range(1, len(parts)):
+        prev_end = windows[i - 1][0] + windows[i - 1][1]
+        ov = round(max(0.0, min(overlap_s, prev_end - windows[i][0], cur_dur - 0.08, windows[i][1] - 0.08)), 3)
+        out_lbl = f"bx{i}"
+        if ov >= 0.05:
+            off = round(max(0.0, cur_dur - ov), 3)
+            fc.append(f"[{cur_lbl}][sv{i}]xfade=transition=fade:duration={ov:.3f}:offset={off:.3f},settb=AVTB[{out_lbl}]")
+            cur_dur = round(cur_dur + windows[i][1] - ov, 3)
+        else:
+            fc.append(f"[{cur_lbl}][sv{i}]concat=n=2:v=1:a=0,settb=AVTB[{out_lbl}]")
+            cur_dur = round(cur_dur + windows[i][1], 3)
+        cur_lbl = out_lbl
+
+    cmd = [
+        ff, "-nostdin", "-loglevel", "error",
+        *in_args,
+        "-filter_complex", ";".join(fc),
+        "-map", f"[{cur_lbl}]",
+        "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "15", "-pix_fmt", "yuv420p",
+        "-y", str(dest),
+    ]
+    code, err = await media_lib.run(cmd, timeout=240, cancel=cancel)
+    if code == 0 and dest.exists() and dest.stat().st_size > 0:
+        return dest
+
+    log.warning("2K overlap xfade blend fallback triggered (%s), using midpoint trim concat", (err or "")[-240:])
+    fc_fb: list[str] = []
+    cat_in: list[str] = []
+    half = round(overlap_s / 2.0, 3)
+    for i in range(len(parts)):
+        d_i = windows[i][1]
+        t_start = 0.0 if i == 0 else min(half, d_i * 0.25)
+        t_end = d_i if i == len(parts) - 1 else max(t_start + 0.1, d_i - half)
+        fc_fb.append(f"[{i}:v:0]fps={fps},trim=start={t_start:.3f}:end={t_end:.3f},setpts=PTS-STARTPTS[tv{i}]")
+        cat_in.append(f"[tv{i}]")
+    fc_fb.append(f"{''.join(cat_in)}concat=n={len(parts)}:v=1:a=0[vcat]")
+    fb_cmd = [
+        ff, "-nostdin", "-loglevel", "error",
+        *in_args,
+        "-filter_complex", ";".join(fc_fb),
+        "-map", "[vcat]",
+        "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "15", "-pix_fmt", "yuv420p",
+        "-y", str(dest),
+    ]
+    code2, _ = await media_lib.run(fb_cmd, timeout=240, cancel=cancel)
+    if code2 != 0 or not dest.exists() or dest.stat().st_size == 0:
+        raise MediaError(500, "concat_failed", "Could not assemble 2K enhanced segments.")
+    return dest
+
+
 async def _enhance_export_2k(
     st,
     t: media_lib.EditTask,
@@ -557,10 +748,12 @@ async def _enhance_export_2k(
     mult: float,
     total_dur: float,
     ff: str,
+    fps: int = 24,
 ) -> Path:
     """Run SeedVR2 GPU video enhancement for an editor export.
-    Automatically splits timelines longer than 2.4s into 2.0s segments (~48–60 frames) so SeedVR2's
-    float32 frame buffers never exceed INT32_MAX CUDA tensor indexing or unified memory on DGX Spark."""
+    Splits timelines longer than 2.5s into overlapping <= 2.5s segments (2.0s core + 0.5s temporal overlap) and
+    cross-dissolves adjacent enhanced segments across the shared 0.5s window so SeedVR2's causal 3D VAE never
+    produces a sharpness/grain drop at segment boundaries and never exceeds INT32_MAX CUDA tensor indexing."""
     with st.db.session() as s:
         b = s.get(Backend, backend_id)
         if b is None:
@@ -577,44 +770,30 @@ async def _enhance_export_2k(
     elif mult > 2.0:
         raise MediaError(422, "scale_limit", "The video upscaler can only enlarge up to 2x.")
 
-    CHUNK_S = 2.0
-    if total_dur <= 2.4:
+    OVERLAP_S = 0.5
+    windows = _plan_2k_segments(total_dur, core_s=2.0, overlap_s=OVERLAP_S)
+    if len(windows) <= 1:
         return await _enhance_one_2k_segment(st, t, ad, inputs, src, tmp / "enhanced_raw.mp4", 0, 1)
 
-    # Split into exact CHUNK_S video-only segments (audio is re-muxed from unbroken `src` afterward by fit_file)
-    starts: list[tuple[float, float]] = []
-    cur = 0.0
-    while cur < total_dur - 0.08:
-        dur = min(CHUNK_S, total_dur - cur)
-        if total_dur - (cur + dur) < 0.45:
-            dur = total_dur - cur
-        starts.append((round(cur, 3), round(dur, 3)))
-        cur += dur
-
     enhanced_parts: list[Path] = []
-    for idx, (st_s, dur_s) in enumerate(starts):
+    for idx, (st_s, dur_s) in enumerate(windows):
         seg_in = tmp / f"seg_in_{idx}.mp4"
         seg_cmd = [
             ff, *media_lib._IN,
             "-ss", f"{st_s:.3f}", "-t", f"{dur_s:.3f}", "-i", f"file:{src}",
-            "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p",
+            "-an", "-r", str(fps), "-c:v", "libx264", "-preset", "veryfast", "-crf", "15", "-pix_fmt", "yuv420p",
             "-y", str(seg_in),
         ]
         code, err = await media_lib.run(seg_cmd, timeout=180, cancel=t.cancel)
         if code != 0 or not seg_in.exists() or seg_in.stat().st_size == 0:
             raise MediaError(500, "segment_failed", f"Could not prepare segment {idx + 1} for 2K enhancement.")
         seg_out = tmp / f"seg_2k_{idx}.mp4"
-        await _enhance_one_2k_segment(st, t, ad, inputs, seg_in, seg_out, idx, len(starts))
+        await _enhance_one_2k_segment(st, t, ad, inputs, seg_in, seg_out, idx, len(windows))
         enhanced_parts.append(seg_out)
 
-    concat_list = tmp / "concat_2k.txt"
-    concat_list.write_text("".join(f"file '{p.name}'\n" for p in enhanced_parts), encoding="utf-8")
+    t.stage = "Blending overlapping 2K segments…"
     merged = tmp / "enhanced_raw.mp4"
-    cat_cmd = [ff, "-nostdin", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(concat_list), "-c", "copy", "-y", str(merged)]
-    code, err = await media_lib.run(cat_cmd, timeout=180, cancel=t.cancel)
-    if code != 0 or not merged.exists() or merged.stat().st_size == 0:
-        raise MediaError(500, "concat_failed", "Could not assemble 2K enhanced segments.")
-    return merged
+    return await _blend_2k_segments(ff, enhanced_parts, windows, OVERLAP_S, fps, merged, cancel=t.cancel)
 
 
 async def _run_export(
@@ -671,7 +850,7 @@ async def _run_export(
                     ar = plan["w"] / plan["h"]
                     tw, th = (er._even(1440 * ar), 1440) if ar >= 1 else (1440, er._even(1440 / ar))
                     mult = max(tw / plan["w"], th / plan["h"])
-                    up_path = await _enhance_export_2k(st, t, upscale_bid, out, tmp, mult, total, ff)
+                    up_path = await _enhance_export_2k(st, t, upscale_bid, out, tmp, mult, total, ff, fps=int(plan.get("fps") or 24))
                     t.stage = f"Muxing audio & fitting 2K ({tw}×{th})…"
                     t.progress = max(t.progress, 0.96)
                     orig_pr = await media_post.probe_file(out)

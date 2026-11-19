@@ -430,17 +430,27 @@ def test_v1_opacity_and_short_clip_transition_clamp_parity(media_samples, tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_chunked_2k_export_splits_and_concatenates_long_timelines(st, media_samples, tmp_path, monkeypatch):
-    """Long timelines (> 2.4s) are split into <= 2.0s segments for SeedVR2 2K enhancement and reassembled cleanly."""
+async def test_chunked_2k_export_splits_and_blends_overlapping_long_timelines(st, media_samples, tmp_path, monkeypatch):
+    """Long timelines (> 2.5s) are split into overlapping <= 2.65s segments (2.0s core + 0.5s overlap) for SeedVR2
+    2K enhancement and cross-dissolved across the shared 0.5s window while preserving exact total duration."""
     from semechka import media_lib, media_post
     from semechka.models import Backend
     from semechka.routers import editor as ed_router
 
+    windows = ed_router._plan_2k_segments(10.5, core_s=2.0, overlap_s=0.5)
+    assert len(windows) == 5
+    # Verify every segment is <= 2.65s and each segment after the 1st overlaps the previous one by exactly 0.5s
+    for idx, (st_s, dur_s) in enumerate(windows):
+        assert dur_s <= 2.65
+        if idx > 0:
+            prev_end = windows[idx - 1][0] + windows[idx - 1][1]
+            assert abs((prev_end - st_s) - 0.5) < 1e-6
+
     src = tmp_path / "long_base.mp4"
     src.write_bytes(
         ff(
-            "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=4.5",
-            "-f", "lavfi", "-i", "sine=frequency=440:duration=4.5",
+            "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=6.5",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=6.5",
             "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
             out=src,
         )
@@ -478,11 +488,36 @@ async def test_chunked_2k_export_splits_and_concatenates_long_timelines(st, medi
     monkeypatch.setattr("semechka.media_svc.adapter_for", lambda _b, _st: FakeUpscaleAdapter())
 
     t = media_lib.EditTask(id="ex_chunk2k", user_id="u1", source="ep_1", kind="video", mode="reencode")
-    merged = await ed_router._enhance_export_2k(st, t, "b_2k_test", src, tmp_path, 2.0, 4.5, media_lib.ffbin("ffmpeg"))
-    assert len(submitted_inputs) == 3  # 4.5s split into 2.0s + 2.0s + 0.5s
+    merged = await ed_router._enhance_export_2k(st, t, "b_2k_test", src, tmp_path, 2.0, 6.5, media_lib.ffbin("ffmpeg"), fps=24)
+    assert len(submitted_inputs) == 3  # 6.5s split into [0.0..2.5], [2.0..4.5], [4.0..6.5]
     assert all(inp.get("chunking") == "on" and inp.get("scale") == 2.0 for inp in submitted_inputs)
     w, h, dur, _ = probe(merged.read_bytes(), tmp_path)
-    assert (w, h) == (1280, 720) and abs(dur - 4.5) < 0.35
+    assert (w, h) == (1280, 720) and abs(dur - 6.5) < 0.2
+
+
+def test_real_decoded_audio_waveform_endpoint_distinguishes_silence_and_tone(api, tmp_path):
+    """GET /api/editor/waveform/{aid} decodes actual PCM samples via FFmpeg and returns non-zero peaks for active regions and 0 for silence."""
+    # Synthesize a 4.0s WAV that is silent for [0..2.0s] and has a 440Hz tone for [2.0..4.0s]
+    half_tone = ff(
+        "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono:d=2.0",
+        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=16000:duration=2.0",
+        "-filter_complex", "[0:a][1:a]concat=n=2:v=0:a=1[aout]",
+        "-map", "[aout]", "-c:a", "pcm_s16le",
+        out=tmp_path / "half_tone.wav",
+    )
+    asset = up(api, half_tone, "half_tone.wav").json()
+    wf_r = api.get(f"/api/editor/waveform/{asset['id']}", params={"bins": 80})
+    assert wf_r.status_code == 200, wf_r.text
+    wf = wf_r.json()
+    assert wf["id"] == asset["id"]
+    assert abs(wf["duration"] - 4.0) < 0.25
+    peaks = wf["peaks"]
+    assert len(peaks) == 80
+    first_half = peaks[:35]
+    second_half = peaks[45:]
+    assert max(first_half) < 0.05
+    assert min(second_half) > 0.65
+
 
 
 

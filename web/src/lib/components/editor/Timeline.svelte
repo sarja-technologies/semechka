@@ -6,12 +6,44 @@
   import Icon from '$lib/components/Icon.svelte';
   import { thumbUrl, fmtDuration, type Asset } from '$lib/media/assets';
   import { len, TRANSITION_TYPES, type AudioClip, type Clip, type TextOverlay } from '$lib/editor/types';
+  import { loadAssetWaveform, sliceWaveformPeaks, type DecodedWaveform } from '$lib/editor/waveform';
   import type { Editor } from '$lib/editor/store.svelte';
 
   let { ed, zoom = $bindable(64), onaddaudio }: { ed: Editor; zoom: number; onaddaudio?: () => void } = $props();
   let lanesEl: HTMLDivElement | undefined = $state();
   let scrub = false;
   let dropTrack = $state<string | null>(null);
+  let waveforms = $state<Record<string, DecodedWaveform>>({});
+
+  // Automatically decode real PCM waveforms for every audio clip on the timeline
+  $effect(() => {
+    const ids = new Set<string>();
+    for (const ac of ed.audioClips) {
+      if (ac.asset && !ed.missing[ac.asset]) ids.add(ac.asset);
+    }
+    for (const aid of ids) {
+      if (waveforms[aid]) continue;
+      void loadAssetWaveform(aid, 240).then((wf) => {
+        if (wf.peaks.length > 0) {
+          waveforms = { ...waveforms, [aid]: wf };
+        }
+      });
+    }
+  });
+
+  function audioBars(ac: AudioClip): number[] {
+    const wf = waveforms[ac.asset];
+    if (!wf || !wf.peaks.length) return [];
+    const clipW = wOf(len(ac));
+    const barCount = Math.max(8, Math.min(180, Math.round(clipW / 4.5)));
+    const assetDur = wf.duration || ed.assets[ac.asset]?.duration || ac.end;
+    return sliceWaveformPeaks(wf.peaks, assetDur, ac.start, ac.end, barCount, {
+      volume: ac.volume,
+      mute: ac.mute,
+      fadeIn: ac.fade_in,
+      fadeOut: ac.fade_out
+    });
+  }
 
   type DragState =
     | { kind: 'main-move' | 'main-in' | 'main-out'; id: string; x0: number; dx: number; s0: number; e0: number }
@@ -341,6 +373,7 @@
           ondrop={(e) => onDrop(e, 'a1')}
         >
           {#each a1Clips as ac (ac.id)}
+            {@const bars = audioBars(ac)}
             <div
               class="item aitem"
               class:sel={isSel('audio', ac.id)}
@@ -355,6 +388,13 @@
               onpointerup={itemUp}
               onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); ed.select('audio', ac.id); } }}
             >
+              {#if bars.length}
+                <div class="wf" data-testid="audio-waveform" data-bars={bars.length} aria-hidden="true">
+                  {#each bars as b, bi (bi)}
+                    <span class="wf-bar" style:height="{Math.max(10, Math.round(b * 92))}%"></span>
+                  {/each}
+                </div>
+              {/if}
               <span class="it-txt">♪ {ac.label || 'Audio'} · {len(ac).toFixed(1)}s{ac.mute ? ' (muted)' : ''}</span>
               {#if isSel('audio', ac.id)}
                 <span class="h in" role="separator" aria-label="Trim audio start" onpointerdown={(e) => audDown(e, ac, 'aud-in')} onpointermove={itemMove} onpointerup={itemUp}></span>
@@ -375,6 +415,7 @@
             ondrop={(e) => onDrop(e, 'a2')}
           >
             {#each a2Clips as ac (ac.id)}
+              {@const bars = audioBars(ac)}
               <div
                 class="item aitem"
                 class:sel={isSel('audio', ac.id)}
@@ -388,7 +429,14 @@
                 onpointermove={itemMove}
                 onpointerup={itemUp}
               >
-                <span class="it-txt">♪ {ac.label || 'Audio'} · {len(ac).toFixed(1)}s</span>
+                {#if bars.length}
+                  <div class="wf" data-testid="audio-waveform" data-bars={bars.length} aria-hidden="true">
+                    {#each bars as b, bi (bi)}
+                      <span class="wf-bar" style:height="{Math.max(10, Math.round(b * 92))}%"></span>
+                    {/each}
+                  </div>
+                {/if}
+                <span class="it-txt">♪ {ac.label || 'Audio'} · {len(ac).toFixed(1)}s{ac.mute ? ' (muted)' : ''}</span>
                 {#if isSel('audio', ac.id)}
                   <span class="h in" role="separator" aria-label="Trim audio start" onpointerdown={(e) => audDown(e, ac, 'aud-in')} onpointermove={itemMove} onpointerup={itemUp}></span>
                   <span class="h out" role="separator" aria-label="Trim audio end" onpointerdown={(e) => audDown(e, ac, 'aud-out')} onpointermove={itemMove} onpointerup={itemUp}></span>
@@ -448,8 +496,11 @@
   .v1item.img { border-color: color-mix(in srgb, var(--accent) 50%, var(--border-strong)); }
   .v2item { border-color: #2b93a8; }
   .titem { background: color-mix(in srgb, #6d5ce7 24%, var(--card-bg)); border-color: #7c6df0; padding: 0 10px; }
-  .aitem { background: repeating-linear-gradient(90deg, color-mix(in srgb, #1f9d6c 24%, var(--card-bg)) 0 6px, color-mix(in srgb, #1f9d6c 14%, var(--card-bg)) 6px 10px); border-color: #27a875; padding: 0 10px; }
+  .aitem { background: color-mix(in srgb, #146a4a 26%, var(--card-bg)); border-color: #27a875; padding: 0 8px; }
   .aitem.muted-clip { opacity: 0.5; }
+  .wf { position: absolute; inset: 2px 4px; display: flex; align-items: center; justify-content: space-between; gap: 1.5px; pointer-events: none; z-index: 0; }
+  .wf-bar { flex: 1 1 0; min-width: 1.5px; max-width: 4px; border-radius: 1.5px; background: color-mix(in srgb, #35d494 72%, #1b8c60); opacity: 0.78; }
+  .aitem .it-txt { position: relative; z-index: 1; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.75); }
   .item.gone { background-image: repeating-linear-gradient(45deg, var(--bg-2), var(--bg-2) 8px, var(--card-bg) 8px, var(--card-bg) 16px); }
 
   .ktag { position: absolute; left: 5px; top: 3px; font-size: 9.5px; font-weight: 700; padding: 1px 4px; border-radius: 3px; background: rgba(0, 0, 0, 0.72); color: #f2f2f2; pointer-events: none; }

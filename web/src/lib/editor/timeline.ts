@@ -245,3 +245,60 @@ export function frameStateAt(doc: Doc, t: number): FrameState {
 
   return { t: now, total, slots, primary, transition, overlays, texts, audio };
 }
+
+export interface SliceWaveformOptions {
+  volume?: number;
+  mute?: boolean;
+  fadeIn?: number;
+  fadeOut?: number;
+}
+
+/**
+ * Slice a full-asset decoded peak array to the trimmed `[clipStart, clipEnd]` range,
+ * resample to `barCount` bars, and apply `volume`, `mute`, `fadeIn`, and `fadeOut` envelope curves.
+ */
+export function sliceWaveformPeaks(
+  peaks: number[],
+  assetDuration: number,
+  clipStart: number,
+  clipEnd: number,
+  barCount: number,
+  opts?: SliceWaveformOptions
+): number[] {
+  const n = peaks.length;
+  const count = Math.max(4, Math.min(360, Math.round(barCount)));
+  if (n === 0) return [];
+
+  const clipDur = Math.max(0.05, clipEnd - clipStart);
+  const totalDur = assetDuration > 0.05 ? assetDuration : Math.max(clipEnd, clipDur);
+  const sRatio = Math.max(0, Math.min(1, clipStart / totalDur));
+  const eRatio = Math.max(sRatio + 1 / Math.max(n, 1), Math.min(1, clipEnd / totalDur));
+
+  const vol = opts?.mute ? 0 : Math.max(0, Math.min(1.6, opts?.volume ?? 1));
+  const fadeIn = Math.max(0, opts?.fadeIn ?? 0);
+  const fadeOut = Math.max(0, opts?.fadeOut ?? 0);
+
+  const out: number[] = new Array(count);
+  for (let i = 0; i < count; i++) {
+    const u0 = sRatio + (i / count) * (eRatio - sRatio);
+    const u1 = sRatio + ((i + 1) / count) * (eRatio - sRatio);
+    const k0 = Math.max(0, Math.min(n - 1, Math.floor(u0 * n)));
+    const k1 = Math.max(k0 + 1, Math.min(n, Math.ceil(u1 * n)));
+    let peak = 0;
+    for (let k = k0; k < k1; k++) {
+      if (peaks[k] > peak) peak = peaks[k];
+    }
+
+    const tLocal = ((i + 0.5) / count) * clipDur;
+    let env = vol;
+    if (fadeIn > 0.01 && tLocal < fadeIn) {
+      env *= Math.max(0, tLocal / fadeIn);
+    }
+    if (fadeOut > 0.01 && clipDur - tLocal < fadeOut) {
+      env *= Math.max(0, (clipDur - tLocal) / fadeOut);
+    }
+    const scaled = Math.min(1, Math.max(0, peak * env));
+    out[i] = Math.round(scaled * 1000) / 1000;
+  }
+  return out;
+}

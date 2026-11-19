@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { emptyDoc, normalizeDoc, type AudioClip, type Clip, type TextOverlay } from './types.ts';
-import { evalAudioGain, evalTextAnim, frameStateAt, mainTrackLayout, timelineExtent, totalDuration } from './timeline.ts';
+import { evalAudioGain, evalTextAnim, frameStateAt, mainTrackLayout, sliceWaveformPeaks, timelineExtent, totalDuration } from './timeline.ts';
 
 function clip(over: Partial<Clip>): Clip {
   return {
@@ -141,4 +141,24 @@ test('normalizeDoc cleanly upgrades legacy v1 project documents', () => {
   assert.deepEqual(d.texts, []);
   assert.deepEqual(d.audio_clips, []);
   assert.equal(d.canvas.bg, '#000000');
+});
+
+test('sliceWaveformPeaks slices trimmed range and applies volume and fade-in/fade-out envelopes', () => {
+  // 100 bins covering a 10.0s asset: first 50 bins = 0.2, last 50 bins = 1.0
+  const peaks = Array.from({ length: 100 }, (_, i) => (i < 50 ? 0.2 : 1.0));
+  const full = sliceWaveformPeaks(peaks, 10.0, 0.0, 10.0, 10);
+  assert.deepEqual(full.slice(0, 5), [0.2, 0.2, 0.2, 0.2, 0.2]);
+  assert.deepEqual(full.slice(5), [1.0, 1.0, 1.0, 1.0, 1.0]);
+
+  // Trimmed to [5.0..10.0] => only the 1.0 second half
+  const secondHalf = sliceWaveformPeaks(peaks, 10.0, 5.0, 10.0, 8, { volume: 0.5 });
+  assert.deepEqual(secondHalf, Array(8).fill(0.5));
+
+  // Fade-in + fade-out envelope on [5.0..10.0] (5.0s clip, 2.5s fade_in, 2.5s fade_out)
+  const faded = sliceWaveformPeaks(peaks, 10.0, 5.0, 10.0, 10, { volume: 1.0, fadeIn: 2.5, fadeOut: 2.5 });
+  assert.ok(faded[0] < 0.25 && faded[4] > 0.85 && faded[5] > 0.85 && faded[9] < 0.25);
+
+  // Muted clip zeroes all bars
+  const muted = sliceWaveformPeaks(peaks, 10.0, 0.0, 10.0, 8, { mute: true });
+  assert.deepEqual(muted, Array(8).fill(0));
 });
