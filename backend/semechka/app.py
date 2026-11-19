@@ -23,6 +23,7 @@ from . import (
     audit,
     embed_svc,
     files_svc,
+    film_engine,
     jobs_svc,
     media_queue,
     media_svc,
@@ -40,6 +41,7 @@ from .routers import (  # sso: OIDC single sign-on
     admin_people,
     agents,
     editor,
+    film,
     history,
     assistants,
     auth,
@@ -89,7 +91,9 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         task = asyncio.create_task(_sweeper(st)) if cfg.background else None
         if cfg.background:
             await asyncio.to_thread(media_queue.recover_on_startup, st)
+            await asyncio.to_thread(film_engine.recover_on_startup, st)
         media_task = asyncio.create_task(media_svc.pump(st)) if cfg.background else None  # media block
+        film_task = asyncio.create_task(film_engine.pump(st)) if cfg.background else None  # AI Film Orchestrator DAG pump
         if cfg.background:
             n = await asyncio.to_thread(jobs_svc.recover_on_start, st)  # jobs a previous process left running resume now
             if n:
@@ -102,7 +106,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         jobs_task = asyncio.create_task(jobs_svc.pump(st)) if cfg.background else None  # durable workspace jobs
         seen_task = asyncio.create_task(_seen_flusher(st)) if cfg.background else None
         yield
-        for t in (task, media_task, jobs_task, seen_task, work_task):
+        for t in (task, media_task, film_task, jobs_task, seen_task, work_task):
             if t:
                 t.cancel()
         await asyncio.to_thread(goose_svc._mgr(st).close_all)  # Goose processes end with the service; sessions resume later
@@ -147,7 +151,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         loc = ".".join(str(x) for x in first.get("loc", []) if x != "body")
         return JSONResponse({"detail": {"code": "invalid", "message": f"{loc or 'Request'}: {first.get('msg', 'invalid')}"}}, status_code=422)
 
-    for r in (setup.router, auth.router, me.router, chat.router, media_extras.router, media.router, media_assets.router, history.router, editor.router, studio.router, imajutsu.router, knowledge.router, assistants.router, queue.router, admin_people.router, admin_config.router, admin_content.router, admin_media.router, catalog.router, lifecycle.router, theme.router, misc.router, sso.router, orgs.router, files.router, agents.router, cloud_admin.router, trinodal.router, schemra.router, work.router, work.skills_router, work_goose.router):
+    for r in (setup.router, auth.router, me.router, chat.router, media_extras.router, media.router, media_assets.router, history.router, editor.router, film.router, studio.router, imajutsu.router, knowledge.router, assistants.router, queue.router, admin_people.router, admin_config.router, admin_content.router, admin_media.router, catalog.router, lifecycle.router, theme.router, misc.router, sso.router, orgs.router, files.router, agents.router, cloud_admin.router, trinodal.router, schemra.router, work.router, work.skills_router, work_goose.router):
         app.include_router(r)
 
     web = cfg.web_dir

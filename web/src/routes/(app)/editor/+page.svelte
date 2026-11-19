@@ -16,6 +16,7 @@
   import Inspector from '$lib/components/editor/Inspector.svelte';
   import ExportDialog from '$lib/components/editor/ExportDialog.svelte';
   import StudioGeneratePanel, { type PrefillRequest } from '$lib/components/editor/StudioGeneratePanel.svelte';
+  import StudioFilmPanel from '$lib/components/editor/StudioFilmPanel.svelte';
   import StudioMediaPanel from '$lib/components/editor/StudioMediaPanel.svelte';
   import { Editor } from '$lib/editor/store.svelte';
   import { MediaQueue } from '$lib/media/queue.svelte';
@@ -31,6 +32,7 @@
   const addId = $derived(page.url.searchParams.get('add'));
 
   let leftTab = $state<'generate' | 'media' | 'queue'>('generate');
+  let genMode = $state<'single' | 'film'>('single');
   let prefill = $state<PrefillRequest | null>(null);
   let zoom = $state(64);
   let picker = $state(false);
@@ -312,19 +314,30 @@
             <div class="pbody">
               {#if queue}
                 {#if leftTab === 'generate'}
-                  <StudioGeneratePanel
-                    {ed}
-                    {queue}
-                    {prefill}
-                    onqueued={() => { /* keep Generate open for rapid multi-prompt queueing! */ }}
-                  />
+                  <div class="mode-switch" role="tablist" aria-label="Generation mode">
+                    <button type="button" role="tab" aria-selected={genMode === 'single'} class:on={genMode === 'single'} onclick={() => (genMode = 'single')} data-testid="mode-single-clip">Single Clip</button>
+                    <button type="button" role="tab" aria-selected={genMode === 'film'} class:on={genMode === 'film'} onclick={() => (genMode = 'film')} data-testid="mode-film">Film</button>
+                  </div>
+                  {#if genMode === 'single'}
+                    <StudioGeneratePanel
+                      {ed}
+                      {queue}
+                      {prefill}
+                      onqueued={() => { /* keep Generate open for rapid multi-prompt queueing! */ }}
+                    />
+                  {:else if ed.project}
+                    <StudioFilmPanel
+                      projectId={ed.project.id}
+                      onSyncProject={() => { if (ed.project) { void ed.open(ed.project.id); void ed.loadProjectMedia(); } }}
+                    />
+                  {/if}
                 {:else}
                   <StudioMediaPanel
                     {ed}
                     {queue}
                     mode={leftTab === 'queue' ? 'queue' : 'media'}
-                    onregenerate={(info) => { prefill = { ...info, nonce: Date.now() }; leftTab = 'generate'; }}
-                    onuseasstart={(asset) => { prefill = { kind: 'video', startImage: asset, nonce: Date.now() }; leftTab = 'generate'; }}
+                    onregenerate={(info) => { prefill = { ...info, nonce: Date.now() }; genMode = 'single'; leftTab = 'generate'; }}
+                    onuseasstart={(asset) => { prefill = { kind: 'video', startImage: asset, nonce: Date.now() }; genMode = 'single'; leftTab = 'generate'; }}
                     onupload={() => fileInput?.click()}
                     onlibrary={() => { pickerAccept = 'studio'; picker = true; }}
                   />
@@ -434,6 +447,9 @@
   .cnt { font-size: 10.5px; padding: 0 5px; border-radius: 999px; background: var(--bg-2); border: 1px solid var(--border); color: var(--fg-muted); }
   .cnt.live { background: var(--accent); border-color: transparent; color: #fff; }
   .pbody { padding: 10px 12px; overflow-y: auto; flex: 1; min-height: 0; }
+  .mode-switch { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 3px; margin-bottom: 10px; border-radius: var(--radius-sm); background: var(--bg-2); border: 1px solid var(--border); }
+  .mode-switch button { all: unset; text-align: center; padding: 5px 8px; border-radius: 5px; font-size: 12px; font-weight: 600; color: var(--fg-muted); cursor: pointer; }
+  .mode-switch button.on { background: var(--surface); color: var(--fg); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2); }
   .stage { padding: 0 8px; min-width: 0; display: flex; flex-direction: column; justify-content: center; }
 
   .resizer { cursor: col-resize; position: relative; }
