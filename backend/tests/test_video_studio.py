@@ -342,3 +342,49 @@ def test_multitrack_ffmpeg_export_image_video_transitions_overlay_text_audio(api
     subprocess.run(["ffmpeg", "-y", "-ss", "0.5", "-i", str(mp4_path), "-frames:v", "1", str(f1)], check=True, capture_output=True)
     subprocess.run(["ffmpeg", "-y", "-ss", "4.8", "-i", str(mp4_path), "-frames:v", "1", str(f2)], check=True, capture_output=True)
     assert f1.read_bytes() != f2.read_bytes()
+
+
+def test_silent_ai_video_with_missing_media_audio_metadata_exports_cleanly(media_samples, tmp_path):
+    """Regression: AI-generated videos (e.g. Wan 2.2) stored by media_svc have empty `media: {}` metadata.
+    `resolve_audio_flags` must factually probe the file so silent videos never emit `[i:a:0]`."""
+    from types import SimpleNamespace
+    from semechka import editor_render as er
+    from semechka import media_lib
+
+    p_img = tmp_path / "still.png"
+    p_vid = tmp_path / "silent_ai.mp4"
+    p_wav = tmp_path / "bed.wav"
+    p_img.write_bytes(media_samples["img1"])
+    p_vid.write_bytes(media_samples["vid2"])
+    p_wav.write_bytes(media_samples["wav"])
+
+    doc = {
+        "v": 2,
+        "canvas": {"aspect": "16:9", "fit": "contain", "fps": 24, "bg": "#000000"},
+        "volume": 1.0,
+        "clips": [
+            {"id": "c1", "asset": "ma_img", "kind": "image", "track": 0, "start": 0, "end": 2.0},
+            {"id": "c2", "asset": "ma_vid", "kind": "video", "track": 0, "start": 0, "end": 1.5, "transition": {"type": "crossfade", "duration": 0.4}},
+        ],
+        "texts": [
+            {"id": "t1", "text": "Silent AI Clip", "start": 0.2, "end": 2.5, "font": "serif", "size": 48, "weight": "bold",
+             "color": "#ffffff", "bg": "#000000", "x": 0.5, "y": 0.8, "align": "center", "anim_in": "slide_up", "anim_out": "fade", "anim_dur": 0.3}
+        ],
+        "audio_clips": [
+            {"id": "a1", "asset": "ma_wav", "label": "Bed", "track": 0, "at": 0.2, "start": 0, "end": 2.5, "volume": 0.8, "mute": False, "fade_in": 0.3, "fade_out": 0.3}
+        ],
+    }
+    infos = {
+        "ma_img": {"kind": "image", "mime": "image/png", "width": 640, "height": 360, "duration": None, "media": {}},
+        "ma_vid": {"kind": "video", "mime": "video/mp4", "width": 320, "height": 180, "duration": 2.5, "media": {}},
+        "ma_wav": {"kind": "audio", "mime": "audio/wav", "width": None, "height": None, "duration": 4.0, "media": {"audio": True}},
+    }
+    req = SimpleNamespace(height=360, format="mp4", quality="draft", fps=24)
+    plan = er.plan_timeline(doc, infos, req)
+    out = tmp_path / "ai_out.mp4"
+    cmd = er.build_command(media_lib.ffbin("ffmpeg"), plan, {"ma_img": p_img, "ma_vid": p_vid, "ma_wav": p_wav}, req, out, tmp_dir=tmp_path)
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr[-800:]
+    w, h, dur, has_audio = probe(out.read_bytes(), tmp_path)
+    assert (w, h) == (640, 360) and has_audio is True and abs(dur - 3.1) < 0.35
+

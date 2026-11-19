@@ -193,7 +193,8 @@ def _validate_clip(c: dict, n: int, infos: dict[str, dict]) -> dict:
             raise MediaError(422, "invalid", f"{label}: the crop reaches outside the {rw} × {rh} picture.")
         crop = None if (x == 0 and y == 0 and cw >= rw and ch >= rh) else {"x": x, "y": y, "w": cw, "h": ch}
     shown = (crop["w"], crop["h"]) if crop else (rw, rh)
-    has_audio = bool((info.get("media") or {}).get("audio", True)) if kind == "video" else False
+    raw_audio = (info.get("media") or {}).get("audio")
+    has_audio = (bool(raw_audio) if raw_audio is not None else None) if kind == "video" else False
     return {
         "id": c["id"],
         "asset": c["asset"],
@@ -449,8 +450,42 @@ def _drawtext_filter(tx: dict, text_file: Path, W: int, H: int) -> str:
     return "drawtext=" + ":".join(parts)
 
 
+def probe_has_audio(path: Path) -> bool:
+    """Fast factual check whether a materialized video file actually contains an audio stream."""
+    fp = media_lib.ffbin("ffprobe")
+    if not fp:
+        return False
+    try:
+        r = subprocess.run(
+            [fp, "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_type", "-of", "csv=p=0", f"file:{path}"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            stdin=subprocess.DEVNULL,
+        )
+        return r.returncode == 0 and "audio" in (r.stdout or "").lower()
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def resolve_audio_flags(plan: dict, paths: dict[str, Path]) -> None:
+    """Fill in factual `audio` boolean for any video clip (e.g. AI-generated video) whose metadata lacked `media.audio`."""
+    cache: dict[str, bool] = {}
+    for group in (plan.get("clips") or [], plan.get("overlays") or []):
+        for c in group:
+            if c.get("kind") != "video":
+                c["audio"] = False
+            elif c.get("audio") is None:
+                aid = c["asset"]
+                if aid not in cache:
+                    p = paths.get(aid)
+                    cache[aid] = probe_has_audio(p) if p is not None else False
+                c["audio"] = cache[aid]
+
+
 def build_command(ff: str, plan: dict, paths: dict[str, Path], req, out: Path, tmp_dir: Path | None = None) -> list[str]:
     """Build the complete FFmpeg command for a planned Video Studio timeline."""
+    resolve_audio_flags(plan, paths)
     cmd = [ff, *media_lib._IN]
     fg: list[str] = []
     W, H, F = plan["w"], plan["h"], plan["fps"]
