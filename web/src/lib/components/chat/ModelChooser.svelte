@@ -45,8 +45,10 @@
   const flat = $derived(sections.flatMap((s) => (s.foldable && collapsed[s.id] ? [] : s.ids.map((id) => ({ sec: s.id, id, off: !!s.off })))));
   const count = $derived((catalog?.models ?? []).length);
 
+  let popMaxH = $state<number | null>(null);
   async function show() {
     if (disabled) return;
+    popMaxH = placement === 'up' && btn && window.innerWidth >= 720 ? Math.max(180, Math.floor(btn.getBoundingClientRect().top - 20)) : null;
     open = true; q = ''; arrange = false; note = ''; await tick();
     sel = Math.max(0, flat.findIndex((f) => f.id === value));
     box?.focus(); scrollSel();
@@ -104,7 +106,7 @@
     <Icon name="chevdown" size={14} />
   </button>
   {#if open}
-    <div class="pop pop-in" class:down={placement === 'down'} role="dialog" aria-label={`Choose ${label.toLowerCase()}`}>
+    <div class="pop pop-in" class:down={placement === 'down'} style:max-height={popMaxH ? `min(520px, 64vh, ${popMaxH}px)` : undefined} role="dialog" aria-label={`Choose ${label.toLowerCase()}`}>
       <div class="search"><Icon name="search" size={15} />
         <input bind:this={box} bind:value={q} oninput={() => (sel = 0)} onkeydown={key} placeholder="Search models" aria-label="Search models"
           role="combobox" aria-expanded="true" aria-controls={`mc-${uid}-list`} aria-activedescendant={flat[sel] ? `mc-${uid}-${sel}` : undefined} />

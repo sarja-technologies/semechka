@@ -650,7 +650,7 @@
   .chipb:hover:not(:disabled) { color: var(--fg); background: var(--hover); } .chipb.on { color: var(--fg); background: var(--m-ring-soft); border-color: var(--m-ring); }
   .chipb:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; } .chipb:disabled { cursor: default; opacity: 0.6; }
   .send.wide { width: auto; padding: 0 12px 0 9px; gap: 6px; display: inline-flex; align-items: center; } .sl { font-size: 13px; font-weight: 500; white-space: nowrap; }
-  .settings { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card-bg); }
+  .settings { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card-bg); max-height: min(40vh, 340px); overflow-y: auto; }
   .fld { display: grid; gap: 2px; font-size: 12px; color: var(--fg-muted); width: 130px; }
   .fld.wide { width: min(100%, 320px); }
   .fld .input { min-height: 32px; padding: 4px 8px; font-size: 13px; color: var(--fg); }

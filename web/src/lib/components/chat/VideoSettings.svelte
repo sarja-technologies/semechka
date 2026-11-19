@@ -201,7 +201,7 @@
       </div>
       <label class="chk">
         <input type="checkbox" checked={value.enhance2k} {disabled} onchange={(e) => onEnhanceChange(e.currentTarget.checked)} data-testid="res-2k" />
-        <span>Enhance to 2K{#if twokDims} <span class="muted">({twokDims[0]}×{twokDims[1]})</span>{/if}</span>
+        <span>Enhance to 2K{#if twokDims}{' '}<span class="muted">({twokDims[0]}×{twokDims[1]})</span>{/if}</span>
       </label>
       {#if summary.text}<p class="tiny note" class:warn={summary.unsupported} role="status" data-testid="res-note">{summary.text}</p>{/if}
     </div>
