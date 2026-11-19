@@ -52,32 +52,39 @@
   const fmtDate = (t: number) =>
     new Date(t * 1000).toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' });
 
-  // Open / close project + start / stop project-scoped generation queue
+  // Open / close project when URL changes
   $effect(() => {
     const want = id, add = addId;
     untrack(() => {
       if (!op?.enabled) return;
       if (want && ed.project?.id !== want) {
-        queue?.stop();
-        ed.open(want).then(() => {
-          if (ed.project?.id === want) {
-            const q = new MediaQueue({ projectId: want });
-            q.oncomplete = (j) => {
-              ed.loadProjectMedia();
-              if (j.status === 'completed') toast(`${j.kind === 'image' ? 'Image' : 'Video'} ready in Project Media.`);
-            };
-            queue = q;
-            q.start();
-          }
-        });
+        ed.open(want);
       } else if (!want && add) {
         startFrom(add);
       } else if (!want) {
-        queue?.stop();
-        queue = null;
         if (ed.project) ed.close();
         ed.list();
       }
+    });
+  });
+
+  // Bind project-scoped generation queue whenever ed.project.id changes (covers create(), open(), and startFrom())
+  $effect(() => {
+    const pid = ed.project?.id ?? null;
+    untrack(() => {
+      if (queue?.projectId === pid) return;
+      queue?.stop();
+      if (!pid) {
+        queue = null;
+        return;
+      }
+      const q = new MediaQueue({ projectId: pid });
+      q.oncomplete = (j) => {
+        ed.loadProjectMedia();
+        if (j.status === 'completed') toast(`${j.kind === 'image' ? 'Image' : 'Video'} ready in Project Media.`);
+      };
+      queue = q;
+      q.start();
     });
   });
 
