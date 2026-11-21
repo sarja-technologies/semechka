@@ -59,6 +59,10 @@
     for (const s of VIEW_SLOTS) if (slots[s] && !keys.has(slots[s]!)) slots[s] = null;
     if (picked && !keys.has(picked)) picked = ready[0]?.key ?? null;
   });
+  $effect(() => {   // the model chosen first is one the Spark can run: when the default is not installed, start on the first that is
+    const i = info[model];
+    if (i && !i.installed) { const ok = MODELS.find((m) => info[m.id]?.installed); if (ok) model = ok.id; }
+  });
   const randomSeed = () => (seed = Math.floor(Math.random() * 2 ** 31));
 
   function body(key?: string): Record<string, unknown> {

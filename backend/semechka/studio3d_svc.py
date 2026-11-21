@@ -31,7 +31,7 @@ MAX_UPLOAD = 40 * 1024 * 1024
 MAX_PHOTO = 60 * 1024 * 1024
 VIEW_SLOTS = ("front", "back", "left", "right", "top")
 REL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}(/[A-Za-z0-9][A-Za-z0-9._-]{0,80}){0,3}$")
-PATH_RE = re.compile(r"(?:/home|/root|/tmp|/var|/opt|/usr|/mnt)/[^\s'\"|,;)\]]+")
+PATH_RE = re.compile(r"(?:/home|/root|/tmp|/var|/opt|/usr|/mnt|~)/[^\s'\"|,;)\]]+")
 
 
 class Studio3DError(Exception):
@@ -42,7 +42,7 @@ class Studio3DError(Exception):
 
 def clean(text: Any, limit: int = 600) -> str:
     """A message from a service with every server path replaced, cut to a readable length."""
-    t = PATH_RE.sub("(server path)", str(text or "")).replace("~/ai3d", "(server path)")
+    t = PATH_RE.sub("(server path)", str(text or ""))
     return t[:limit]
 
 

@@ -101,7 +101,7 @@ def test_status_reports_models_and_memory_as_the_service_does(web):
     s = web.get("/api/studio3d/status").json()
     m = {x["id"]: x for x in s["models"]}
     assert m["trellis2"]["installed"] and not m["hunyuan21"]["installed"]
-    assert "not installed" in m["hunyuan21"]["problem"] and "/home/" not in m["hunyuan21"]["problem"]      # the Spark's paths are never shown
+    assert "not installed" in m["hunyuan21"]["problem"] and "/home/" not in m["hunyuan21"]["problem"] and "~/" not in m["hunyuan21"]["problem"]      # the Spark's paths are never shown
     assert s["system"]["avail_gib"] == 18.8 and s["system"]["swap_used_frac"] == 0.996 and s["system"]["reserve_gib"] == 16.0
     assert s["service"]["reachable"] and s["recon"] == {"available": True, "reachable": True}
 

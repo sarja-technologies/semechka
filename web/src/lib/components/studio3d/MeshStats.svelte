@@ -14,7 +14,7 @@
     if (n(m.faces)) out.push(['Triangles', n(m.faces)!]);
     if (n(m.vertices)) out.push(['Vertices', n(m.vertices)!]);
     if (m.size?.length === 3) out.push([recon ? 'Size (model units)' : 'Size (file units)', m.size.map(dim).join(' × ')]);
-    if (m.watertight_objects != null && m.objects) out.push(['Closed surface', m.watertight_objects === m.objects ? (m.objects > 1 ? `Yes, all ${m.objects} parts` : 'Yes') : m.watertight_objects === 0 ? 'No, it has holes' : `${m.watertight_objects} of ${m.objects} parts`]);
+    if (m.watertight_objects != null && m.objects) out.push(['Closed surface', m.watertight_objects === m.objects ? (m.objects > 1 ? `Yes, all ${m.objects} parts` : 'Yes') : m.watertight_objects === 0 ? 'No, it has open edges' : `${m.watertight_objects} of ${m.objects} parts`]);
     if (m.has_uv != null) out.push(['UV map', m.has_uv ? 'Yes' : 'No']);
     if (m.textured_objects != null && m.objects) out.push(['Textured', m.textured_objects ? (m.textured_objects === m.objects ? 'Yes' : `${m.textured_objects} of ${m.objects} parts`) : 'No']);
     else if (m.textured_objects != null) out.push(['Textured', m.textured_objects ? 'Yes' : 'No']);

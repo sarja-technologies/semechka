@@ -100,7 +100,7 @@ def system():
 @app.get("/api/models", dependencies=[Depends(auth)])
 def models():
     t = {"trellis2": "TRELLIS.2-4B", "hunyuan21": "Hunyuan3D 2.1 (shape + PBR paint)", "hunyuan2mv": "Hunyuan3D-2mv (multiview)", "qwen3-vl": "Qwen3-VL-32B-Thinking (Q4_K_M)"}
-    return [{"id": k, "title": v, "kind": "image", "installed": S["installed"][k], "problem": "" if S["installed"][k] else "environment not installed (/home/fylume/ai3d/envs/" + k + ")",
+    return [{"id": k, "title": v, "kind": "image", "installed": S["installed"][k], "problem": "" if S["installed"][k] else "environment not installed (/home/fylume/ai3d/envs/" + k + "). Save a token at ~/.cache/huggingface/token then run /home/fylume/ai3d/fetch.sh",
              "est_gib": 30.0, "license": "MIT"} for k, v in t.items()]
 
 
