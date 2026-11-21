@@ -8,7 +8,8 @@
   const groups = $derived<{ title: string; tools: Tool[] }[]>([
     { title: 'Studios & editors', tools: [
       { href: '/openjutsu', icon: 'openjutsu', title: 'OpenJutsu Studio', what: 'Generate pictures and videos from words with shared generation history, or replace subjects in an uploaded video.', on: !!(o.image?.enabled || o.video?.enabled || o.openjutsu?.enabled) },
-      { href: '/editor', icon: 'film', title: 'Video Studio', what: 'AI-native video creation workspace: generate images and queue multiple videos directly inside your project, arrange on a multitrack timeline with text, transitions, and audio, and export MP4.', on: !!o.editor?.enabled }
+      { href: '/editor', icon: 'film', title: 'Video Studio', what: 'AI-native video creation workspace: generate images and queue multiple videos directly inside your project, arrange on a multitrack timeline with text, transitions, and audio, and export MP4.', on: !!o.editor?.enabled },
+      { href: '/studio3d', icon: 'cube', title: '3D Studio', what: 'Make a 3D model from a picture, from several views or from photos of a real object, have a vision model read your reference photos, and look at, check and download the results.', on: !!o.studio3d?.enabled }
     ] },
     { title: 'Pictures', tools: [
       { href: '/imajutsu', icon: 'image', title: 'Picture studio', what: 'Edit a picture with words, replace a subject, paint over or extend an area, work from reference pictures, restyle, adjust. Shows exactly what is sent to the model (Imajutsu).', on: !!o.imajutsu?.enabled },

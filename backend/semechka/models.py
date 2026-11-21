@@ -305,6 +305,7 @@ from . import models_files  # noqa: F401  (workspace files, jobs, contexts)
 from . import models_agents  # noqa: F401  (cloud agents, runs, memory)
 from . import models_work  # noqa: F401  (Work Mode sessions, events, artifacts, skills)
 from . import models_editor  # noqa: F401  (Video Editor projects)
+from . import models_studio3d  # noqa: F401  (3D Studio: who owns which Studio3D job, upload and photo project)
 
 
 class EmailToken(Base):

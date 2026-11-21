@@ -42,6 +42,9 @@ registerSource({
     if (ops.editor?.enabled) {
       out.push({ id: 'go:exp:editor', group: 'Experiments', label: 'Video Editor', keywords: 'timeline cut trim crop export', run: () => goto('/editor') });
     }
+    if (ops.studio3d?.enabled) {
+      out.push({ id: 'go:exp:studio3d', group: 'Experiments', label: '3D Studio', keywords: '3d model mesh glb photogrammetry trellis hunyuan', run: () => goto('/studio3d') });
+    }
     for (const n of secondaryNav(app.me.ui)) out.push({ id: `go:${n.id}`, group: 'Go to', label: n.label, run: () => goto(n.href) });
     out.push({ id: 'go:account', group: 'Go to', label: 'Account and security', keywords: 'password mfa two-factor sessions', run: () => goto('/account') });
     if (can('admin.overview')) {

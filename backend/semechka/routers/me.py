@@ -49,6 +49,8 @@ def operations(ctx_s, st, p, g, modes: dict) -> dict:
     out["imajutsu"] = imajutsu_svc.availability(st, ctx_s, p, modes["image"])  # the Imajutsu navigation entry (an image model with txt2img or edit the person may use)
     keep = bool(g("chat.attachments") and g("ui.file_upload") and p.can("chat.attach")) or modes["image"]["enabled"] or modes["video"]["enabled"]   # same rule as media_assets.library_ok
     out["editor"] = {"enabled": keep, "reason": "Adding pictures and videos is turned off for you by your administrator."}   # the Video Editor navigation entry (it works on files in the Library)
+    from .. import studio3d_svc
+    out["studio3d"] = studio3d_svc.availability(st, ctx_s, p, modes)  # the 3D Studio entry under Experiments (a Studio3D service is set up and the person may use generated media)
     from .. import media_extras
     out["extras"] = media_extras.availability(st, ctx_s, p, modes)  # the Experimental Audio / Tools / 3D groups (tools an administrator enabled for this person)
     return out

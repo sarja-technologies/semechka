@@ -11,13 +11,13 @@ const starts = (...p: string[]) => (path: string) => p.some((x) => path === x ||
 const ALL: PrimaryEntry[] = [
   { id: 'chat', label: 'Chat', href: '/chat', icon: 'chat', match: starts('/chat') },
   // OpenJutsu Studio, Video Editor, the full-screen Images/Videos pages and Imajutsu are reached from Experiments, so they keep its tab lit
-  { id: 'experimental', label: 'Experiments', href: '/experimental', icon: 'sliders', match: starts('/experimental', '/image', '/video', '/imajutsu', '/openjutsu', '/editor') }
+  { id: 'experimental', label: 'Experiments', href: '/experimental', icon: 'sliders', match: starts('/experimental', '/image', '/video', '/imajutsu', '/openjutsu', '/editor', '/studio3d') }
 ];
 
 /** True when the server offers any experimental tool: OpenJutsu Studio, Video Editor, advanced generation, the picture studio, or analysing a video. */
 export function experimentalAvailable(ui: any): boolean {
   const o = ui?.operations ?? {};
-  return !!(o.image?.enabled || o.video?.enabled || o.imajutsu?.enabled || o.openjutsu?.enabled || o.editor?.enabled || o.extras?.enabled);
+  return !!(o.image?.enabled || o.video?.enabled || o.imajutsu?.enabled || o.openjutsu?.enabled || o.editor?.enabled || o.studio3d?.enabled || o.extras?.enabled);
 }
 
 /** The primary places this person may use. A place the server does not offer is left out entirely (no dead link). */

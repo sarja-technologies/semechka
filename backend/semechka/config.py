@@ -28,6 +28,11 @@ class Config:
     instance_name: str = field(default_factory=lambda: os.environ.get("SEMECHKA_INSTANCE_NAME", ""))
     # Where the shared secret for the signed Schemra proxy headers lives (a file, mode 0600; never in the database).
     schemra_secret_file: str | None = field(default_factory=lambda: os.environ.get("SEMECHKA_SCHEMRA_SECRET_FILE") or None)
+    # 3D Studio (docs/STUDIO3D.md): the Spark's Studio3D service and the photogrammetry service behind it. The Studio3D bearer token is read from this
+    # file on every request that needs it; it is never stored in the database, in the repository or in any response. Both URLs are private-network only.
+    studio3d_url: str = field(default_factory=lambda: os.environ.get("SEMECHKA_STUDIO3D_URL", "").rstrip("/"))
+    studio3d_token_file: Path | None = field(default_factory=lambda: Path(p).expanduser() if (p := os.environ.get("SEMECHKA_STUDIO3D_TOKEN_FILE")) else None)
+    recon3d_url: str = field(default_factory=lambda: os.environ.get("SEMECHKA_RECON3D_URL", "").rstrip("/"))
     # Test hooks: disable background sweepers.
     background: bool = True
 
@@ -46,6 +51,10 @@ class Config:
     @property
     def trinodal_token_path(self) -> Path:
         return self.trinodal_token_file or (self.data_dir / "trinodal-token")
+
+    @property
+    def studio3d_token_path(self) -> Path:
+        return self.studio3d_token_file or (self.data_dir / "studio3d-token")
 
     @property
     def setup_token_path(self) -> Path:
