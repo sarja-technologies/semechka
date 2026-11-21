@@ -44,7 +44,8 @@ def engine_id(real_id: str) -> str:
 def kind_of(m: Model) -> str:
     if m.real_id.startswith(MEDIA_PREFIXES):
         return "media"
-    if m.real_id.startswith(LLM_PREFIXES) or (m.meta or {}).get("router"):  # `router`: a model of the llama.cpp router
+    meta = m.meta or {}
+    if m.real_id.startswith(LLM_PREFIXES) or meta.get("router") or meta.get("yaob") or meta.get("identity") or m.real_id.startswith("yaob-"):
         return "llm"
     return "other"
 
@@ -392,3 +393,21 @@ async def wait_for_chat_slot(ad, eid: str, want_ctx: int | None, deadline: float
             raise TimeoutError
         yield slot
         await asyncio.sleep(SLOT_POLL_SECONDS)
+
+
+# ---- read-only readiness probe (lazy loading happens strictly on inference requests, never on selection) ----
+async def model_readiness(st, b: Backend, m: Model) -> dict:
+    """Strictly non-mutating readiness snapshot. Never starts a backend or loads a cognitive core."""
+    ad = adapter_for(b, st)
+    if hasattr(ad, "readiness"):
+        return await ad.readiness(m.real_id)
+    status = await cached_state(st, b)
+    ms = model_state(m, status)
+    if ms == "loaded":
+        return {"state": "ready", "ready": True, "detail": "Ready", "error": None}
+    if ms == "loading":
+        return {"state": "loading", "ready": False, "detail": "Loading model…", "error": None}
+    if ms == "error":
+        return {"state": "error", "ready": False, "detail": "Failed to load", "error": "Failed to load"}
+    return {"state": "ready" if status is not None else "idle", "ready": status is not None,
+            "detail": "Ready" if status is not None else "Standby", "error": None}

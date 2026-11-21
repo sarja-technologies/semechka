@@ -92,6 +92,38 @@ def is_external(m: Model, backend: Backend) -> bool:
     return bool((m.meta or {}).get("external"))
 
 
+def is_internal_yaob_variant(m: Model, backend: Backend | None = None) -> bool:
+    """True for internal Yaob evaluation/ablation variants (`-core`, `-retrieval`, `-rag`) that must never appear as
+    user-facing models in chat selectors."""
+    from .adapters import yaob
+    meta = m.meta or {}
+    if backend is not None and backend.adapter == "yaob":
+        meta = {**meta, "yaob": True}
+    return yaob.is_internal_variant(m.real_id, m.alias, meta)
+
+
+def resolve_model(s, model_ref: str | None) -> Model | None:
+    """Resolve a model primary key, or transparently resolve a merged legacy PK or Yaob release alias to its canonical row."""
+    if not model_ref:
+        return None
+    m = s.get(Model, model_ref)
+    if m is not None:
+        return m
+    # Fallback for historical API clients or bookmarks referencing retired duplicate IDs or canonical/legacy real_ids.
+    candidates = list(s.execute(select(Model)).scalars())
+    matched: list[Model] = []
+    for cand in candidates:
+        meta = cand.meta or {}
+        if model_ref in (meta.get("merged_ids") or []):
+            return cand
+        if cand.real_id == model_ref or model_ref == meta.get("canonical_id") or model_ref in (meta.get("legacy_ids") or []):
+            matched.append(cand)
+    if not matched:
+        return None
+    matched.sort(key=lambda x: (1 if x.enabled else 0, 1 if x.available else 0), reverse=True)
+    return matched[0]
+
+
 def accessible_models(s, p: perms.Principal, st, mode: str = "chat", *, include_hidden: bool = True) -> list[tuple[Model, Backend]]:
     """Models this person may use for `mode`, in the administrator's order: those offered to them first, then the
     restricted ones they may still use because they hold models.use_all."""
@@ -99,11 +131,21 @@ def accessible_models(s, p: perms.Principal, st, mode: str = "chat", *, include_
     backends = {b.id: b for b in s.execute(select(Backend)).scalars()}
     by_model = catalog_svc.grants_by_model(s)
     offered, restricted = [], []
+    seen_yaob_backends: set[str] = set()
     for m in catalog_svc.ordered_models(s):
         if m.hidden and not include_hidden:
             continue
         b = backends.get(m.backend_id)
-        if b and model_access(s, p, m, b, st, mode, by_model.get(m.id, []))[0]:
+        if b is None or is_internal_yaob_variant(m, b):
+            continue
+        if b.adapter == "yaob":
+            if not m.enabled and b.id in seen_yaob_backends:
+                continue
+        if model_access(s, p, m, b, st, mode, by_model.get(m.id, []))[0]:
+            if b.adapter == "yaob":
+                if b.id in seen_yaob_backends:
+                    continue
+                seen_yaob_backends.add(b.id)
             (restricted if is_restricted(s, p, m, mode, by_model.get(m.id, [])) else offered).append((m, b))
     return offered + restricted
 

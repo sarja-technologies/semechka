@@ -20,6 +20,77 @@ STATUS_STATES = ("searching_web", "reading_sources", "verifying")
 SOURCE_KINDS = ("web", "reference")
 MAX_SOURCES = 20
 
+INTERNAL_VARIANT_SUFFIXES = ("-core", "-retrieval", "-rag", "-baseline")
+_INTERNAL_NAME_MARKERS = ("core only", "ordinary retrieval", "retrieval only")
+
+
+def is_internal_variant(real_id: str | None, name: str | None = None, meta: dict | None = None) -> bool:
+    """True for internal Yaob evaluation/ablation modes (core-only, retrieval-only, rag-only).
+    These are internal testing modes, never user-facing standalone chat models."""
+    m = meta or {}
+    if m.get("internal_variant"):
+        return True
+    rid = (real_id or "").strip().lower()
+    is_yaob = rid.startswith("yaob-") or bool(m.get("yaob")) or bool(m.get("identity"))
+    if not is_yaob:
+        return False
+    if any(rid.endswith(sfx) for sfx in INTERNAL_VARIANT_SUFFIXES):
+        return True
+    nm = (name or m.get("display_name") or "").strip().lower()
+    return any(tok in nm for tok in _INTERNAL_NAME_MARKERS)
+
+
+def select_canonical_release(rows: list[dict], *, status: dict | None = None,
+                             primary_model: str | None = None) -> tuple[dict | None, list[str]]:
+    """Collapse a Yaob backend's `/v1/models` list into ONE canonical standalone release plus its legacy aliases.
+
+    Filters out internal testing variants (`-core`, `-retrieval`, `-rag`), merges `legacy_of` aliases into their
+    canonical release, and chooses the single primary release served by this Yaob instance.
+    """
+    candidates = [m for m in rows if isinstance(m, dict) and isinstance(m.get("id"), str)
+                  and not is_internal_variant(m.get("id"), m.get("name"))]
+    if not candidates:
+        return None, []
+
+    by_id = {m["id"]: m for m in candidates}
+    aliases_for: dict[str, list[str]] = {}
+    primaries: list[dict] = []
+    for m in candidates:
+        mid = m["id"]
+        lof = m.get("legacy_of")
+        if isinstance(lof, str) and lof in by_id and lof != mid:
+            aliases_for.setdefault(lof, []).append(mid)
+            continue
+        primaries.append(m)
+        yaob_rec = m.get("yaob") if isinstance(m.get("yaob"), dict) else {}
+        for lid in yaob_rec.get("legacy_ids") or []:
+            if isinstance(lid, str) and lid != mid:
+                aliases_for.setdefault(mid, []).append(lid)
+
+    if not primaries:
+        primaries = candidates
+
+    chosen: dict | None = None
+    if primary_model:
+        for p in primaries:
+            if p["id"] == primary_model or primary_model in aliases_for.get(p["id"], []):
+                chosen = p
+                break
+    if chosen is None:
+        # Prefer the entry with an explicit runtime `yaob` identity record (e.g. `yaob-origin` on an Origin server,
+        # rather than the inherited N10K fallback id `yaob-c4b-n10k`).
+        with_identity = [p for p in primaries if isinstance(p.get("yaob"), dict)]
+        if with_identity:
+            chosen = with_identity[0]
+    if chosen is None and isinstance(status, dict) and isinstance(status.get("model"), str):
+        st_mid = status["model"]
+        chosen = next((p for p in primaries if p["id"] == st_mid or st_mid in aliases_for.get(p["id"], [])), None)
+    if chosen is None:
+        chosen = primaries[0]
+
+    legacy_ids = sorted(set(x for x in aliases_for.get(chosen["id"], []) if x != chosen["id"]))
+    return chosen, legacy_ids
+
 _CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069]")
 _DATE = re.compile(r"^\d{4}(-\d{2}(-\d{2})?)?([T ][0-9:.]+(Z|[+-]\d{2}:?\d{2})?)?$")
 _HOST = re.compile(r"^[a-z0-9.-]{1,253}$|^\[[0-9a-f:.]+\]$", re.I)

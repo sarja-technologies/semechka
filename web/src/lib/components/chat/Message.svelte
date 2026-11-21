@@ -81,7 +81,7 @@
       {#if showSources && known.length}<Sources sources={known} />{/if}
       {#if thinking}<Thinking text={thinking} expanded={thinkOpen} ontoggle={onthink} />{/if}
       {#if m.content}<Markdown text={m.content} cites={showSources ? cited : []} />
-      {:else}<p class="muted small">{m.status === 'error' ? 'The model did not return a reply.' : m.status === 'stopped' ? 'Stopped before any text arrived.' : 'No text was produced.'}</p>{/if}
+      {:else}<p class="muted small">{m.status === 'error' ? 'The model did not return a reply.' : m.status === 'stopped' ? 'Stopped before any text arrived.' : 'No text was produced.'}{#if m.status === 'error' && canRegenerate && !busy} <button type="button" class="btn ghost sm" onclick={() => act.regenerate(m)}>Retry</button>{/if}</p>{/if}
       {#if showSources && cited.length}<Sources sources={cited} kind="web" />{/if}
       {#if m.meta?.trimmed}<p class="tiny muted note"><Icon name="info" size={13} /> The {m.meta.trimmed} oldest message{m.meta.trimmed === 1 ? '' : 's'} did not fit in this model's context window and {m.meta.trimmed === 1 ? 'was' : 'were'} left out of this reply.</p>{/if}
     {/if}

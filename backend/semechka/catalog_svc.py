@@ -40,6 +40,7 @@ class Provider:
 # Order matters: the first match wins, so fine-tune families come before their base family. The developer is the
 # party that made the model, never the account that re-packaged (quantised) it or the runtime that serves it.
 PROVIDERS: list[Provider] = [
+    Provider("yaob", "Yaob (Fylume)", "Yb", "#2F6A9E", (r"\byaob\b",)),
     Provider("dolphin", "Dolphin AI", "Dp", "#3E6A7A", (r"dolphin",), finetuner=True),
     Provider("nous", "Nous Research", "Nh", "#5B5F45", (r"hermes", r"\bnous"), finetuner=True),
     Provider("huihui", "huihui.ai", "Hh", "#5A5A66", (r"huihui",), finetuner=True),

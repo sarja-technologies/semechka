@@ -65,7 +65,7 @@
   const queueText = (q: any) => q.reason === 'engine_busy' ? 'Waiting for the engine to finish another reply'
     : q.reason === 'model_switch' ? 'Waiting for replies from another model to finish'
     : `In queue, position ${q.position}`;
-  const loadingText = (l: { elapsed: number }) => `Loading the model${l.elapsed >= 1 ? ` (${Math.round(l.elapsed)} s)` : ''}`;
+  const loadingText = (l: { elapsed: number }) => `Starting ${live?.model || 'model'}…${l.elapsed >= 1 ? ` (${Math.round(l.elapsed)} s)` : ''}`;
   // what a Yaob system reports it is doing before it writes (searching the web, reading what it found)
   const activity = $derived(live && !live.text ? activityText(live.activity) : '');
   const statusText = $derived(live ? (live.status === 'stopping' ? 'Stopping' : live.queue ? queueText(live.queue) : live.loading ? loadingText(live.loading) : live.status === 'sending' ? 'Sending' : activity ? activity : live.text ? 'Assistant is writing' : 'Assistant is replying') : thread.outcome);

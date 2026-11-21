@@ -9,8 +9,8 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 
-from .. import adapters, lifecycle_svc
-from ..deps import Ctx, audit_ctx, require, require_any
+from .. import adapters, lifecycle_svc, services
+from ..deps import Ctx, audit_ctx, current, require, require_any
 from ..models import Backend, Model
 
 router = APIRouter(prefix="/api")
@@ -80,7 +80,7 @@ async def engines(ctx: Ctx = Depends(require_any(LOAD, "ops.queue.view", "admin.
 
 
 def _model(ctx: Ctx, mid: str) -> tuple[Model, Backend]:
-    m = ctx.s.get(Model, mid)
+    m = services.resolve_model(ctx.s, mid)
     if m is None:
         raise _err(404, "not_found", "No such model.")
     return m, ctx.s.get(Backend, m.backend_id)
@@ -157,3 +157,21 @@ async def worker_stop(bid: str, ctx: Ctx = Depends(require(LOAD))):
         busy = rec["error_kind"] == "busy"
         raise _err(409 if busy else 502, "busy" if busy else "engine_error", rec["error"] or "The engine refused.")
     return {"ok": True, "operation": rec}
+
+
+def _check_user_model(ctx: Ctx, mid: str) -> tuple[Model, Backend]:
+    m, b = _model(ctx, mid)
+    if b is None:
+        raise _err(404, "not_found", "No such backend.")
+    ok, why = services.model_access(ctx.s, ctx.principal, m, b, ctx.st, "chat")
+    if not ok:
+        raise _err(403, "forbidden", why or "You cannot use this model.")
+    return m, b
+
+
+@router.get("/models/{mid}/readiness")
+async def model_readiness(mid: str, ctx: Ctx = Depends(current)):
+    """Strictly read-only readiness probe (never starts backends or loads models)."""
+    m, b = _check_user_model(ctx, mid)
+    ctx.s.commit()
+    return await lifecycle_svc.model_readiness(ctx.st, b, m)

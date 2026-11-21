@@ -93,7 +93,7 @@
       d.reasoning ? 'Reasons step by step' : null, ...(m.media_modes ?? []).map((x: string) => MODES[x]).filter(Boolean)].filter(Boolean).join(' · ');
   }
   const sees = (m: any) => (m.capabilities ?? []).includes('vision');
-  const STATE: Record<string, string> = { loaded: 'Loaded', loading: 'Loading', error: 'Failed to load' };
+  const STATE: Record<string, string> = { loaded: 'Ready', loading: 'Loading', error: 'Failed to load' };
   const idxOf = (sec: string, id: string) => flat.findIndex((f) => f.sec === sec && f.id === id);
 </script>
 

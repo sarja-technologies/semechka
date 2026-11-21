@@ -580,7 +580,7 @@ def _resolve_model(ctx: Ctx, model_id: str | None, fallback: str | None, mode: s
     mid = model_id or fallback
     if not mid:
         raise HTTPException(422, {"code": "no_model", "message": "Choose a model first."})
-    m = ctx.s.get(Model, mid)
+    m = services.resolve_model(ctx.s, mid)
     # Not found and not permitted look identical, so model identifiers cannot be probed.
     if m is None:
         raise HTTPException(403, {"code": "model_forbidden", "message": "You do not have access to this model."})

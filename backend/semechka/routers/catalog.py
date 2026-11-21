@@ -387,7 +387,7 @@ async def chooser(operation: str = "text", ctx: Ctx = Depends(current)):
         need = "vision" if mode == "vision" else services.MODE_CAPABILITY[mode]
         for m in catalog_svc.ordered_models(ctx.s):
             b = backends.get(m.backend_id)
-            if m.id in have or m.hidden or not m.available or b is None or need not in catalog_svc.capabilities(m):
+            if m.id in have or m.hidden or not m.available or b is None or services.is_internal_yaob_variant(m, b) or need not in catalog_svc.capabilities(m):
                 continue
             ok, why = services.model_access(ctx.s, p, m, b, ctx.st, mode, grants.get(m.id, []))
             r = _row(ctx, m, b, catalog_svc.profile_of(m, icons, logos), opts, usable=False,
