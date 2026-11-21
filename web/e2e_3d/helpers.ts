@@ -50,4 +50,4 @@ export async function openStudio(page: Page, tab = '') {
   await expect(page.getByRole('heading', { name: '3D Studio', level: 1 })).toBeVisible();
 }
 /** A pixel hash of the viewer stage: changes when the model is drawn differently or turned. */
-export async function stagePixels(page: Page) { const b = await page.locator('.v3 .stage').screenshot(); return (await import('node:crypto')).createHash('sha256').update(b).digest('hex'); }
+export async function stagePixels(page: Page) { const b = await page.locator('.v3 .stage').last().screenshot(); return (await import('node:crypto')).createHash('sha256').update(b).digest('hex'); }
