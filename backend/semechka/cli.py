@@ -364,6 +364,60 @@ def cmd_migrate(a, cfg: Config):
         print(f"Data is now at schema {migrations.current_version(c)}.")
 
 
+def cmd_token(a, cfg: Config):
+    """Create, list, or revoke scoped API tokens for external MCP clients and autonomous agents."""
+    from sqlalchemy import select
+    from .db import Database
+    from .models import User
+    from .models_tokens import ApiToken
+    from . import tokens_svc
+
+    db = Database(cfg.db_url)
+    db.create_all()
+    with db.session(write=(a.action != "list")) as s:
+        if a.action == "list":
+            rows = s.execute(select(ApiToken).order_by(ApiToken.created_at.desc())).scalars().all()
+            for r in rows:
+                u = s.get(User, r.user_id)
+                status = "active" if r.revoked_at is None else "revoked"
+                print(f"{r.id}  {r.token_prefix}...  [{status}]  client={r.client_name!r}  user={u.email if u else r.user_id}  scopes={','.join(r.scopes or [])}")
+            return
+        if a.action == "create":
+            if a.email:
+                u = s.execute(select(User).where(User.email == a.email.lower())).scalar_one_or_none()
+            else:
+                u = s.execute(select(User).order_by(User.created_at.asc()).limit(1)).scalar_one_or_none()
+            if u is None:
+                raise SystemExit(f"User not found: {a.email or '(first user)'}")
+            scopes = (
+                list(tokens_svc.READONLY_SCOPES)
+                if a.preset == "readonly"
+                else list(tokens_svc.AGENT_AUTONOMOUS_SCOPES)
+                if a.preset == "autonomous"
+                else [x.strip() for x in (a.scopes or "").split(",") if x.strip()]
+            )
+            row, secret = tokens_svc.create_token(
+                s,
+                user_id=u.id,
+                name=a.name or a.client_name,
+                client_name=a.client_name,
+                scopes=scopes,
+                quota_max_active=a.max_active,
+                quota_max_queued=a.max_queued,
+                rate_limit_rpm=a.rpm,
+                isolate_jobs=a.isolate,
+                expires_days=a.expires_days,
+            )
+            print(json.dumps({"token": tokens_svc.token_out(row), "secret": secret}, indent=2))
+            return
+        if a.action == "revoke":
+            row = s.get(ApiToken, a.token_id)
+            if row is None:
+                raise SystemExit(f"Token not found: {a.token_id}")
+            row.revoked_at = time.time()
+            print(f"Revoked {row.id} ({row.client_name})")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="semechka", description="Semechka: a configurable, private AI platform for your own infrastructure.")
     ap.add_argument("--version", action="version", version=__version__)
@@ -398,6 +452,20 @@ def main(argv=None):
     og.add_argument("--confirm", default="", help="for purge: repeat the organisation's short name")
     og.add_argument("--force", action="store_true")
     og.set_defaults(fn=cmd_org)
+    tk = sub.add_parser("token", help="create, list, or revoke scoped API tokens for MCP / agent clients")
+    tk.add_argument("action", choices=["create", "list", "revoke"])
+    tk.add_argument("--email", default="", help="owner email (defaults to first user)")
+    tk.add_argument("--name", default="", help="token label")
+    tk.add_argument("--client-name", default="MCP Client", help="originating client label (e.g. Hermes Agent, Claude Code)")
+    tk.add_argument("--preset", choices=["autonomous", "readonly", "custom"], default="autonomous")
+    tk.add_argument("--scopes", default="", help="comma-separated scopes when --preset=custom")
+    tk.add_argument("--max-active", type=int, default=2)
+    tk.add_argument("--max-queued", type=int, default=20)
+    tk.add_argument("--rpm", type=int, default=120)
+    tk.add_argument("--isolate", action="store_true", help="isolate this token to only see/control its own jobs")
+    tk.add_argument("--expires-days", type=int, default=None)
+    tk.add_argument("--token-id", default="", help="token id to revoke")
+    tk.set_defaults(fn=cmd_token)
     sub.add_parser("reset", help="return a disposable instance to the first-run wizard (semechka reset --help)", add_help=False)
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["reset"]:

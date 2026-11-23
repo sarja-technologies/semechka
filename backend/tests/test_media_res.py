@@ -28,8 +28,10 @@ def caps_of_model(mid: str) -> tuple[str, dict]:
 
 
 def test_the_targets_are_the_requested_table():
-    assert media_res.TARGETS == {("16:9", "768p"): (1366, 768), ("16:9", "1080p"): (1920, 1080), ("9:16", "768p"): (768, 1366), ("9:16", "1080p"): (1080, 1920),
-                                 ("4:3", "768p"): (1024, 768), ("4:3", "1080p"): (1440, 1080), ("1:1", "768p"): (768, 768), ("1:1", "1080p"): (1080, 1080)}
+    assert media_res.TARGETS == {("16:9", "768p"): (1366, 768), ("16:9", "1080p"): (1920, 1080), ("16:9", "2K"): (2560, 1440),
+                                 ("9:16", "768p"): (768, 1366), ("9:16", "1080p"): (1080, 1920), ("9:16", "2K"): (1440, 2560),
+                                 ("4:3", "768p"): (1024, 768), ("4:3", "1080p"): (1440, 1080), ("4:3", "2K"): (1920, 1440),
+                                 ("1:1", "768p"): (768, 768), ("1:1", "1080p"): (1080, 1080), ("1:1", "2K"): (1440, 1440)}
     assert media_res.TWOK == {"16:9": (2560, 1440), "9:16": (1440, 2560), "4:3": (1920, 1440), "1:1": (1440, 1440)}
     assert all(w % 2 == 0 and h % 2 == 0 for w, h in [*media_res.TARGETS.values(), *media_res.TWOK.values()])     # codec-compatible
     assert media_res.parse(None, None) == ("1080p", "16:9")                                                          # the defaults
@@ -51,7 +53,11 @@ def test_every_real_model_gets_an_honest_plan_for_every_choice(mid):
                 if p["scaling"] in ("up_ai", "up_plain", "down"):
                     assert not p["native_output"]                                                              # never claimed native when it is not
             z = media_res.plan(kind, caps, q, a, True)
-            assert z["twok"] == {"w": media_res.TWOK[a][0], "h": media_res.TWOK[a][1]}
+            if q == "2K":
+                assert z["target"] == {"w": media_res.TWOK[a][0], "h": media_res.TWOK[a][1]}
+                assert z["twok"] is None
+            else:
+                assert z["twok"] == {"w": media_res.TWOK[a][0], "h": media_res.TWOK[a][1]}
 
 
 def test_h3_needs_ai_for_1080p_and_says_so():

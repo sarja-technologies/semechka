@@ -93,14 +93,15 @@ def recalculate_positions(s, backend_id: str | None = None) -> None:
 
 
 def _encode_request(st, *, params: dict, source_id: str | None = None, references: list[str] | None = None,
-                    extra_params: dict | None = None) -> str:
+                    media_attachments: list[dict] | None = None, extra_params: dict | None = None) -> str:
     # Keep clean validated parameters (excluding transient engine upload ids) so dispatch & retry are lossless.
-    clean_params = {k: v for k, v in params.items() if k not in ("reference_image", "start_image", "extra_references", "mask_image")}
+    clean_params = {k: v for k, v in params.items() if k not in ("reference_image", "start_image", "end_image", "extra_references", "mask_image", "media_attachments")}
     payload = {
         "v": 1,
         "params": clean_params,
         "source_id": source_id,
         "references": list(references or []),
+        "media_attachments": list(media_attachments or []),
         "extra_params": extra_params or {},
     }
     return st.vault.encrypt(json.dumps(payload), "media")
@@ -147,16 +148,23 @@ def enqueue(
     job_id: str | None = None,
     source_id: str | None = None,
     references: list[str] | None = None,
+    media_attachments: list[dict] | None = None,
     project_id: str | None = None,
     origin: str | None = None,
     retry_of: str | None = None,
     extra_params: dict | None = None,
+    priority: int = 0,
+    depends_on_job_id: str | None = None,
 ) -> str:
     """Persist a new job in Semechka's server-side queue (status='queued', remote_id=None) and signal the dispatcher."""
     job_id = job_id or media_svc.new_job_id()
     params = dict(params)
     res = params.get("_res")
     stored_extra = dict(extra_params or {})
+    if priority:
+        stored_extra["priority"] = int(priority)
+    if depends_on_job_id:
+        stored_extra["depends_on_job_id"] = depends_on_job_id
     if res:
         stored_extra["res"] = dict(res)
         media_svc._mem_res_set(st, job_id, dict(res))
@@ -164,10 +172,23 @@ def enqueue(
         stored_extra["source_id"] = source_id
     if references:
         stored_extra["references"] = [{"image": n + 1, "asset": rid} for n, rid in enumerate(references)]
-    visible_params = {k: v for k, v in params.items() if k not in ("prompt", "_res", "reference_image", "start_image", "extra_references", "mask_image")}
+    if media_attachments:
+        stored_extra["media_attachments"] = list(media_attachments)
+    visible_params = {k: v for k, v in params.items() if k not in ("prompt", "_res", "reference_image", "start_image", "end_image", "extra_references", "mask_image", "media_attachments")}
     visible_params.update(stored_extra)
-    req_enc = _encode_request(st, params=params, source_id=source_id, references=references, extra_params=extra_params)
-    order = _next_order(s)
+    req_enc = _encode_request(st, params=params, source_id=source_id, references=references, media_attachments=media_attachments, extra_params=stored_extra)
+    if int(priority or 0) > 0:
+        # Place high-priority jobs ahead of normal-priority pending jobs without disturbing active ones
+        low_order = s.execute(
+            select(func.min(MediaJob.queue_order)).where(
+                MediaJob.status == "queued",
+                MediaJob.remote_id == None,  # noqa: E711
+                MediaJob.cancel_requested == False,  # noqa: E712
+            )
+        ).scalar()
+        order = int(low_order) - int(priority) if low_order is not None else _next_order(s)
+    else:
+        order = _next_order(s)
     j = MediaJob(
         id=job_id,
         user_id=user.id,
@@ -266,13 +287,19 @@ def retry(st, s, principal, user: User, orig: MediaJob) -> str:
     raw_params = dict(decoded.get("params") or {})
     source_id = decoded.get("source_id")
     ref_ids = list(decoded.get("references") or [])
+    media_atts = list(decoded.get("media_attachments") or [])
     extra_params = dict(decoded.get("extra_params") or {})
     if not raw_params.get("prompt"):
         raise QueueError(409, "no_saved_params", "The original prompt is no longer stored, so this job cannot be retried.")
 
     # Re-verify source/reference assets still exist and belong to this user.
-    from . import chat_svc
-    if source_id:
+    from . import chat_svc, video_attachments
+    if media_atts and orig.kind == "video":
+        try:
+            media_atts, _ = video_attachments.validate_attachments(st, s, user.id, m, media_atts)
+        except video_attachments.AttachmentRoleError as e:
+            raise QueueError(e.status, e.code, e.message) from None
+    elif source_id:
         got = chat_svc.load_source(st, s, user.id, source_id)
         if got is None or got[0]["kind"] != "image":
             raise QueueError(422, "asset_missing", "The starting picture for this job is no longer in your library.")
@@ -300,9 +327,9 @@ def retry(st, s, principal, user: User, orig: MediaJob) -> str:
     expires = time.time() + days * 86400 if days and days > 0 else None
     return enqueue(
         st, s, user, orig.kind, m, b, validated, save, expires,
-        source_id=source_id, references=ref_ids, project_id=orig.project_id,
+        source_id=source_id, references=ref_ids, media_attachments=media_atts or None, project_id=orig.project_id,
         origin=orig.origin or "experiments", retry_of=orig.id,
-        extra_params={k: v for k, v in extra_params.items() if k not in ("res", "references", "source_id")} or None,
+        extra_params={k: v for k, v in extra_params.items() if k not in ("res", "references", "source_id", "media_attachments")} or None,
     )
 
 
@@ -424,25 +451,54 @@ async def dispatch_once(st) -> int:
                     if active_dispatched >= concurrency:
                         recalculate_positions_in_tx = True
                         break
-                    nxt = s.execute(
+                    candidates = list(s.execute(
                         select(MediaJob).where(
                             MediaJob.backend_id == bid,
                             MediaJob.status == "queued",
                             MediaJob.remote_id == None,  # noqa: E711
                             MediaJob.cancel_requested == False,  # noqa: E712
-                        ).order_by(MediaJob.queue_order.asc(), MediaJob.created_at.asc(), MediaJob.id.asc()).limit(1)
-                    ).scalar()
-                    if nxt is None:
+                        ).order_by(MediaJob.queue_order.asc(), MediaJob.created_at.asc(), MediaJob.id.asc()).limit(25)
+                    ).scalars())
+                    nxt = None
+                    failed_dep_ids: list[tuple[str, str]] = []
+                    for cand in candidates:
+                        c_dec = _decode_request(st, cand) if (cand.request_enc or cand.prompt_enc) else None
+                        dep_id = ((c_dec or {}).get("extra_params") or {}).get("depends_on_job_id")
+                        if dep_id:
+                            parent = s.get(MediaJob, dep_id)
+                            if parent is None or parent.status in ("failed", "cancelled"):
+                                failed_dep_ids.append((cand.id, f"Dependency job {dep_id} did not complete ({parent.status if parent else 'missing'})."))
+                                continue
+                            if parent.status != "completed":
+                                continue
+                        nxt = cand
+                        break
+                    if failed_dep_ids:
+                        pass
+                    if nxt is None and not failed_dep_ids:
                         recalculate_positions_in_tx = False
                         break
-                    b = s.get(Backend, bid)
-                    m = s.get(Model, nxt.model_id)
-                    job_id, user_id, kind, origin, last_ok = nxt.id, nxt.user_id, nxt.kind, nxt.origin, nxt.last_ok
-                    req_enc = nxt.request_enc or st.__dict__.get("media_ephemeral_req", {}).get(job_id)
-                    decoded = _decode_request(st, nxt) if req_enc or nxt.prompt_enc else None
+                    if nxt is None:
+                        recalculate_positions_in_tx = True
+                        b = m = decoded = None
+                        job_id = user_id = kind = origin = last_ok = None
+                    else:
+                        b = s.get(Backend, bid)
+                        m = s.get(Model, nxt.model_id)
+                        job_id, user_id, kind, origin, last_ok = nxt.id, nxt.user_id, nxt.kind, nxt.origin, nxt.last_ok
+                        req_enc = nxt.request_enc or st.__dict__.get("media_ephemeral_req", {}).get(job_id)
+                        decoded = _decode_request(st, nxt) if req_enc or nxt.prompt_enc else None
+                for f_jid, f_msg in failed_dep_ids:
+                    media_svc._finish(st, f_jid, "failed", f_msg)
+                if nxt is None:
+                    break
                 if b is None or m is None:
                     media_svc._finish(st, job_id, "failed", "The model or inference backend was removed before this job could start.")
                     continue
+                if concurrency <= 1 and media_post.any_active(st):
+                    _set_waiting_text(st, bid, "Waiting for GPU (post-processing in progress)")
+                    recalculate_positions_in_tx = False
+                    break
                 ad = adapter_for(b, st)
                 ok_gate, gate_reason = await _backend_gate(ad, concurrency)
                 if not ok_gate:
@@ -478,6 +534,7 @@ async def _dispatch_job(st, job_id: str, user_id: str, kind: str, m: Model, b: B
     res = params.pop("_res", None)
     source_id = decoded.get("source_id")
     ref_ids = list(decoded.get("references") or [])
+    media_atts = list(decoded.get("media_attachments") or [])
     real = m.real_id.split(":", 1)[1] if ":" in m.real_id else m.real_id
 
     # Mark visibly that dispatch has started (still remote_id=None until submit succeeds).
@@ -488,8 +545,13 @@ async def _dispatch_job(st, job_id: str, user_id: str, kind: str, m: Model, b: B
         j.progress_text = "Starting on media engine…"
 
     try:
-        from . import chat_svc
-        if source_id:
+        from . import chat_svc, video_attachments
+        if media_atts and kind == "video":
+            eng_fields = await video_attachments.upload_for_engine(st, user_id, m, ad, media_atts, res_block=res)
+            if res and res.get("source_fit"):
+                media_post.update_res(st, job_id, source_fit=res["source_fit"])
+            params.update(eng_fields)
+        elif source_id:
             with st.db.session() as s:
                 src = chat_svc.load_source(st, s, user_id, source_id)
             if src is None or src[0]["kind"] != "image":

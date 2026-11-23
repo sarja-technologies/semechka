@@ -7,12 +7,29 @@ export type DurationSpec = {
   options: number[] | null; declared: boolean;
   frames_min: number; frames_max: number; frame_step: number;
   available: boolean; why: string | null;
+  duration_alignment?: string;
+  output_fps_options?: number[];
+  model_min?: number;
+  model_max?: number;
+  exact_trim?: boolean;
 };
-export type DurationPlan = { frames: number; fps: number; seconds: number; requested: number; adjusted: boolean };
+export type DurationPlan = { frames: number; fps: number; seconds: number; requested: number; adjusted: boolean; aligned_seconds?: number };
+
+export function h3AlignedFrames(seconds: number, fps = 24): number {
+  const raw = Math.max(5, Math.round(seconds * fps));
+  const rem = (raw - 5) % 17;
+  return rem === 0 ? raw : raw + (17 - rem);
+}
 
 /** Every frame count the model accepts at `fps`, cut to the organisation's longest clip. */
 export function validFrames(spec: DurationSpec, fps: number = spec.fps, maxSeconds: number | null = null): number[] {
   const out: number[] = [];
+  if (spec.duration_alignment === 'h3_17k_plus_5') {
+    const cap = maxSeconds ? Math.min(spec.max, maxSeconds) : spec.max;
+    const maxF = Math.min(spec.frames_max, h3AlignedFrames(cap, fps));
+    for (let f = spec.frames_min; f <= maxF; f += 17) out.push(f);
+    return out;
+  }
   for (let f = spec.frames_min; f <= spec.frames_max; f += spec.frame_step) if (!maxSeconds || f / fps <= maxSeconds + 1e-9) out.push(f);
   return out;
 }
@@ -21,6 +38,21 @@ export function validFrames(spec: DurationSpec, fps: number = spec.fps, maxSecon
 export function planDuration(seconds: number, spec: DurationSpec, opts: { fps?: number | null; maxSeconds?: number | null } = {}): DurationPlan | null {
   if (!spec.available || !Number.isFinite(seconds) || seconds <= 0) return null;
   const fps = opts.fps && opts.fps > 0 ? opts.fps : spec.fps;
+  if (spec.duration_alignment === 'h3_17k_plus_5') {
+    const lo = spec.min;
+    const hi = opts.maxSeconds ? Math.min(spec.max, opts.maxSeconds) : spec.max;
+    if (hi < lo) return null;
+    const clamped = Math.min(hi, Math.max(lo, Math.round(seconds)));
+    const f = h3AlignedFrames(clamped, fps);
+    return {
+      frames: f,
+      fps,
+      seconds: clamped,
+      aligned_seconds: Math.round((f / fps) * 1000) / 1000,
+      requested: seconds,
+      adjusted: Math.abs(clamped - seconds) > 0.05
+    };
+  }
   const frames = validFrames(spec, fps, opts.maxSeconds ?? null);
   if (!frames.length) return null;
   let target = seconds;

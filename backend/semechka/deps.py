@@ -12,8 +12,9 @@ from fastapi import Depends, HTTPException, Request, Response
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 
-from . import audit, services
+from . import audit, services, tokens_svc
 from .models import SessionRow, User
+from .models_tokens import ApiToken
 from .perms import Principal
 from .state import AppState
 
@@ -110,15 +111,31 @@ def is_https(request: Request) -> bool:
 class Ctx:
     user: User
     principal: Principal
-    session: SessionRow
+    session: SessionRow | None
     s: object
     st: AppState
     ip: str
+    token: ApiToken | None = None
+    client_name: str = "Semechka UI"
 
     def need(self, perm: str):
         d = self.principal.decide(perm)
         if not d.allowed:
             raise HTTPException(403, {"code": "forbidden", "permission": perm, "message": "You do not have access to this."})
+
+    def need_scope(self, scope: str):
+        """Enforce API token scopes when authenticated via a scoped Bearer credential."""
+        if self.token is None:
+            return
+        if scope not in (self.token.scopes or []):
+            raise HTTPException(
+                403,
+                {
+                    "code": "insufficient_scope",
+                    "scope": scope,
+                    "message": f"Client '{self.client_name}' is not authorized for scope '{scope}'.",
+                },
+            )
 
 
 def issue_session(s, st: AppState, request: Request, response: Response, user: User, mfa_ok: bool) -> SessionRow:
@@ -134,7 +151,42 @@ def issue_session(s, st: AppState, request: Request, response: Response, user: U
     return row
 
 
+def _load_bearer(request: Request, s, st: AppState) -> Ctx | None:
+    auth = request.headers.get("authorization") or ""
+    if not auth.lower().startswith("bearer "):
+        return None
+    raw = auth[7:].strip()
+    if not raw.startswith(tokens_svc.TOKEN_PREFIX):
+        return None
+    th = tokens_svc.hash_token(raw)
+    tok = s.execute(select(ApiToken).where(ApiToken.token_hash == th)).scalar_one_or_none()
+    if tok is None:
+        return None
+    now = time.time()
+    if tok.revoked_at is not None or (tok.expires_at is not None and tok.expires_at < now):
+        return None
+    user = s.get(User, tok.user_id)
+    if user is None or user.status != "active":
+        return None
+    tokens_svc.check_rate_limit(st, tok)
+    if request.method not in ("GET", "HEAD", "OPTIONS") and (tok.last_used_at is None or now - tok.last_used_at > 60):
+        tok.last_used_at = now
+    return Ctx(
+        user=user,
+        principal=services.load_principal(s, user),
+        session=None,
+        s=s,
+        st=st,
+        ip=client_ip(request),
+        token=tok,
+        client_name=tok.client_name or "API Client",
+    )
+
+
 def _load(request: Request, s, st: AppState, *, require_mfa=True) -> Ctx | None:
+    bearer = _load_bearer(request, s, st)
+    if bearer is not None:
+        return bearer
     token = request.cookies.get(st.cookie_name)
     if not token:
         return None
@@ -164,13 +216,13 @@ def current(request: Request, s=Depends(get_db, scope="function"), st: AppState 
     ctx = _load(request, s, st)
     if ctx is None:
         raise HTTPException(401, {"code": "unauthenticated", "message": "Sign in to continue."})
-    if request.method not in ("GET", "HEAD", "OPTIONS"):
+    if ctx.token is None and request.method not in ("GET", "HEAD", "OPTIONS"):
         sent = request.headers.get("x-csrf-token", "")
-        if not secrets.compare_digest(sent, ctx.session.csrf):
+        if not ctx.session or not secrets.compare_digest(sent, ctx.session.csrf):
             raise HTTPException(403, {"code": "csrf", "message": "Missing or invalid CSRF token. Reload the page."})
     # MFA enforcement is server-side: until enrolled, only /api/auth/* and /api/me are reachable.
     path = request.url.path
-    if mfa_required_for(ctx) and not ctx.user.totp_enabled and not (path.startswith("/api/auth/") or path == "/api/me"):
+    if ctx.token is None and mfa_required_for(ctx) and not ctx.user.totp_enabled and not (path.startswith("/api/auth/") or path == "/api/me"):
         raise HTTPException(403, {"code": "mfa_enrolment_required",
                                   "message": "Your organisation requires multi-factor authentication. Set it up to continue."})
     return ctx

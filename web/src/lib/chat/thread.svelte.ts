@@ -30,6 +30,10 @@ export type Live = {
 };
 export type Turn = { content: string; attachments: Attachment[]; operation: 'text' | 'image' | 'video'; modelId: string;
   modelLabel: string; media?: Record<string, unknown>; sourceId?: string | null; references?: string[];
+  /** Unified role-assigned video attachments (first_frame, last_frame, subject, style, motion, audio). */
+  mediaAttachments?: { id: string; role: string }[];
+  /** Enable Prompt Override: parse explicitly stated technical settings from the prompt. */
+  promptOverride?: boolean;
   /** Web search for this reply; set only for models that offer it (lib/chat/websearch.svelte.ts). */
   webSearch?: 'auto' | 'on' | 'off';
   /** The iPhone Photo preset of a picture request (the server builds the prompt, the 9:16 size and the wording for the model). */
@@ -286,7 +290,7 @@ export class Thread {
         if (turn.sourceId || turn.attachments.length) throw new ApiError(422, { message: 'Editing or animating a picture needs a saved conversation. Remove the picture or start a saved conversation.' });
         const prompt = mode === 'regenerate' ? anchor!.content : turn.content;
         const model = mode === 'regenerate' ? anchor!.model_id! : turn.modelId;
-        const job = await post('/api/media/jobs', { kind, model_id: model, prompt, save: false, ...(turn.media ?? {}), ...(turn.preset ? { preset: turn.preset.id, scenes: turn.preset.scenes } : {}) });
+        const job = await post('/api/media/jobs', { kind, model_id: model, prompt, save: false, ...(turn.media ?? {}), ...(turn.promptOverride ? { prompt_override: true } : {}), ...(turn.preset ? { preset: turn.preset.id, scenes: turn.preset.scenes } : {}) });
         if (mine !== this.epoch) return;
         const kept = this.before(mode === 'send' ? null : anchor);
         const out = [...kept];
@@ -297,7 +301,10 @@ export class Thread {
         const id = await this.ensure(turn.modelId, ctx, onCreated);
         const body = mode === 'regenerate' ? { mode, parent_id: anchor!.id, model_id: turn.modelId || undefined, media: turn.media }
           : { mode: 'send', operation: kind, content: turn.content, model_id: turn.modelId, attachments: turn.attachments.map((a) => a.id),
-              source_id: turn.sourceId || undefined, references: turn.references?.length ? turn.references : undefined, media: turn.media, ...(turn.preset ? { preset: turn.preset.id, scenes: turn.preset.scenes } : {}), parent_id: mode === 'edit' ? anchor!.parent_id : this.last?.id ?? null };
+              source_id: turn.sourceId || undefined, references: turn.references?.length ? turn.references : undefined,
+              media_attachments: turn.mediaAttachments?.length ? turn.mediaAttachments : undefined,
+              prompt_override: turn.promptOverride || undefined,
+              media: turn.media, ...(turn.preset ? { preset: turn.preset.id, scenes: turn.preset.scenes } : {}), parent_id: mode === 'edit' ? anchor!.parent_id : this.last?.id ?? null };
         const r = await post(`/api/chat/conversations/${id}/generate`, body);
         if (mine !== this.epoch) return;
         this.replaceTail(this.before(mode === 'send' ? null : anchor), mode === 'regenerate' ? [r.message] : [r.user_message, r.message].filter(Boolean));

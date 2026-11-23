@@ -128,7 +128,7 @@ class Canvas(BaseModel):
 
 
 class ExportPreset(BaseModel):
-    height: Literal[360, 480, 720, 1080, 1440, 2160] = 1080
+    height: Literal[360, 480, 720, 768, 1080, 1440, 2160] = 1080
     format: Literal["mp4", "webm"] = "mp4"
     quality: Literal["draft", "standard", "high"] = "standard"
     fps: int | None = Field(default=None, ge=12, le=60)

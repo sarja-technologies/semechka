@@ -500,7 +500,7 @@ DEFS: list[Def] = [
         "model's own default.", "int", 0, min=0, max=2048, scopes=["deployment", "role", "team"],
         edit_perm="admin.settings.edit"),
     Def("media.video_max_seconds", Q, "Longest video clip (seconds)",
-        "Requests whose frames divided by frame rate exceed this are refused.", "int", 8, min=1, max=60,
+        "Requests whose duration exceeds this are refused.", "int", 15, min=1, max=60,
         scopes=["deployment", "role", "team"], merge="min", edit_perm="admin.quotas.edit"),
     Def("media.profile_upload_max_mb", Q, "Largest source file for video editing (MB)",
         "Source videos and reference pictures sent to an editing profile (for example OpenJutsu) may not exceed this.", "int", 512,

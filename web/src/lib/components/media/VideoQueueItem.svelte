@@ -38,13 +38,14 @@
     pending: 'Pending',
     generating: 'Generating',
     enhancing: 'Enhancing',
+    interpolating: 'Interpolating',
     completed: 'Completed',
     failed: 'Failed',
     cancelled: 'Cancelled'
   };
 
   const dstatus = $derived(job.display_status ?? (job.status === 'queued' ? 'pending' : job.status === 'running' ? 'generating' : job.status));
-  const isActive = $derived(dstatus === 'generating' || dstatus === 'enhancing');
+  const isActive = $derived(dstatus === 'generating' || dstatus === 'enhancing' || dstatus === 'interpolating');
   const isPending = $derived(dstatus === 'pending' && !job.dispatched);
   const pct = $derived(typeof job.progress === 'number' && job.progress > 0 ? Math.min(100, Math.round(job.progress * 100)) : null);
 
@@ -73,13 +74,18 @@
     if (job.model) out.push(job.model);
     const secs = p.seconds ?? (p.frames && p.fps ? Math.round((p.frames / p.fps) * 10) / 10 : null) ?? activeAsset?.duration;
     if (secs) out.push(`${Math.round(Number(secs) * 10) / 10}s`);
+    const ofps = p.output_fps ?? p.res?.output_fps ?? p.fps;
+    if (ofps) out.push(`${Math.round(Number(ofps))} FPS${p.res?.post?.fps_method === 'rife_v4.26' ? ' (RIFE)' : ''}`);
     const res = p.res;
     if (res?.quality && res?.aspect) {
       out.push(`${res.quality} · ${res.aspect}`);
     } else if (p.width && p.height) {
       out.push(`${p.width}×${p.height}`);
     }
-    if (res?.enhance_2k || p.enhance_2k) out.push('2K');
+    if (p.h3_route?.label && p.h3_route.mode !== 't2v') out.push(p.h3_route.label);
+    if (p.prompt_overrides?.applied && Object.keys(p.prompt_overrides.applied).length) {
+      out.push('Prompt override');
+    }
     const st = ap.steps ?? p.steps;
     const sp = ap.speed ?? p.speed;
     if (st) out.push(`${st} steps${sp ? ` (${String(sp)})` : ''}`);
@@ -113,6 +119,9 @@
       <span class="st-pill" data-state={dstatus} data-testid="queue-status">
         {#if isPending && job.queue_position}#{job.queue_position} · {/if}{statusLabel[dstatus] ?? dstatus}
       </span>
+      {#if job.origin_client && job.origin_client !== 'Semechka UI'}
+        <span class="tiny client-badge" data-testid="queue-client">{job.origin_client}</span>
+      {/if}
       {#if job.retry_of}<span class="tiny muted">Retry</span>{/if}
       {#if dstatus === 'completed' && job.save && job.assets?.length}
         <span class="tiny lib-badge" data-testid="saved-to-library">Saved to Library</span>
@@ -225,6 +234,7 @@
   .st-pill[data-state='failed'] { background: color-mix(in srgb, var(--danger) 18%, transparent); color: var(--danger); }
   .st-pill[data-state='cancelled'] { opacity: 0.7; }
   .lib-badge { color: var(--fg-muted); }
+  .client-badge { padding: 1px 7px; border-radius: 999px; background: var(--bg-2); border: 1px solid var(--border-strong); color: var(--fg); font-weight: 600; }
   .qi-prompt { margin: 0; font-size: 14px; line-height: 1.4; word-break: break-word; }
   .qi-pills { display: flex; flex-wrap: wrap; gap: 5px; }
   .pill { font-size: 11.5px; padding: 2px 7px; border-radius: 6px; background: var(--bg-2); color: var(--fg-muted); border: 1px solid var(--border); }

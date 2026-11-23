@@ -104,30 +104,29 @@ test('aspectResolutions filters and sorts native sizes for each aspect ratio', (
   assert.deepEqual(aspectResolutions(LTX, '4:3'), []);
 });
 
-test('Auto resolution sends quality, aspect, enhance_2k and NO raw width/height', () => {
+test('Auto resolution sends quality, aspect, output_fps and NO raw width/height', () => {
   const s = reconcileForModel(defaultVideoSettings(SPEC), WAN5B, SPEC);
   s.quality = '768p';
   s.aspect = '9:16';
-  s.enhance2k = true;
+  s.outputFps = 60;
   s.seconds = 3;
   s.secsTouched = true;
   const p = buildVideoParams(s, WAN5B, SPEC);
-  assert.deepEqual(p, { quality: '768p', aspect: '9:16', enhance_2k: true, seconds: 3.0417 });
+  assert.deepEqual(p, { quality: '768p', aspect: '9:16', seconds: 3.0417, output_fps: 60 });
   assert.equal('width' in p, false);
   assert.equal('height' in p, false);
 });
 
-test('explicit native resolution sends width & height natively when Enhance to 2K is off, and combines with quality/aspect/enhance_2k when on', () => {
+test('explicit native resolution sends width & height natively and supports prompt_override flag', () => {
   const s = reconcileForModel(defaultVideoSettings(SPEC), WAN5B, SPEC);
   s.byModel[WAN5B.id].resolution = '960x544';
   const nativeOnly = buildVideoParams(s, WAN5B, SPEC);
-  assert.deepEqual(nativeOnly, { width: 960, height: 544, seconds: 5.0417 });
+  assert.deepEqual(nativeOnly, { width: 960, height: 544, seconds: 5.0417, output_fps: 24 });
   assert.match(resolutionSummary(s, WAN5B, SPEC).text, /Generated natively at 960×544/);
 
-  s.enhance2k = true;
-  const with2k = buildVideoParams(s, WAN5B, SPEC);
-  assert.deepEqual(with2k, { width: 960, height: 544, quality: '1080p', aspect: '16:9', enhance_2k: true, seconds: 5.0417 });
-  assert.match(resolutionSummary(s, WAN5B, SPEC).text, /960×544.*2K/);
+  s.promptOverride = true;
+  const withPo = buildVideoParams(s, WAN5B, SPEC);
+  assert.deepEqual(withPo, { width: 960, height: 544, seconds: 5.0417, output_fps: 24, prompt_override: true });
 });
 
 test('model-aware controls: steps, guidance, seed, negative_prompt, speed_switch are sent ONLY when supported', () => {
@@ -139,19 +138,15 @@ test('model-aware controls: steps, guidance, seed, negative_prompt, speed_switch
   s.byModel[WAN5B.id].negative = 'blurry, text';
   assert.equal(validateVideoSettings(s, WAN5B, SPEC), '');
   assert.deepEqual(buildVideoParams(s, WAN5B, SPEC), {
-    quality: '1080p', aspect: '16:9', seconds: 5.0417,
+    quality: '1080p', aspect: '16:9', seconds: 5.0417, output_fps: 24,
     seed: 42, steps: 16, guidance: 6.5, negative_prompt: 'blurry, text'
   });
   assert.equal(advancedActiveCount(s, WAN5B), 4);
-  // Enhance to 2K lives inside Advanced and increments the count when enabled
-  s.enhance2k = true;
-  assert.equal(advancedActiveCount(s, WAN5B), 5);
-  s.enhance2k = false;
 
   // Switching to HunyuanVideo 1.5 (no steps, no guidance, no negative_prompt) keeps seed and NEVER leaks steps/guidance/negative
   const s2 = reconcileForModel(s, HUNYUAN, SPEC);
   assert.deepEqual(buildVideoParams(s2, HUNYUAN, SPEC), {
-    quality: '1080p', aspect: '16:9', seconds: 5.0417, seed: 42
+    quality: '1080p', aspect: '16:9', seconds: 5.0417, output_fps: 24, seed: 42
   });
   assert.equal(advancedActiveCount(s2, HUNYUAN), 1);
 
@@ -213,7 +208,8 @@ test('persistence saves and restores video settings cleanly', () => {
   s.quality = '768p';
   s.aspect = '9:16';
   s.aspectTouched = true;
-  s.enhance2k = true;
+  s.outputFps = 60;
+  s.promptOverride = true;
   s.seconds = 3;
   s.secsTouched = true;
   s.seed = '12345';
@@ -225,7 +221,8 @@ test('persistence saves and restores video settings cleanly', () => {
   const restored = loadVideoSettings('u_1', SPEC, mockStore);
   assert.equal(restored.quality, '768p');
   assert.equal(restored.aspect, '9:16');
-  assert.equal(restored.enhance2k, true);
+  assert.equal(restored.outputFps, 60);
+  assert.equal(restored.promptOverride, true);
   assert.equal(restored.seconds, 3);
   assert.equal(restored.secsTouched, true);
   assert.equal(restored.seed, '12345');
@@ -251,13 +248,13 @@ test('MiniMax H3 exposes 8-step Fast Turbo vs 9-50 Quality steps and never silen
   const s = reconcileForModel(defaultVideoSettings(SPEC), H3, SPEC);
   // Explicit Fast uses 8 steps (not 4!)
   s.byModel[H3.id].speed = 'fast';
-  assert.deepEqual(buildVideoParams(s, H3, SPEC), { quality: '1080p', aspect: '16:9', seconds: 5.0417, speed: 'fast', steps: 8 });
+  assert.deepEqual(buildVideoParams(s, H3, SPEC), { quality: '1080p', aspect: '16:9', seconds: 5.0417, output_fps: 24, speed: 'fast', steps: 8 });
 
   // Entering manual 28 steps while Speed is default automatically switches to Quality and passes 28 verbatim
   s.byModel[H3.id].speed = '';
   s.byModel[H3.id].steps = '28';
   assert.equal(validateVideoSettings(s, H3, SPEC), '');
-  assert.deepEqual(buildVideoParams(s, H3, SPEC), { quality: '1080p', aspect: '16:9', seconds: 5.0417, speed: 'quality', steps: 28 });
+  assert.deepEqual(buildVideoParams(s, H3, SPEC), { quality: '1080p', aspect: '16:9', seconds: 5.0417, output_fps: 24, speed: 'quality', steps: 28 });
 
   // Out-of-range value (e.g. 60 or 6) is rejected, never silently clamped
   s.byModel[H3.id].steps = '60';

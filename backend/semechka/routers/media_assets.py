@@ -14,9 +14,10 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.requests import ClientDisconnect
 
-from .. import media_lib, media_svc, services
-from ..deps import Ctx, current
+from .. import media_lib, media_svc, services, tokens_svc
+from ..deps import Ctx, audit_ctx, current, get_db, get_state
 from ..media_lib import MediaError
+from ..media_models import MediaAsset
 
 router = APIRouter(prefix="/api/media")
 
@@ -78,6 +79,7 @@ def find(ctx: Ctx, aid: str):
 async def upload(request: Request, name: str = "", ephemeral: bool = False, ctx: Ctx = Depends(current)):
     """One file per request, sent as the raw body (``Content-Type`` is ignored: the bytes decide). Streamed to disk; never held in memory.
     The browser shows real progress and can cancel by aborting the request, which leaves nothing behind."""
+    ctx.need_scope("assets:write")
     need_library(ctx)
     if ephemeral and not ephemeral_allowed(ctx):
         raise HTTPException(403, {"code": "ephemeral_forbidden", "message": "No-save conversations are not available to you."})
@@ -109,6 +111,7 @@ async def upload(request: Request, name: str = "", ephemeral: bool = False, ctx:
 @router.get("/assets")
 def list_assets(kind: str | None = None, origin: str | None = None, limit: int = 60, before: float | None = None, ctx: Ctx = Depends(current)):
     """The person's library, newest first: generated results, uploads and edited copies. ``before`` is a created_at to continue from."""
+    ctx.need_scope("assets:read")
     if kind not in (None, "image", "video", "audio", "3d") or origin not in (None, "generated", *media_lib.ORIGINS):
         raise HTTPException(422, {"code": "invalid", "message": "Unknown filter."})
     if not (library_ok(ctx)):
@@ -125,12 +128,59 @@ def list_assets(kind: str | None = None, origin: str | None = None, limit: int =
 
 @router.get("/assets/{aid}")
 def get_asset(aid: str, ctx: Ctx = Depends(current)):
+    ctx.need_scope("assets:read")
     a, mem = find(ctx, aid)
     if mem:
         return media_lib.mem_out(ctx.st, mem)
     out = media_lib.asset_json(ctx.st, a)
     asset_gate(ctx, a.kind, out["origin"])
     return out
+
+
+@router.get("/assets/{aid}/download-url")
+def get_asset_download_url(aid: str, ttl_seconds: int = 900, ctx: Ctx = Depends(current)):
+    """Mint a short-lived HMAC-signed download URL for this asset (no bearer token in URL)."""
+    ctx.need_scope("assets:read")
+    a, mem = find(ctx, aid)
+    if mem or a is None:
+        raise HTTPException(422, {"code": "ephemeral_asset", "message": "Temporary in-memory assets cannot use signed download URLs."})
+    out = media_lib.asset_json(ctx.st, a)
+    asset_gate(ctx, a.kind, out["origin"])
+    ticket, expires_at = tokens_svc.make_download_ticket(ctx.st, user_id=ctx.user.id, asset_id=a.id, ttl_seconds=ttl_seconds)
+    meta = media_lib.meta_of(ctx.st, a)
+    origin = meta.get("origin") or "generated"
+    filename = (_safe_filename(media_lib.display_name(meta, a.kind, a.id)) if origin in media_lib.ORIGINS
+                else f"semechka-{a.kind}-{a.id[-8:]}.{media_svc.SAFE_MIME.get(a.mime, 'bin')}")
+    audit_ctx(ctx, "asset.download_url", a.id, {"client_name": ctx.client_name, "ttl_seconds": ttl_seconds})
+    return {
+        "asset_id": a.id,
+        "download_path": f"/api/media/assets/{a.id}/download?uid={ctx.user.id}&ticket={ticket}",
+        "expires_at": expires_at,
+        "filename": filename,
+        "mime": a.mime,
+        "size": a.size,
+    }
+
+
+@router.get("/assets/{aid}/download")
+def download_asset_signed(aid: str, uid: str, ticket: str, request: Request, s=Depends(get_db, scope="function"), st=Depends(get_state)):
+    """Stream an asset using a short-lived HMAC-signed ticket issued by /download-url."""
+    if not tokens_svc.verify_download_ticket(st, user_id=uid, asset_id=aid, ticket=ticket):
+        raise HTTPException(403, {"code": "invalid_ticket", "message": "Download link is invalid or expired."})
+    a = s.get(MediaAsset, aid)
+    if a is None or a.user_id != uid:
+        raise HTTPException(404, {"code": "not_found", "message": "Asset not found."})
+    meta = media_lib.meta_of(st, a)
+    origin = meta.get("origin") or "generated"
+    nm = (_safe_filename(media_lib.display_name(meta, a.kind, a.id)) if origin in media_lib.ORIGINS
+          else f"semechka-{a.kind}-{a.id[-8:]}.{media_svc.SAFE_MIME.get(a.mime, 'bin')}")
+    from .media import _ranged
+    try:
+        if media_lib.is_chunked(st, a):
+            return stream_response(request, st, a, suffix="", size=a.size, mime=a.mime, filename=nm, cache="private, no-store")
+        return _ranged(media_svc.read_asset(st, a), a.mime, request, nm)
+    except (OSError, ValueError) as e:
+        raise HTTPException(410, {"code": "gone", "message": "The file is no longer available."}) from e
 
 
 # ---- bytes -------------------------------------------------------------------------------------------------

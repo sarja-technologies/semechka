@@ -63,8 +63,13 @@
   let picked = $state<Variant>('final');
   const shown = $derived(vs.tagged ? [choices.find((c) => c.id === picked)?.a ?? vs.final].filter(Boolean) : (job?.assets ?? []));
   const stage = $derived(stageOf(job));
-  const enhancing = $derived(active && (stage === 'enhancing' || stage === 'finalizing'));
-  const wants = $derived(!!job?.params?.res && (job.params.res.enhance_2k || (job.params.res.plan?.scaling && !['exact', 'trim', 'fit'].includes(job.params.res.plan.scaling))));
+  const enhancing = $derived(active && (stage === 'enhancing' || stage === 'interpolating' || stage === 'encoding' || stage === 'finalizing'));
+  const wants = $derived(
+    !!job?.params?.res &&
+      (job.params.res.enhance_2k ||
+        (job.params.res.output_fps && job.params.res.output_fps > 24) ||
+        (job.params.res.plan?.scaling && !['exact', 'trim', 'fit'].includes(job.params.res.plan.scaling)))
+  );
   const warn = $derived<string[]>(job?.params?.res?.post?.warnings ?? (job?.params?.res?.post?.error ? [job.params.res.post.error] : []));
   const chip = (id: Variant, a: any) => (id === 'final' ? (a.params?.res?.quality ?? 'Result') : id === 'enhanced_2k' ? '2K' : 'Original') + ` · ${a.width}×${a.height}`;
   /** the pictures this video was made from, as the person numbered them (reference-to-video): Image 1, Image 2 ... */

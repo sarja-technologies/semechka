@@ -79,6 +79,7 @@ export interface FilmPlan {
   planned_duration_s: number;
   aspect: string;
   resolution: string;
+  output_fps?: number;
   speed_pref: string;
   model_policy: string;
   planner_model: string;
@@ -126,20 +127,27 @@ export interface FilmProductionOut {
   title: string;
   brief: string;
   status: 'planning' | 'planned' | 'running' | 'paused' | 'assembling' | 'completed' | 'failed' | 'cancelled';
+  stage?: string;
   target_duration_s: number;
   planned_duration_s: number;
   measured_duration_s: number | null;
   aspect: string;
   resolution: string;
+  output_fps?: number;
+  soundtrack_asset_id?: string | null;
+  origin_client?: string;
+  batch_id?: string | null;
   speed_pref: string;
   model_policy: string;
   planner_model: string;
   continuity_bible: FilmContinuityBible;
   estimates: Record<string, any>;
   validation_history: { attempt: number; valid: boolean; errors: string[] }[];
+  final_probe?: Record<string, any> | null;
   output_asset_id: string | null;
   error: string | null;
   counts: Record<string, number>;
+  shot_progress?: { completed_shots: number; total_shots: number; current_shot: number | null };
   nodes?: FilmNodeOut[];
   created_at: number;
   updated_at: number;
@@ -153,34 +161,42 @@ export const planFilm = (body: {
   target_duration_s: number;
   aspect: string;
   resolution: string;
+  output_fps?: number;
   speed_pref: string;
   model_policy: string;
   reference_asset_ids?: string[];
+  media_attachments?: { id: string; role: string }[];
+  soundtrack_asset_id?: string | null;
 }) => post<{ plan: FilmPlan }>('/api/film/plan', body);
 
 export const createFilmProduction = (body: {
-  project_id: string;
+  project_id?: string | null;
   brief: string;
   target_duration_s: number;
   aspect: string;
   resolution: string;
+  output_fps?: number;
   speed_pref: string;
   model_policy: string;
   reference_asset_ids?: string[];
+  media_attachments?: { id: string; role: string }[];
+  soundtrack_asset_id?: string | null;
   plan?: FilmPlan | null;
   auto_start?: boolean;
 }) => post<FilmProductionOut>('/api/film/productions', body);
 
-export const listFilmProductions = (projectId: string) =>
-  get<{ productions: FilmProductionOut[] }>(`/api/film/productions?project_id=${encodeURIComponent(projectId)}`);
+export const listFilmProductions = (projectId?: string) =>
+  get<{ productions: FilmProductionOut[] }>(projectId ? `/api/film/productions?project_id=${encodeURIComponent(projectId)}` : '/api/film/productions');
 
 export const getFilmProduction = (fid: string) => get<FilmProductionOut>(`/api/film/productions/${encodeURIComponent(fid)}`);
+export const getFilmManifest = (fid: string) => get<Record<string, any>>(`/api/film/productions/${encodeURIComponent(fid)}/manifest`);
 
 export const startFilmProduction = (fid: string) => post<FilmProductionOut>(`/api/film/productions/${encodeURIComponent(fid)}/start`);
 export const pauseFilmProduction = (fid: string) => post<FilmProductionOut>(`/api/film/productions/${encodeURIComponent(fid)}/pause`);
 export const resumeFilmProduction = (fid: string) => post<FilmProductionOut>(`/api/film/productions/${encodeURIComponent(fid)}/resume`);
 export const cancelFilmProduction = (fid: string) => post<FilmProductionOut>(`/api/film/productions/${encodeURIComponent(fid)}/cancel`);
-export const assembleFilmProduction = (fid: string) => post<FilmProductionOut>(`/api/film/productions/${encodeURIComponent(fid)}/assemble`);
+export const assembleFilmProduction = (fid: string, partial = false) =>
+  post<FilmProductionOut>(`/api/film/productions/${encodeURIComponent(fid)}/assemble${partial ? '?partial=true' : ''}`);
 
 export const patchFilmNode = (
   fid: string,

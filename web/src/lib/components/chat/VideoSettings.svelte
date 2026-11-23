@@ -1,11 +1,12 @@
 <script lang="ts">
-  // Model-aware video generation settings inside the Chat composer's sliders/settings panel.
-  // Primary controls: direct numeric duration in seconds, Quality, Aspect ratio, and Resolution.
-  // Technical controls (Enhance to 2K, Inference steps, Seed, Guidance, Speed, Negative prompt, Frame rate, Scheduler)
-  // live inside a collapsed Advanced section, showing only what the chosen model actually supports.
+  // Model-aware video generation settings (collapsed by default, opened only on settings click).
+  // Primary controls: Duration, Output FPS (24/30/48/60), Resolution (768p/1080p/2K), Aspect ratio,
+  // and Enable Prompt Override checkbox. No separate "Enable Interpolation" or "Enable Upscaling" toggles.
   import { describePlan, fmtSeconds, planDuration } from '$lib/media/duration';
   import { aspectBlock, planFor, type ResSpec } from '$lib/media/resolution';
+  import { formatOverrideSummary, previewPromptOverrides } from '$lib/media/promptOverride';
   import {
+    OUTPUT_FPS_OPTIONS,
     advancedActiveCount,
     allResolutions,
     aspectResolutions,
@@ -13,7 +14,6 @@
     emptyOverrides,
     fastStepsFor,
     fixedStepsOf,
-    hasFpsOverride,
     hasGuidance,
     hasSchedulers,
     hasSpeedSwitch,
@@ -35,6 +35,8 @@
     resSpec = null,
     value = $bindable(),
     maxSeconds = null,
+    allowFilm = false,
+    promptText = '',
     editParams = true,
     disabled = false,
     defaultAdvancedOpen = false,
@@ -44,6 +46,8 @@
     resSpec?: ResSpec | null;
     value: VideoSettingsState;
     maxSeconds?: number | null;
+    allowFilm?: boolean;
+    promptText?: string;
     editParams?: boolean;
     disabled?: boolean;
     defaultAdvancedOpen?: boolean;
@@ -60,14 +64,35 @@
   const rplan = $derived(useRes ? planFor(model.resolution, resStateOf(value)) : undefined);
   const resChoices = $derived(useRes ? aspectResolutions(model, value.aspect) : allResolutions(model));
   const summary = $derived(resolutionSummary(value, model, resSpec));
-  const twokDims = $derived(resSpec?.twok?.[value.aspect] ?? null);
 
   // Duration planning & direct numeric editing
   const dspec = $derived(model.duration ?? null);
   const dplan = $derived(dspec ? planDuration(value.seconds, dspec, { fps: ov.fps, maxSeconds }) : null);
-  const durMin = $derived(dspec?.min ?? 1);
-  const durMax = $derived(dspec ? Math.min(dspec.max, maxSeconds ?? dspec.max) : (maxSeconds ?? 10));
-  const shownDur = $derived(durationRaw ?? (dplan ? String(Math.round(dplan.seconds * 100) / 100) : ''));
+  const durMin = $derived(dspec?.min ?? 4);
+  const durMax = $derived(dspec ? Math.min(dspec.max, maxSeconds ?? dspec.max) : (maxSeconds ?? 15));
+  const effectiveDurMax = $derived(allowFilm ? 180 : durMax);
+  const isFilmDur = $derived(allowFilm && value.seconds > durMax);
+  const shownDur = $derived(durationRaw ?? (isFilmDur ? String(Math.round(value.seconds)) : (dplan ? String(Math.round(dplan.seconds * 100) / 100) : '')));
+
+  const fpsChoices = $derived<number[]>(
+    Array.isArray((model as any).output_fps_options) && (model as any).output_fps_options.length
+      ? (model as any).output_fps_options
+      : [...OUTPUT_FPS_OPTIONS]
+  );
+
+  // Live Prompt Override preview
+  const poPreview = $derived(
+    value.promptOverride && promptText.trim()
+      ? previewPromptOverrides(promptText, {
+          minSeconds: durMin,
+          maxSeconds: durMax,
+          modelMax: dspec?.model_max ?? dspec?.max ?? durMax,
+          modelName: model.alias ?? 'This model',
+          allowFilm
+        })
+      : null
+  );
+  const poAppliedParts = $derived(poPreview ? formatOverrideSummary(poPreview.overrides) : []);
 
   const blocked = (a: string) => (useRes ? aspectBlock(model.resolution, value.quality, a) : '');
 
@@ -79,6 +104,10 @@
   function onDurationInput(raw: string) {
     durationRaw = raw;
     const n = Number(raw.trim().replace(',', '.'));
+    if (allowFilm && Number.isFinite(n) && n > durMax && n <= 180) {
+      value = { ...value, seconds: Math.round(n), secsTouched: true };
+      return;
+    }
     if (dspec && Number.isFinite(n) && n > 0) {
       const p = planDuration(n, dspec, { fps: ov.fps, maxSeconds });
       if (p) value = { ...value, seconds: p.seconds, secsTouched: true };
@@ -89,6 +118,11 @@
     if (durationRaw === null) return;
     const t = durationRaw.trim();
     const n = Number(t.replace(',', '.'));
+    if (allowFilm && t !== '' && Number.isFinite(n) && n > durMax && n <= 180) {
+      value = { ...value, seconds: Math.round(n), secsTouched: true };
+      durationRaw = null;
+      return;
+    }
     if (dspec && t !== '' && Number.isFinite(n) && n > 0) {
       const p = planDuration(n, dspec, { fps: ov.fps, maxSeconds });
       if (p) value = { ...value, seconds: p.seconds, secsTouched: true };
@@ -101,6 +135,7 @@
     value = {
       ...value,
       quality: q,
+      enhance2k: false,
       byModel: cur.resolution ? { ...value.byModel, [model.id]: { ...cur, resolution: '' } } : value.byModel
     };
   }
@@ -115,8 +150,13 @@
     };
   }
 
-  function onEnhanceChange(checked: boolean) {
-    value = { ...value, enhance2k: checked };
+  function onOutputFpsChange(v: string) {
+    const n = Number(v);
+    if (Number.isInteger(n) && n > 0) value = { ...value, outputFps: n };
+  }
+
+  function onPromptOverrideChange(checked: boolean) {
+    value = { ...value, promptOverride: checked };
   }
 
   const autoLabel = $derived.by(() => {
@@ -134,7 +174,6 @@
   const defStepsN = $derived(defaultStepsOf(model));
   const showGuidance = $derived(hasGuidance(model));
   const showSpeed = $derived(hasSpeedSwitch(model));
-  const showFps = $derived(hasFpsOverride(model));
   const showSched = $derived(hasSchedulers(model));
   const showNeg = $derived(Boolean(model.negative_prompt));
   const advCount = $derived(advancedActiveCount(value, model, editParams, useRes));
@@ -151,87 +190,108 @@
 </script>
 
 <div class="vs" data-testid="video-settings">
-  {#if dspec}
-    <div class="block" data-testid="duration">
-      <div class="dur-row">
-        <div class="field dur-field">
-          <label for="cmp-vid-dur">Duration (seconds)</label>
-          <div class="numwrap">
-            <input
-              id="cmp-vid-dur"
-              class="input num"
-              type="number"
-              inputmode="decimal"
-              min={durMin}
-              max={durMax}
-              step="any"
-              value={shownDur}
-              {disabled}
-              aria-label="Duration in seconds"
-              aria-invalid={durInvalid || !dspec.available}
-              data-testid="duration-input"
-              oninput={(e) => onDurationInput(e.currentTarget.value)}
-              onblur={commitDuration}
-              onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commitDuration(); } }}
-            />
-            <span class="unit">s</span>
-          </div>
+  <div class="grid-main">
+    {#if dspec}
+      <div class="field" data-testid="duration">
+        <label for="cmp-vid-dur">Duration</label>
+        <div class="numwrap">
+          <input
+            id="cmp-vid-dur"
+            class="input num"
+            type="number"
+            inputmode="decimal"
+            min={durMin}
+            max={effectiveDurMax}
+            step="1"
+            value={shownDur}
+            {disabled}
+            aria-label="Duration in seconds"
+            aria-invalid={durInvalid || !dspec.available}
+            data-testid="duration-input"
+            oninput={(e) => onDurationInput(e.currentTarget.value)}
+            onblur={commitDuration}
+            onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commitDuration(); } }}
+          />
+          <span class="unit">s</span>
         </div>
-        <div class="dur-meta">
-          {#if !dspec.available}
-            <p class="tiny warn" role="status" data-testid="duration-note">{dspec.why ?? 'This model cannot make a clip within your limits.'}</p>
-          {:else if durInvalid}
-            <p class="tiny warn" role="status" data-testid="duration-note">Enter a duration between {fmtSeconds(durMin)} and {fmtSeconds(durMax)}.</p>
-          {:else}
-            <p class="tiny note" class:warn={dplan?.adjusted} data-testid="duration-note">{describePlan(dplan, dspec)}</p>
-          {/if}
-          <p class="tiny muted" data-testid="duration-limits">
-            Supported: {fmtSeconds(durMin)} to {fmtSeconds(durMax)}
-            {#if maxSeconds && maxSeconds < dspec.max} · organisation cap {maxSeconds} s{/if}
-          </p>
-        </div>
+        <span class="tiny muted" data-testid="duration-limits">
+          {#if allowFilm}{fmtSeconds(durMin)}–{fmtSeconds(durMax)} clip · 16–180s film{:else}{fmtSeconds(durMin)}–{fmtSeconds(durMax)}{/if}
+        </span>
       </div>
-    </div>
-  {/if}
+    {/if}
 
-  {#if useRes && resSpec}
-    <div class="block rp" data-testid="resolution">
-      <div class="grid">
-        <div class="field">
-          <label for="cmp-res-q">Quality</label>
-          <select id="cmp-res-q" class="input" value={value.quality} {disabled} onchange={(e) => onQualityChange(e.currentTarget.value)} data-testid="res-quality">
-            {#each resSpec.qualities as q (q.id)}<option value={q.id}>{q.label}</option>{/each}
-          </select>
-        </div>
-        <div class="field">
-          <label for="cmp-res-a">Aspect ratio</label>
-          <select id="cmp-res-a" class="input" value={value.aspect} {disabled} onchange={(e) => onAspectChange(e.currentTarget.value)} data-testid="res-aspect">
-            {#each resSpec.aspects as a (a.id)}<option value={a.id} disabled={!!blocked(a.id)} title={blocked(a.id)}>{a.label}</option>{/each}
-          </select>
-        </div>
-        {#if resChoices.length}
-          <div class="field res-wide">
-            <label for="cmp-res-n">Resolution</label>
-            <select id="cmp-res-n" class="input" value={ov.resolution} {disabled} onchange={(e) => updateOv({ resolution: e.currentTarget.value })} data-testid="video-resolution">
-              <option value="">{autoLabel}</option>
-              {#each resChoices as r (r.v)}<option value={r.v}>{r.label} (native)</option>{/each}
-            </select>
-          </div>
-        {/if}
-      </div>
-      {#if summary.text}<p class="tiny note" class:warn={summary.unsupported} role="status" data-testid="res-note">{summary.text}</p>{/if}
+    <div class="field">
+      <label for="cmp-vid-ofps">Output FPS</label>
+      <select
+        id="cmp-vid-ofps"
+        class="input"
+        value={String(value.outputFps)}
+        {disabled}
+        onchange={(e) => onOutputFpsChange(e.currentTarget.value)}
+        data-testid="output-fps"
+      >
+        {#each fpsChoices as f (f)}
+          <option value={String(f)}>{f} FPS{f === (dspec?.fps ?? 24) ? ' (native)' : ''}</option>
+        {/each}
+      </select>
+      {#if value.outputFps > (dspec?.fps ?? 24)}
+        <span class="tiny muted" data-testid="fps-note">Auto RIFE from {dspec?.fps ?? 24} FPS</span>
+      {/if}
     </div>
-  {:else if resChoices.length}
-    <div class="block">
+
+    {#if useRes && resSpec}
       <div class="field">
+        <label for="cmp-res-q">Resolution</label>
+        <select id="cmp-res-q" class="input" value={value.quality} {disabled} onchange={(e) => onQualityChange(e.currentTarget.value)} data-testid="res-quality">
+          {#each resSpec.qualities as q (q.id)}<option value={q.id}>{q.label}</option>{/each}
+        </select>
+      </div>
+      <div class="field">
+        <label for="cmp-res-a">Aspect ratio</label>
+        <select id="cmp-res-a" class="input" value={value.aspect} {disabled} onchange={(e) => onAspectChange(e.currentTarget.value)} data-testid="res-aspect">
+          {#each resSpec.aspects as a (a.id)}<option value={a.id} disabled={!!blocked(a.id)} title={blocked(a.id)}>{a.label}</option>{/each}
+        </select>
+      </div>
+    {:else if resChoices.length}
+      <div class="field res-wide">
         <label for="cmp-res-raw">Resolution</label>
         <select id="cmp-res-raw" class="input" value={ov.resolution || (model.defaults?.width && model.defaults?.height ? `${model.defaults.width}x${model.defaults.height}` : resChoices[0].v)} {disabled}
           onchange={(e) => updateOv({ resolution: e.currentTarget.value })} data-testid="video-resolution">
           {#each resChoices as r (r.v)}<option value={r.v}>{r.label}</option>{/each}
         </select>
       </div>
-    </div>
+    {/if}
+  </div>
+
+  {#if dspec && (!dspec.available || durInvalid || dplan?.adjusted)}
+    <p class="tiny" class:warn={!dspec.available || durInvalid || dplan?.adjusted} role="status" data-testid="duration-note">
+      {!dspec.available ? (dspec.why ?? 'This model cannot make a clip within your limits.') : durInvalid ? `Enter a duration between ${fmtSeconds(durMin)} and ${fmtSeconds(durMax)}.` : describePlan(dplan, dspec)}
+    </p>
   {/if}
+  {#if useRes && summary.text}
+    <p class="tiny note" class:warn={summary.unsupported} role="status" data-testid="res-note">{summary.text}</p>
+  {/if}
+
+  <div class="po-block" data-testid="prompt-override-block">
+    <label class="chk">
+      <input
+        type="checkbox"
+        checked={value.promptOverride}
+        {disabled}
+        onchange={(e) => onPromptOverrideChange(e.currentTarget.checked)}
+        data-testid="prompt-override-toggle"
+      />
+      <span>Enable Prompt Override</span>
+      <span class="tiny muted">Parse duration, FPS, resolution &amp; aspect ratio from your prompt</span>
+    </label>
+    {#if poPreview?.errors?.length}
+      <p class="tiny warn" role="alert" data-testid="prompt-override-error">{poPreview.errors[0]}</p>
+    {:else if poAppliedParts.length}
+      <p class="tiny po-hit" role="status" data-testid="prompt-override-applied">Prompt overrides: <strong>{poAppliedParts.join(' · ')}</strong></p>
+    {:else if poPreview?.notes?.length}
+      <p class="tiny muted" role="status">{poPreview.notes[0]}</p>
+    {/if}
+  </div>
 
   <details class="adv" bind:open={advOpen} data-testid="video-advanced">
     <summary class="adv-sum">
@@ -239,13 +299,17 @@
       {#if advCount > 0}<span class="badge" data-testid="video-advanced-count">{advCount} set</span>{/if}
     </summary>
     <div class="adv-body">
-      {#if useRes && resSpec}
-        <label class="chk">
-          <input type="checkbox" checked={value.enhance2k} {disabled} onchange={(e) => onEnhanceChange(e.currentTarget.checked)} data-testid="res-2k" />
-          <span>Enhance to 2K{#if twokDims}{' '}<span class="muted">({twokDims[0]}×{twokDims[1]})</span>{/if}</span>
-        </label>
-      {/if}
       <div class="adv-grid">
+        {#if useRes && resChoices.length}
+          <div class="field">
+            <label for="cmp-res-n">Native resolution</label>
+            <select id="cmp-res-n" class="input" value={ov.resolution} {disabled} onchange={(e) => updateOv({ resolution: e.currentTarget.value })} data-testid="video-resolution">
+              <option value="">{autoLabel}</option>
+              {#each resChoices as r (r.v)}<option value={r.v}>{r.label} (native)</option>{/each}
+            </select>
+          </div>
+        {/if}
+
         {#if showSpeed}
           <div class="field">
             <label for="cmp-vid-speed">Speed</label>
@@ -327,29 +391,6 @@
           <span class="tiny muted">Blank for random</span>
         </div>
 
-        {#if showFps && dspec}
-          <div class="field">
-            <label for="cmp-vid-fps">Frame rate</label>
-            <input
-              id="cmp-vid-fps"
-              class="input"
-              type="number"
-              min={dspec.fps_range[0]}
-              max={dspec.fps_range[1]}
-              step="1"
-              placeholder={`Automatic (${dspec.fps})`}
-              value={ov.fps ?? ''}
-              {disabled}
-              data-testid="video-fps"
-              oninput={(e) => {
-                const raw = e.currentTarget.value.trim();
-                const n = Number(raw);
-                updateOv({ fps: raw === '' || !Number.isInteger(n) ? null : n });
-              }}
-            />
-          </div>
-        {/if}
-
         {#if showSched}
           <div class="field">
             <label for="cmp-vid-sched">Scheduler</label>
@@ -392,21 +433,19 @@
 
 <style>
   .vs { display: grid; gap: 10px; width: 100%; min-width: 0; }
-  .block { display: grid; gap: 8px; }
-  .dur-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 14px; }
-  .dur-field { width: 140px; flex: none; }
-  .dur-meta { flex: 1 1 200px; min-width: 0; display: grid; gap: 2px; padding-bottom: 4px; }
-  .numwrap { display: inline-flex; align-items: center; gap: 6px; }
+  .grid-main { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px; align-items: start; }
+  .res-wide { grid-column: span 2; }
+  .numwrap { display: inline-flex; align-items: center; gap: 5px; }
   .num { width: 100%; min-width: 0; font-variant-numeric: tabular-nums; }
   .unit { font-size: 13px; color: var(--fg-muted); flex: none; }
-  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
-  .res-wide { grid-column: 1 / -1; }
   .field { display: grid; gap: 3px; min-width: 0; margin: 0; }
   .field label, .field-lbl { font-size: 12px; color: var(--fg-muted); font-weight: 500; }
   .fixed-val { min-height: 32px; padding: 4px 8px; font-size: 13px; color: var(--fg-muted); background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--radius-sm); display: flex; align-items: center; }
   .field .input { min-height: 32px; padding: 4px 8px; font-size: 13px; color: var(--fg); width: 100%; box-sizing: border-box; }
-  .chk { display: inline-flex; align-items: center; gap: 8px; font-size: 13.5px; cursor: pointer; width: fit-content; }
-  .chk input { width: 16px; height: 16px; margin: 0; }
+  .po-block { display: grid; gap: 4px; padding-top: 2px; }
+  .po-hit { margin: 0; color: var(--accent, var(--fg)); }
+  .chk { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 13px; cursor: pointer; width: fit-content; }
+  .chk input { width: 15px; height: 15px; margin: 0; }
   .note { margin: 0; color: var(--fg-muted); }
   .warn { margin: 0; color: var(--danger); }
   .muted { color: var(--fg-muted); }
@@ -421,13 +460,16 @@
   .adv-body { display: grid; gap: 8px; padding-top: 8px; }
   .adv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 8px 12px; }
   .field.full { width: 100%; }
+  @media (max-width: 680px) {
+    .grid-main { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
   @media (pointer: coarse), (max-width: 560px) {
     .vs select.input, .vs input.input { min-height: 44px; }
-    .chk { min-height: 44px; }
+    .chk { min-height: 36px; }
     .adv-sum { min-height: 36px; }
   }
   @media (max-width: 420px) {
-    .grid { grid-template-columns: 1fr; }
-    .dur-field { width: 100%; }
+    .grid-main { grid-template-columns: 1fr; }
+    .res-wide { grid-column: auto; }
   }
 </style>

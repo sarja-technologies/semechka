@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from .. import backends_svc, catalog_svc, services
+from .. import backends_svc, catalog_svc, media_svc, services
 from ..adapters import yaob
 from ..deps import Ctx, audit_ctx, current, require, require_any
 from ..models import (
@@ -376,6 +376,10 @@ async def chooser(operation: str = "text", ctx: Ctx = Depends(current)):
             "view": mine.get("view") or g("models.display.view"),
             "show_quant": bool(g("ui.quantization")), "show_context": bool(g("ui.context_size"))}
     usable = services.accessible_models(ctx.s, p, ctx.st, mode, include_hidden=False)
+    if operation == "video":
+        # Video generation chooser lists actual generation models only; editing/processing profiles
+        # (OpenJutsu, Video Edit, Upscale, Smooth Motion, Reverse Engineer Video) live in their dedicated studios & tools.
+        usable = [(m, b) for m, b in usable if not media_svc.profile_info(m)]
     grants = catalog_svc.grants_by_model(ctx.s)
     icons, logos = _provider_icons(ctx), _logos(ctx)
     rows = [_row(ctx, m, b, catalog_svc.profile_of(m, icons, logos), opts, usable=True,
@@ -388,6 +392,8 @@ async def chooser(operation: str = "text", ctx: Ctx = Depends(current)):
         for m in catalog_svc.ordered_models(ctx.s):
             b = backends.get(m.backend_id)
             if m.id in have or m.hidden or not m.available or b is None or services.is_internal_yaob_variant(m, b) or need not in catalog_svc.capabilities(m):
+                continue
+            if operation == "video" and media_svc.profile_info(m):
                 continue
             ok, why = services.model_access(ctx.s, p, m, b, ctx.st, mode, grants.get(m.id, []))
             r = _row(ctx, m, b, catalog_svc.profile_of(m, icons, logos), opts, usable=False,

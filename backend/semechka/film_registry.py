@@ -6,6 +6,9 @@ reference-image cap, VRAM estimate, and typical generation time comes from the l
 from __future__ import annotations
 
 import logging
+import os
+import urllib.request
+import json as _json
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -31,13 +34,19 @@ _STRENGTH_HINTS: list[tuple[str, str]] = [
     ("hunyuanvideo-1.5", "very slow (~13 min/clip) high-detail cinematic shots; avoid when speed is prioritized"),
 ]
 
-# Preferred small local planner LLMs (ordered smallest-capable first, validated by Spark orchestration benchmark).
+# Preferred small local planner LLMs (<= 4B parameters, ordered smallest-capable first).
 PREFERRED_PLANNER_IDS = (
     "qwen3-4b-instruct-2507",
+    "qwen3.5-4b",
     "qwen3-4b",
-    "qwen3-coder-next",
-    "qwen3.6-35b-a3b",
-    "qwen3.8-27b",
+    "qwen2.5-3b",
+    "llama-3.2-3b",
+)
+
+# Resident zero-GPU CPU 4B endpoints checked when no <=4B model is active in the DB router
+DEFAULT_LOCAL_PLANNER_URLS = (
+    "http://127.0.0.1:8872/v1",  # Qwen3-4B-Instruct-2507-Q8_0 (CPU -ngl 0 on Spark)
+    "http://127.0.0.1:8871/v1",  # Qwen3.5-4B-Q8_0 (CPU -ngl 0 on Spark)
 )
 
 
@@ -100,11 +109,12 @@ class MediaCapability:
         return round(clamped, 3)
 
     def pick_resolution(self, aspect: str, resolution_tier: str = "768p") -> tuple[int, int]:
-        """Select the closest valid (width, height) from this model's real supported resolutions."""
+        """Select the closest valid native (width, height) from this model's real supported resolutions."""
         target_ar = {"16:9": 16 / 9, "9:16": 9 / 16, "1:1": 1.0, "4:3": 4 / 3, "3:4": 3 / 4}.get(aspect, 16 / 9)
-        target_short = 720 if resolution_tier == "1080p" else 480
+        tier_l = (resolution_tier or "768p").lower()
+        target_short = 480 if tier_l == "480p" else 768
         if self.kind == "image":
-            target_short = 1024 if resolution_tier == "1080p" else 768
+            target_short = 1024 if tier_l in ("1080p", "2k") else 768
 
         if self.resolutions:
             def score(wh: tuple[int, int]) -> tuple[float, float]:
@@ -116,12 +126,12 @@ class MediaCapability:
 
         # Fallback for models with free multiples (e.g. flux2-klein-4b, qwen-image-2512)
         if aspect == "16:9":
-            return (1280, 720) if resolution_tier == "1080p" else (1024, 576)
+            return (1280, 720) if tier_l in ("1080p", "2k") else (1024, 576)
         if aspect == "9:16":
-            return (720, 1280) if resolution_tier == "1080p" else (576, 1024)
+            return (720, 1280) if tier_l in ("1080p", "2k") else (576, 1024)
         if aspect == "4:3":
             return (1024, 768)
-        return (1024, 1024) if resolution_tier == "1080p" else (768, 768)
+        return (1024, 1024) if tier_l in ("1080p", "2k") else (768, 768)
 
     def to_prompt_dict(self) -> dict[str, Any]:
         """Compact representation fed to the small local orchestration LLM."""
@@ -163,6 +173,7 @@ class CapabilityRegistry:
     planner_model_id: str | None = None
     planner_real_id: str | None = None
     planner_backend_id: str | None = None
+    planner_direct_url: str | None = None
 
     @property
     def all_media(self) -> list[MediaCapability]:
@@ -197,12 +208,15 @@ class CapabilityRegistry:
             cands = list(self.videos)
         if not cands:
             return None
+        # Always prefer unified MiniMax H3 first (4–15s, FL2VA + Ref2VA + native audio)
+        for m in cands:
+            if "minimax-h3" in m.real_id.lower():
+                return m
         if speed_pref == "fast":
             cands.sort(key=lambda m: (m.typical_s, m.vram_mb))
             return cands[0]
-        # Balanced / quality: prefer minimax-h3, ltx-2.3, wan2.2-i2v-a14b, wan2.2-ti2v-5b (avoid 800s hunyuan unless only choice)
         fast_enough = [m for m in cands if m.typical_s < 300] or cands
-        for pref in ("minimax-h3", "ltx-2.3", "wan2.2-i2v-a14b", "wan2.2-ti2v-5b", "wan2.2-t2v-a14b"):
+        for pref in ("ltx-2.3", "wan2.2-i2v-a14b", "wan2.2-ti2v-5b", "wan2.2-t2v-a14b"):
             for m in fast_enough:
                 if pref in m.real_id.lower():
                     return m
@@ -304,8 +318,43 @@ def _extract_cap(m: Model, vmax: float | None) -> MediaCapability | None:
     )
 
 
-def discover_planner_llm(s) -> tuple[str | None, str | None, str | None]:
-    """Find the best small local LLM registered in Semechka (preferring Qwen3-4B-Instruct-2507)."""
+def _probe_direct_planner() -> tuple[str | None, str | None]:
+    """Probe an already-resident zero-GPU <=4B OpenAI-compatible local endpoint (e.g. Spark CPU llama-server)."""
+    env_url = os.environ.get("SEMECHKA_PLANNER_LLM_URL", "").strip()
+    env_model = os.environ.get("SEMECHKA_PLANNER_LLM_MODEL", "").strip()
+    if env_url.lower() in ("0", "none", "off", "disabled"):
+        return None, None
+    urls = [env_url] if env_url else list(DEFAULT_LOCAL_PLANNER_URLS)
+    for base in urls:
+        base_clean = base.rstrip("/")
+        try:
+            with urllib.request.urlopen(base_clean + "/models", timeout=0.6) as resp:
+                data = _json.loads(resp.read().decode("utf-8", "replace"))
+            models = data.get("data") or data.get("models") or []
+            for item in models:
+                mid = str(item.get("id") or item.get("model") or item.get("name") or "").strip()
+                if not mid:
+                    continue
+                low = mid.lower()
+                if env_model and env_model.lower() in low:
+                    return base_clean, mid
+                if any(p in low for p in ("4b", "3b", "2b", "1.5b", "1b", "0.8b")):
+                    return base_clean, mid
+            if env_model:
+                return base_clean, env_model
+        except Exception:
+            continue
+    return None, None
+
+
+def discover_planner_llm(s) -> tuple[str | None, str | None, str | None, str | None]:
+    """Find the best lightweight local LLM (<=4B parameters):
+    1. Prefer an already-resident zero-GPU CPU <=4B OpenAI-compatible endpoint (0 extra GPU VRAM).
+    2. Otherwise use a <=4B local chat model registered in Semechka's database."""
+    direct_url, direct_model = _probe_direct_planner()
+    if direct_url and direct_model:
+        return None, direct_model, None, direct_url
+
     rows = list(
         s.execute(
             select(Model, Backend)
@@ -321,15 +370,20 @@ def discover_planner_llm(s) -> tuple[str | None, str | None, str | None]:
     for pref in PREFERRED_PLANNER_IDS:
         for m, b in chat_candidates:
             if pref in (m.real_id or "").lower():
-                return m.id, m.real_id, b.id
-    # Fallback: any enabled local chat model
+                return m.id, m.real_id, b.id, None
+    # Fallback: any <=4B chat model
+    for m, b in chat_candidates:
+        low = f"{m.real_id} {m.alias}".lower()
+        if any(k in low for k in ("4b", "3b", "2b", "1.5b", "1b", "0.8b")):
+            return m.id, m.real_id, b.id, None
+    # Final fallback: any enabled local chat model
     for m, b in chat_candidates:
         if m.enabled:
-            return m.id, m.real_id, b.id
+            return m.id, m.real_id, b.id, None
     if chat_candidates:
         m, b = chat_candidates[0]
-        return m.id, m.real_id, b.id
-    return None, None, None
+        return m.id, m.real_id, b.id, None
+    return None, None, None, None
 
 
 def build_registry(st, s, principal=None, *, include_installed: bool = True) -> CapabilityRegistry:
@@ -371,5 +425,5 @@ def build_registry(st, s, principal=None, *, include_installed: bool = True) -> 
             if (m.real_id or "").startswith(("image:", "video:")):
                 _add(m)
 
-    reg.planner_model_id, reg.planner_real_id, reg.planner_backend_id = discover_planner_llm(s)
+    reg.planner_model_id, reg.planner_real_id, reg.planner_backend_id, reg.planner_direct_url = discover_planner_llm(s)
     return reg

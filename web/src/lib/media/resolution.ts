@@ -42,9 +42,14 @@ export function readout(p: ResPlan | undefined, spec: ResSpec | null | undefined
 
 export const sizeLabel = (w?: number | null, h?: number | null) => (w && h ? `${w}×${h}` : '');
 
-export type JobStage = 'generating' | 'enhancing' | 'finalizing' | 'complete';
+export type JobStage = 'generating' | 'enhancing' | 'interpolating' | 'encoding' | 'finalizing' | 'complete';
 export const STAGES: { id: JobStage; label: string }[] = [
-  { id: 'generating', label: 'Generating' }, { id: 'enhancing', label: 'Enhancing resolution' }, { id: 'finalizing', label: 'Finalizing' }, { id: 'complete', label: 'Complete' }];
+  { id: 'generating', label: 'Generating' },
+  { id: 'enhancing', label: 'Enhancing resolution' },
+  { id: 'interpolating', label: 'Interpolating FPS' },
+  { id: 'encoding', label: 'Encoding' },
+  { id: 'complete', label: 'Complete' }
+];
 
 /** The stage of a job as the server reports it; null for a job made without a quality choice (older requests). */
 export const stageOf = (job: any): JobStage | null => (job?.stage as JobStage | undefined) ?? null;
@@ -75,13 +80,14 @@ export function howMade(a: any): string {
   const r = a?.params?.res;
   if (!r) return '';
   const from = r.from?.w && r.from?.h ? `${r.from.w}×${r.from.h}` : '';
+  const fpsNote = r.fps_method === 'rife_v4.26' && r.output_fps ? ` Interpolated to ${Math.round(r.output_fps)} FPS with RIFE.` : '';
   if (r.variant === 'original') return 'The model’s own result, as it came out.';
-  if (r.method === 'seedvr2') return `Made at ${from || 'the model’s size'}, then enlarged with AI upscaling.`;
-  if (r.scaling === 'up_plain') return `Made at ${from || 'the model’s size'}, then resized (no new detail).`;
-  if (r.scaling === 'down') return `Made at ${from || 'the model’s size'}, then scaled down.`;
-  if (r.scaling === 'trim') return `Made natively${from ? ` at ${from}` : ''}; a sliver at the edge was trimmed to fit the shape.`;
-  if (r.scaling === 'fit') return `Made natively${from ? ` at ${from}` : ''}; adjusted by less than 3 % to the exact size.`;
-  return 'Made natively at this size.';
+  if (r.method === 'seedvr2') return `Made at ${from || 'the model’s size'}, then enlarged with AI upscaling.${fpsNote}`;
+  if (r.scaling === 'up_plain') return `Made at ${from || 'the model’s size'}, then resized (no new detail).${fpsNote}`;
+  if (r.scaling === 'down') return `Made at ${from || 'the model’s size'}, then scaled down.${fpsNote}`;
+  if (r.scaling === 'trim') return `Made natively${from ? ` at ${from}` : ''}; a sliver at the edge was trimmed to fit the shape.${fpsNote}`;
+  if (r.scaling === 'fit') return `Made natively${from ? ` at ${from}` : ''}; adjusted by less than 3 % to the exact size.${fpsNote}`;
+  return `Made natively at this size.${fpsNote}`;
 }
 
 /** The one of the four shapes closest to a picture's own shape: what a picture that is edited or animated starts from, so nothing is trimmed or extended until the person asks. */

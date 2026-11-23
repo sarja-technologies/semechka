@@ -526,7 +526,13 @@ def build_command(ff: str, plan: dict, paths: dict[str, Path], req, out: Path, t
         fg += _visual_chain(in_idx, c, W, H, F, fit, bg, f"v{i}")
         if c["audio"] and not c["mute"]:
             vol = f",volume={c['volume']:.3f}" if abs(c["volume"] - 1.0) > 1e-3 else ""
-            fg.append(f"[{in_idx}:a:0]aresample=48000:async=1,aformat=sample_fmts=fltp:channel_layouts=stereo{vol},apad=whole_dur={c['dur']:.3f},atrim=0:{c['dur']:.3f},asetpts=PTS-STARTPTS[a{i}]")
+            # Subtle 20ms anti-click micro-fades on hard cuts prevent audio pops between stitched shots
+            af = ""
+            if c["dur"] >= 0.25:
+                fi = ",afade=t=in:st=0:d=0.02" if (i > 0 and c["tr_type"] == "none") else ""
+                fo = f",afade=t=out:st={max(0.0, c['dur'] - 0.02):.3f}:d=0.02" if i < len(main_clips) - 1 else ""
+                af = fi + fo
+            fg.append(f"[{in_idx}:a:0]aresample=48000:async=1,aformat=sample_fmts=fltp:channel_layouts=stereo{vol},apad=whole_dur={c['dur']:.3f},atrim=0:{c['dur']:.3f},asetpts=PTS-STARTPTS{af}[a{i}]")
         else:
             fg.append(f"anullsrc=r=48000:cl=stereo,atrim=0:{c['dur']:.3f},asetpts=PTS-STARTPTS[a{i}]")
         in_idx += 1

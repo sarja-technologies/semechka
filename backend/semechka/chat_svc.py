@@ -77,16 +77,17 @@ def siblings(m: Message, kids: dict) -> dict | None:
 
 # ---- attachments and sources -------------------------------------------------------------------------
 def describe_source(st, s, user_id: str, sid: str) -> dict | None:
-    """An attachment (at_/ae_) or one of the person's own generated images (ma_), owner-checked."""
+    """An attachment (at_/ae_) or one of the person's own library media assets (ma_: image, video, audio), owner-checked."""
     if sid.startswith("ma_"):
         a = s.get(MediaAsset, sid)
-        if a is None or a.user_id != user_id or a.kind != "image":
+        if a is None or a.user_id != user_id or a.kind not in ("image", "video", "audio"):
             return None
         from . import media_lib
         meta = media_lib.meta_of(st, a)
-        added = meta.get("origin") in media_lib.ORIGINS  # a picture the person uploaded or edited, not a generated one
-        return {"id": a.id, "name": media_lib.display_name(meta, "image", a.id) if added else "generated image", "kind": "image", "mime": a.mime,
-                "size": a.size, "width": a.width, "height": a.height, "saved": True, "generated": not added}
+        added = meta.get("origin") in media_lib.ORIGINS  # uploaded or edited, not generated
+        fallback_name = {"image": "generated image", "video": "generated video", "audio": "audio clip"}.get(a.kind, "media file")
+        return {"id": a.id, "name": media_lib.display_name(meta, a.kind, a.id) if added else fallback_name, "kind": a.kind, "mime": a.mime,
+                "size": a.size, "width": a.width, "height": a.height, "duration": a.duration, "saved": True, "generated": not added}
     return attachments_svc.describe(st, s, user_id, sid)
 
 
@@ -165,8 +166,10 @@ def build_messages(st, s, user_id: str, path: list[Message], vision: bool,
             d, data = got
             if d["kind"] == "text":
                 files.append(_file_block(d["name"], data))
-            else:
+            elif d["kind"] == "image":
                 image_slots.append((idx, sid, d, data))
+            else:
+                files.append(f"[Attached {d['kind']}: {d['name']}]")
         if files:
             text = "\n\n".join([*files, text]) if text else "\n\n".join(files)
         out.append({"role": m.role, "content": text})
@@ -210,8 +213,10 @@ def ephemeral_messages(st, s, user_id: str, raw: list[dict], vision: bool) -> li
             d, data = got
             if d["kind"] == "text":
                 files.append(_file_block(d["name"], data))
-            else:
+            elif d["kind"] == "image":
                 image_slots.append((idx, sid, d, data))
+            else:
+                files.append(f"[Attached {d['kind']}: {d['name']}]")
         if files:
             text = "\n\n".join([*files, text]) if text else "\n\n".join(files)
         out.append({"role": x["role"], "content": text})

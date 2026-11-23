@@ -3,7 +3,7 @@
 import { api, get, post, qs } from '$lib/api';
 import { errText } from '$lib/chat/thread.svelte';
 
-export type DisplayStatus = 'pending' | 'generating' | 'enhancing' | 'completed' | 'failed' | 'cancelled';
+export type DisplayStatus = 'pending' | 'generating' | 'enhancing' | 'interpolating' | 'completed' | 'failed' | 'cancelled';
 
 export type QueueJob = {
   id: string;
@@ -22,6 +22,8 @@ export type QueueJob = {
   dispatched: boolean;
   project_id?: string | null;
   origin?: string | null;
+  origin_client?: string | null;
+  batch_id?: string | null;
   retry_of?: string | null;
   can_cancel: boolean;
   can_retry: boolean;

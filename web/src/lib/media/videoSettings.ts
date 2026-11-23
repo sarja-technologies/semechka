@@ -51,9 +51,13 @@ export type VideoSettingsState = {
   enhance2k: boolean;
   seconds: number;
   secsTouched: boolean;
+  outputFps: number;
+  promptOverride: boolean;
   seed: string;
   byModel: Record<string, ModelVideoOverrides>;
 };
+
+export const OUTPUT_FPS_OPTIONS = [24, 30, 48, 60] as const;
 
 const ASPECT_RATIOS: Record<string, number> = {
   '16:9': 16 / 9,
@@ -81,9 +85,11 @@ export function defaultVideoSettings(spec?: ResSpec | null): VideoSettingsState 
     quality: base.quality,
     aspect: base.aspect,
     aspectTouched: false,
-    enhance2k: base.enhance2k,
+    enhance2k: false,
     seconds: 0,
     secsTouched: false,
+    outputFps: 24,
+    promptOverride: false,
     seed: '',
     byModel: {}
   };
@@ -173,7 +179,25 @@ export function allResolutions(m: VideoModelOpt | null | undefined): ResolutionC
 }
 
 export function resStateOf(state: VideoSettingsState): ResState {
-  return { quality: state.quality, aspect: state.aspect, enhance2k: state.enhance2k };
+  return { quality: state.quality, aspect: state.aspect, enhance2k: false };
+}
+
+/** Compact summary shown alongside the composer without expanding generation settings, e.g. `10s · 60 FPS · 1080p · 16:9`. */
+export function compactVideoSummary(
+  state: VideoSettingsState,
+  m: VideoModelOpt | null | undefined,
+  overrides?: { seconds?: number; output_fps?: number; aspect?: string; quality?: string } | null
+): string {
+  const parts: string[] = [];
+  const sec = overrides?.seconds ?? (state.seconds > 0 ? state.seconds : m?.duration?.default ?? m?.defaults?.seconds ?? 5);
+  if (sec > 0) parts.push(`${Math.round(sec * 10) / 10}s`);
+  const fps = overrides?.output_fps ?? state.outputFps ?? (m?.duration?.fps || 24);
+  if (fps > 0) parts.push(`${fps} FPS`);
+  const q = overrides?.quality ?? state.quality;
+  if (q) parts.push(q);
+  const a = overrides?.aspect ?? state.aspect;
+  if (a) parts.push(a);
+  return parts.join(' · ');
 }
 
 /** Adapt persisted/current settings to `m` without losing per-model overrides stored for other models. */
@@ -368,6 +392,16 @@ export function buildVideoParams(
     }
   }
 
+  // Output FPS (24 / 30 / 48 / 60 FPS — automatic RIFE interpolation when > native FPS)
+  if (state.outputFps && OUTPUT_FPS_OPTIONS.includes(state.outputFps as any)) {
+    out.output_fps = state.outputFps;
+  }
+
+  // Prompt Override flag
+  if (state.promptOverride) {
+    out.prompt_override = true;
+  }
+
   // Seed
   const seedRaw = String(state.seed ?? '').trim();
   if (seedRaw !== '') {
@@ -430,7 +464,6 @@ export function advancedActiveCount(
   const ov = overridesFor(state, m.id);
   const fastLocked = isFastLocked(m, ov);
   let n = 0;
-  if (useRes && state.enhance2k) n++;
   if (String(state.seed ?? '').trim() !== '') n++;
   if (hasSpeedSwitch(m) && ov.speed) n++;
   if (!fastLocked && editParams && hasSteps(m) && String(ov.steps ?? '').trim() !== '') n++;
@@ -496,13 +529,17 @@ export function loadVideoSettings(uid: string, resSpec?: ResSpec | null, storage
         };
       }
     }
+    const migratedQ = Boolean(raw.enhance2k) ? '2K' : (typeof raw.quality === 'string' && raw.quality ? raw.quality : base.quality);
+    const outFps = typeof raw.outputFps === 'number' && OUTPUT_FPS_OPTIONS.includes(raw.outputFps as any) ? raw.outputFps : 24;
     return {
-      quality: typeof raw.quality === 'string' && raw.quality ? raw.quality : base.quality,
+      quality: migratedQ,
       aspect: typeof raw.aspect === 'string' && raw.aspect ? raw.aspect : base.aspect,
       aspectTouched: Boolean(raw.aspectTouched),
-      enhance2k: Boolean(raw.enhance2k),
+      enhance2k: false,
       seconds: typeof raw.seconds === 'number' && Number.isFinite(raw.seconds) && raw.seconds > 0 ? raw.seconds : 0,
       secsTouched: Boolean(raw.secsTouched),
+      outputFps: outFps,
+      promptOverride: Boolean(raw.promptOverride),
       seed: typeof raw.seed === 'string' ? raw.seed : '',
       byModel
     };

@@ -11,12 +11,16 @@
   import { opLabel } from '$lib/media/roles';
   import { openViewer } from '$lib/media/viewer.svelte';
 
-  let { tray, slots = [], verdict, operation = null, onreplace, useLabel = 'Use edited version', onadd, empty = [], onslot, dropHint = false, compact = false, onmoved, tags = {} }:
+  let { tray, slots = [], verdict, operation = null, onreplace, useLabel = 'Use edited version', onadd, empty = [], onslot, dropHint = false, compact = false, compactRoleSelect = false, roleChoices, onrolechange, onmoved, tags = {} }:
     { tray: Tray; slots?: Slot[]; verdict?: Verdict; operation?: string | null; onreplace: (key: string) => void; useLabel?: string; onadd?: () => void;
       /** places that still want a file: shown as visible "add" cards so nobody has to guess where to put a source video or a reference picture */
       empty?: Slot[]; onslot?: (s: Slot) => void; dropHint?: boolean;
       /** the ordinary chat: small square thumbnails with a short label, the remove button always in view, a count and "Remove all" */
       compact?: boolean;
+      /** show an inline role dropdown directly on each compact attachment chip (used for unified MiniMax H3 roles) */
+      compactRoleSelect?: boolean;
+      roleChoices?: (it: TrayItem) => { id: string; label: string }[];
+      onrolechange?: (key: string, role: string | null) => void;
       /** the order changed (drag or Alt+arrows): the part each picture plays follows its place */
       onmoved?: () => void;
       /** a short caution per item that is still sent ("Names only") */
@@ -79,7 +83,11 @@
     e.preventDefault(); tray.move(it.key, e.key === 'ArrowLeft' ? -1 : 1); onmoved?.();
     live = `${it.name} moved to position ${tray.items.findIndex((x) => x.key === it.key) + 1} of ${tray.items.length}`;
   }
-  function pick(it: TrayItem, e: Event) { tray.setRole(it.key, (e.currentTarget as HTMLSelectElement).value || null); }
+  function pick(it: TrayItem, e: Event) {
+    const val = (e.currentTarget as HTMLSelectElement).value || null;
+    tray.setRole(it.key, val);
+    onrolechange?.(it.key, val);
+  }
 </script>
 
 {#if compact && tray.items.length}
@@ -108,6 +116,8 @@
           <VideoPreview asset={a} onopen={() => open(it)} ratio={compact ? '1 / 1' : '132 / 82'} />
         {:else if a && it.kind === 'image'}
           <ImagePreview asset={a} onopen={() => open(it)} ratio={compact ? '1 / 1' : '132 / 82'} />
+        {:else if it.kind === 'audio'}
+          <span class="file audio-ph" title={it.name}><Icon name="audio" size={22} /></span>
         {:else}
           <span class="file"><Icon name="log" size={22} /></span>
         {/if}
@@ -115,7 +125,7 @@
         {#if !(up && up.active) || it.error}
           <div class="tools">
             {#if it.error && up}<button type="button" class="t" onclick={() => tray.retry(it.key)} aria-label={`Retry ${it.name}`} title="Retry"><Icon name="refresh" size={13} /></button>{/if}
-            {#if it.asset && !it.error && (it.asset.mime !== 'image/gif')}<button type="button" class="t" onclick={() => edit(it)} aria-label={`Edit ${it.name}`} title={it.kind === 'video' ? 'Trim or crop' : 'Crop or rotate'}><Icon name={it.kind === 'video' ? 'scissors' : 'crop'} size={13} /></button>{/if}
+            {#if it.asset && !it.error && it.kind !== 'audio' && (it.asset.mime !== 'image/gif')}<button type="button" class="t" onclick={() => edit(it)} aria-label={`Edit ${it.name}`} title={it.kind === 'video' ? 'Trim or crop' : 'Crop or rotate'}><Icon name={it.kind === 'video' ? 'scissors' : 'crop'} size={13} /></button>{/if}
             {#if !it.error}<button type="button" class="t" onclick={() => onreplace(it.key)} aria-label={`Replace ${it.name}`} title="Replace"><Icon name="replace" size={13} /></button>{/if}
           </div>
         {/if}
@@ -124,7 +134,19 @@
         {#if ordinal(it)}<span class="ord" aria-hidden="true">{ordinal(it)}</span>{/if}
       </div>
       <div class="meta">
-        {#if compact}
+        {#if compact && compactRoleSelect && roleChoices && it.kind !== 'file' && !it.error && !(up && up.active)}
+          {@const rc = roleChoices(it)}
+          {#if rc.length}
+            <span class="sel csel">
+              <select aria-label={`Role of ${it.name}`} value={it.role ?? ''} onchange={(e) => pick(it, e)} data-testid="chip-role-select">
+                {#each rc as r (r.id)}<option value={r.id}>{r.label}</option>{/each}
+              </select>
+              <Icon name="chevdown" size={10} />
+            </span>
+          {:else}
+            <span class="cap off" title={it.name}>Not used</span>
+          {/if}
+        {:else if compact}
           <span class="cap" class:off={st === 'unused' || !!tags[it.key]} title={tags[it.key] ? `${tags[it.key]}: this model cannot read pictures` : caption(it) || it.name}>{short(it) || '\u00a0'}</span>
         {:else if slots.length && it.kind !== 'file' && !it.error && !(up && up.active)}
           <span class="sel">
@@ -212,7 +234,10 @@
   .cnt { font-variant-numeric: tabular-nums; font-weight: 500; }
   .clr { all: unset; cursor: pointer; font-size: 12px; color: var(--fg-muted); text-underline-offset: 2px; } .clr:hover { color: var(--fg); text-decoration: underline; } .clr:focus-visible { outline: 2px solid var(--m-ring); outline-offset: 2px; }
   .tray.compact { gap: 6px; padding-bottom: 4px; }
-  .compact .card { width: 76px; gap: 3px; } .compact .pic { width: 76px; height: 76px; border-radius: 9px; }
+  .compact .card { width: 92px; gap: 3px; } .compact .pic { width: 92px; height: 74px; border-radius: 9px; }
+  .csel select { height: 22px; font-size: 11px; padding: 0 16px 0 5px; border-radius: 6px; }
+  .csel :global(svg) { right: 4px; top: 6px; }
+  .audio-ph { background: color-mix(in srgb, var(--accent) 10%, var(--m-card)); color: var(--accent, var(--fg)); }
   .compact .rm { opacity: 1; width: 20px; height: 20px; border-radius: 10px; right: 3px; top: 3px; } .compact .tools { left: 3px; top: 3px; }
   .compact .t { width: 20px; height: 20px; } .compact .grip { display: none; }
   .compact .ord { left: 3px; bottom: 3px; }

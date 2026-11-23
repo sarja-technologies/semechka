@@ -4,14 +4,14 @@
 import { ApiError } from '$lib/api';
 import type { Attachment } from '$lib/chat/thread.svelte';
 import { fetchAsset, isMem, type Asset } from './assets';
-import { Upload, isMedia, precheck } from './upload.svelte';
+import { Upload, isAudio, isMedia, isStudioFile, precheck } from './upload.svelte';
 import { autoAssign, type Slot } from './roles';
 
-const trayKind = (k: Asset['kind']): TrayItem['kind'] => (k === 'image' || k === 'video' ? k : 'file');
+const trayKind = (k: Asset['kind']): TrayItem['kind'] => (k === 'image' || k === 'video' || k === 'audio' ? k : 'file');
 
 export type TrayItem = {
   key: string;
-  kind: 'image' | 'video' | 'file';
+  kind: 'image' | 'video' | 'audio' | 'file';
   name: string;
   size: number;
   role: string | null;
@@ -70,11 +70,15 @@ export class Tray {
       if (cx.imageLimit && ((f.type || '').startsWith('image/') || /\.(png|jpe?g|webp|gif|avif|heic)$/i.test(f.name)) && this.items.filter((i) => i.kind === 'image').length >= cx.imageLimit) {
         refused.push(cx.imageLimitNote ?? `At most ${cx.imageLimit} pictures can be used here.`); continue;
       }
-      if (cx.media && isMedia(f) && !(cx.legacyImages && cx.legacy && (f.type || '').startsWith('image/'))) {
+      if (cx.media && isStudioFile(f) && !(cx.legacyImages && cx.legacy && (f.type || '').startsWith('image/'))) {
         const why = precheck(f, cx.maxMb);
         if (why) { refused.push(why); continue; }
         const up = new Upload(f, cx.ephemeral);
-        const kind = (f.type || '').startsWith('video/') || /\.(mp4|m4v|mov|webm|mkv|avi)$/i.test(f.name) ? 'video' : 'image';
+        const kind: TrayItem['kind'] = isAudio(f)
+          ? 'audio'
+          : (f.type || '').startsWith('video/') || /\.(mp4|m4v|mov|webm|mkv|avi)$/i.test(f.name)
+            ? 'video'
+            : 'image';
         const item: TrayItem = { key: `t${++seq}`, kind, name: f.name, size: f.size, role: null, roleAuto: true, upload: up };
         this.items.push(item);
         const live = this.items[this.items.length - 1];
@@ -114,7 +118,8 @@ export class Tray {
 
   addAsset(a: Asset, slots: Slot[]): boolean {
     if (this.items.some((i) => i.asset?.id === a.id)) return false;
-    this.items.push({ key: `t${++seq}`, kind: trayKind(a.kind), name: a.name ?? (a.kind === 'image' ? 'Picture' : 'Video'), size: a.size, role: null, roleAuto: true, asset: a });
+    const fallback = a.kind === 'image' ? 'Picture' : a.kind === 'video' ? 'Video' : a.kind === 'audio' ? 'Audio' : 'File';
+    this.items.push({ key: `t${++seq}`, kind: trayKind(a.kind), name: a.name ?? fallback, size: a.size, role: null, roleAuto: true, asset: a });
     autoAssign(this.items, slots);
     this.save();
     return true;

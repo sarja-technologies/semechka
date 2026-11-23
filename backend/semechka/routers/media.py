@@ -4,7 +4,8 @@ from __future__ import annotations
 import json
 import re
 import time
-from typing import Literal
+import uuid
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from starlette.datastructures import UploadFile as StarUploadFile
@@ -13,10 +14,10 @@ from sqlalchemy import select
 
 from .. import imajutsu_presets as presets
 from .. import imajutsu_svc as isvc
-from .. import media_lib, media_post, media_queue, media_res, media_svc, services
+from .. import media_lib, media_post, media_queue, media_res, media_svc, prompt_override, services, tokens_svc, video_attachments, video_duration
 from ..adapters import AdapterError
 from ..backends_svc import adapter_for
-from ..deps import Ctx, current
+from ..deps import Ctx, audit_ctx, current
 from ..media_models import MediaAsset, MediaJob
 from ..models import Backend, Model
 
@@ -49,6 +50,7 @@ def _own_job(ctx: Ctx, jid: str) -> MediaJob:
     j = ctx.s.get(MediaJob, jid)
     if j is None or j.user_id != ctx.user.id:
         raise HTTPException(404, {"code": "not_found", "message": "Not found."})
+    tokens_svc.assert_can_access_target(ctx.s, ctx, ("video", "image"), jid)
     return j
 
 
@@ -80,6 +82,9 @@ def options(kind: str, ctx: Ctx = Depends(current)):
                        **({"controls_note": info.get("controls_note")} if info.get("controls_note") else {}),
                        "references": int(info.get("references") or 0), "mode_pictures": info.get("mode_pictures") or {},
                        **({"ref_cap": media_svc.video_ref_cap(m)} if kind == "video" else {}),       # reference pictures a video model takes for reference-to-video (0 = none)
+                       **({"attachment_roles": info.get("attachment_roles")} if info.get("attachment_roles") else {}),
+                       **({"attachment_limits": info.get("attachment_limits")} if info.get("attachment_limits") else {}),
+                       **({"output_fps_options": info.get("output_fps_options") or list(video_duration.OUTPUT_FPS_OPTIONS)} if kind == "video" and not media_svc.profile_info(m) else {}),
                        "schedulers": info.get("schedulers") or [], "limits": info.get("limits") or {},
                        "defaults": media_svc.option_defaults(kind, m, size, vmax),
                        **({"duration": media_svc.duration_spec(m, vmax)} if kind == "video" and media_svc.has_duration(m) else {}),
@@ -98,6 +103,37 @@ def options(kind: str, ctx: Ctx = Depends(current)):
                      "today": media_svc.generations_today(ctx.s, ctx.user.id)}}
 
 
+class MediaAttachmentIn(BaseModel):
+    id: str = Field(min_length=3, max_length=64)
+    role: Literal["first_frame", "last_frame", "subject", "style", "motion", "audio"]
+
+
+class PromptOverrideIn(BaseModel):
+    prompt: str = Field(max_length=media_svc.PROMPT_MAX + 1000)
+    model_id: str | None = None
+    allow_llm: bool = True
+    allow_film: bool = False
+
+
+@router.post("/parse-prompt-overrides")
+async def parse_prompt_overrides_route(body: PromptOverrideIn, ctx: Ctx = Depends(current)):
+    """Preview/parse explicit technical video settings from a prompt without running a generation."""
+    ctx.need_scope("media:read")
+    _gate(ctx, "video")
+    vmax = _val(ctx, "media.video_max_seconds")
+    lim, dfl, mname = None, None, "This model"
+    if body.model_id:
+        m = ctx.s.get(Model, body.model_id)
+        if m is not None:
+            info = media_svc.media_info(m)
+            lim, dfl, mname = info.get("limits"), info.get("defaults"), m.alias
+    return await prompt_override.parse_prompt_overrides(
+        ctx.st, ctx.s, body.prompt,
+        model_limits=lim, model_defaults=dfl, max_seconds=vmax, model_name=mname,
+        allow_llm=body.allow_llm, allow_film=body.allow_film,
+    )
+
+
 class JobIn(BaseModel):
     kind: Literal["image", "video"]
     model_id: str
@@ -111,20 +147,63 @@ class JobIn(BaseModel):
     seed: int | None = None
     scheduler: str | None = None
     frames: int | None = None
-    quality: Literal["768p", "1080p"] | None = None   # with ``aspect``: the size the person gets (media_res); no width/height needed. Neither given = the older behaviour (explicit width/height or the model default)
+    quality: Literal["768p", "1080p", "2K"] | None = None   # with ``aspect``: the size the person gets (media_res); no width/height needed. Neither given = the older behaviour (explicit width/height or the model default)
     aspect: Literal["16:9", "9:16", "4:3", "1:1"] | None = None
-    enhance_2k: bool = False                          # also make a 2K (1440p-class) copy with AI upscaling
-    seconds: float | None = Field(default=None, gt=0, le=3600)   # length in SECONDS (video): converted to the nearest frame count the model accepts, at its own frame rate
+    enhance_2k: bool = False                          # legacy flag: also make a 2K copy (now superseded by quality="2K")
+    seconds: float | None = Field(default=None, gt=0, le=3600)   # length in SECONDS (video): converted to the frame count the model accepts, at its own frame rate
     fps: int | None = None
+    output_fps: Literal[24, 30, 48, 60] | None = None  # automatic RIFE motion-compensated output FPS for video
+    prompt_override: bool = False                      # when True, explicitly stated technical settings in the prompt override manual controls
     save: bool = True
     preset: Literal["iphone_photo"] | None = None  # image only: the shared preset (prompt builder, 9:16, routed wording); see preset_params
     scenes: list[str] = Field(default_factory=list, max_length=12)
     source_id: str | None = None  # single starting picture (I2V) or picture to edit (image), owned ma_/at_ id
     # video: library pictures (ma_ ids) used as REFERENCES, in order: the model sees them as <Picture 1> .. <Picture N>. Models that cannot take that many refuse; none is dropped.
     references: list[str] = Field(default_factory=list, max_length=12)
+    # video: unified role-assigned attachments (first_frame, last_frame, subject, style, motion, audio)
+    media_attachments: list[MediaAttachmentIn] = Field(default_factory=list, max_length=16)
     project_id: str | None = Field(default=None, max_length=64)  # optional project link (e.g. Video Studio image & video assets)
-    origin: Literal["chat", "experiments", "studio"] | None = None
+    origin: Literal["chat", "experiments", "studio", "mcp"] | None = None
     enqueue: bool = False  # when True, persists in Semechka's server-side queue (supports reordering, concurrency=1, recovery)
+    idempotency_key: str | None = Field(default=None, max_length=128)
+    priority: int = Field(default=0, ge=0, le=10)
+    batch_id: str | None = Field(default=None, max_length=40)
+    depends_on_job_id: str | None = Field(default=None, max_length=40)
+
+
+class BatchJobItemIn(BaseModel):
+    prompt: str = Field(min_length=1, max_length=media_svc.PROMPT_MAX + 1000)
+    model_id: str | None = None
+    seconds: float | None = Field(default=None, gt=0, le=3600)
+    output_fps: Literal[24, 30, 48, 60] | None = None
+    quality: Literal["768p", "1080p", "2K"] | None = None
+    aspect: Literal["16:9", "9:16", "4:3", "1:1"] | None = None
+    speed: Literal["fast", "quality"] | None = None
+    seed: int | None = None
+    prompt_override: bool | None = None
+    media_attachments: list[MediaAttachmentIn] | None = None
+    source_id: str | None = None
+    references: list[str] | None = None
+    priority: int | None = Field(default=None, ge=0, le=10)
+    idempotency_key: str | None = Field(default=None, max_length=128)
+    depends_on_index: int | None = Field(default=None, ge=0, le=49)
+
+
+class BatchJobsIn(BaseModel):
+    kind: Literal["image", "video"] = "video"
+    model_id: str
+    items: list[BatchJobItemIn] = Field(min_length=1, max_length=25)
+    seconds: float | None = Field(default=None, gt=0, le=3600)
+    output_fps: Literal[24, 30, 48, 60] | None = None
+    quality: Literal["768p", "1080p", "2K"] | None = None
+    aspect: Literal["16:9", "9:16", "4:3", "1:1"] | None = None
+    speed: Literal["fast", "quality"] | None = None
+    prompt_override: bool = False
+    media_attachments: list[MediaAttachmentIn] = Field(default_factory=list, max_length=16)
+    ordered: bool = False
+    batch_idempotency_key: str | None = Field(default=None, max_length=100)
+    project_id: str | None = Field(default=None, max_length=64)
+    origin: Literal["chat", "experiments", "studio", "mcp"] | None = None
 
 
 class ReorderIn(BaseModel):
@@ -253,8 +332,17 @@ def _size(fo) -> int:
 
 @router.post("/jobs")
 async def create_job(body: JobIn, ctx: Ctx = Depends(current)):
+    ctx.need_scope("media:write")
     _gate(ctx, body.kind)
     s, st, p = ctx.s, ctx.st, ctx.principal
+    # Idempotency check: return existing job instead of duplicating on network retry
+    if body.idempotency_key:
+        existing_rec = tokens_svc.find_idempotent(s, ctx, body.idempotency_key)
+        if existing_rec is not None:
+            existing_job = s.get(MediaJob, existing_rec.target_id)
+            if existing_job is not None:
+                return {**media_svc.job_out(st, s, p, existing_job), "deduplicated": True, "forced_unsaved": False}
+    tokens_svc.check_workload_quota(s, ctx, adding=1)
     m = s.get(Model, body.model_id)
     b = s.get(Backend, m.backend_id) if m else None
     if m is None or b is None:
@@ -264,9 +352,31 @@ async def create_job(body: JobIn, ctx: Ctx = Depends(current)):
         raise HTTPException(403, {"code": "model_forbidden", "message": why})
     if media_svc.profile_info(m):
         raise HTTPException(422, {"code": "invalid", "message": "This is an editing profile; send it with its source files (profile-jobs)."})
+    if body.depends_on_job_id:
+        _own_job(ctx, body.depends_on_job_id)
     days = _val(ctx, "privacy.chat_retention_days")
     save = admit_job(ctx, body.save, body.kind, queued=body.enqueue)
     req = body.model_dump()
+    prompt_override_meta: dict | None = None
+    if body.kind == "video" and body.prompt_override:
+        info = media_svc.media_info(m)
+        po = await prompt_override.parse_prompt_overrides(
+            st, s, body.prompt,
+            model_limits=info.get("limits"), model_defaults=info.get("defaults"),
+            max_seconds=_val(ctx, "media.video_max_seconds"), model_name=m.alias,
+        )
+        if po["errors"]:
+            raise HTTPException(422, {"code": "prompt_override_unsupported", "message": " ".join(po["errors"])})
+        if po["overrides"]:
+            for k, v in po["overrides"].items():
+                req[k] = v
+                if k == "seconds":
+                    req["frames"] = None
+                if k in ("aspect", "quality"):
+                    req["width"] = None
+                    req["height"] = None
+            prompt_override_meta = {"applied": po["overrides"], "source": po["source"], **({"llm_model": po["llm_model"]} if po.get("llm_model") else {})}
+
     preset_meta: dict | None = None
     if body.preset:
         req, _meta = await preset_params(ctx, body.kind, m, body.prompt, req, body.scenes)
@@ -277,9 +387,22 @@ async def create_job(body: JobIn, ctx: Ctx = Depends(current)):
     src: tuple[dict, bytes] | None = None
     source_id = body.source_id.strip() if body.source_id else None
     ref_ids = list(dict.fromkeys(body.references))
-    if source_id and ref_ids:
+    resolved_atts: list[dict] = []
+    att_route: dict | None = None
+    if body.media_attachments:
+        if body.kind != "video":
+            raise HTTPException(422, {"code": "invalid", "message": "media_attachments with roles are supported for video generation."})
+        try:
+            resolved_atts, att_route = video_attachments.validate_attachments(
+                st, s, ctx.user.id, m, [a.model_dump() for a in body.media_attachments]
+            )
+        except video_attachments.AttachmentRoleError as e:
+            raise HTTPException(e.status, {"code": e.code, "message": e.message}) from None
+        source_id = None
+        ref_ids = []
+    elif source_id and ref_ids:
         raise HTTPException(422, {"code": "invalid", "message": "Send either a starting picture (source_id) or reference pictures (references), not both."})
-    if source_id:
+    elif source_id:
         if modes and body.kind == "video" and not any(x in modes for x in ("i2v", "ti2v")):
             raise HTTPException(422, {"code": "unsupported", "message": f"{m.alias} cannot animate a starting picture."})
         if modes and body.kind == "image" and not any(x in modes for x in ("edit", "img2img")):
@@ -307,17 +430,36 @@ async def create_job(body: JobIn, ctx: Ctx = Depends(current)):
             if got is None or got[0]["kind"] != "image":
                 raise HTTPException(422, {"code": "asset_missing", "message": "A reference picture is not a picture in your library."})
             refs.append(got)
+    if resolved_atts and att_route and att_route["family"] == "ref2va":
+        req["references"] = [x["id"] for x in resolved_atts if x["role"] in ("subject", "style")]
     params = check_params(ctx, body.kind, m, req)
     expires = time.time() + days * 86400 if days and days > 0 else None
-    extra = {**({"preset": preset_meta} if preset_meta else {})} or None
+    extra = {
+        **({"preset": preset_meta} if preset_meta else {}),
+        **({"prompt_overrides": prompt_override_meta} if prompt_override_meta else {}),
+        **({"h3_route": att_route} if att_route else {}),
+        "origin_client": tokens_svc.client_display_name(ctx),
+        **({"batch_id": body.batch_id} if body.batch_id else {}),
+        **({"priority": body.priority} if body.priority else {}),
+        **({"depends_on_job_id": body.depends_on_job_id} if body.depends_on_job_id else {}),
+    }
 
     if body.enqueue:
         jid = media_queue.enqueue(
             st, s, ctx.user, body.kind, m, b, params, save, expires,
             source_id=source_id, references=ref_ids or None,
-            project_id=body.project_id, origin=body.origin or "experiments",
+            media_attachments=resolved_atts or None,
+            project_id=body.project_id, origin=body.origin or ("mcp" if ctx.token is not None else "experiments"),
             extra_params=extra,
+            priority=body.priority if (ctx.token is None or "autonomous:submit" in (ctx.token.scopes or [])) else 0,
+            depends_on_job_id=body.depends_on_job_id,
         )
+        tokens_svc.record_agent_job(
+            s, ctx, job_type=body.kind, target_id=jid,
+            batch_id=body.batch_id, idempotency_key=body.idempotency_key,
+            priority=body.priority, depends_on_id=body.depends_on_job_id,
+        )
+        audit_ctx(ctx, "media.job.enqueue", jid, {"kind": body.kind, "model": m.alias, "client": ctx.client_name, "batch_id": body.batch_id})
         s.commit()
         # Dispatch immediately if a GPU slot is available (when background pump is off in tests or for instant responsiveness).
         if not st.cfg.background:
@@ -327,7 +469,11 @@ async def create_job(body: JobIn, ctx: Ctx = Depends(current)):
 
     s.commit()  # release the request transaction before the service opens its own
     try:
-        if src is not None:
+        if resolved_atts:
+            ad = adapter_for(b, st)
+            eng_fields = await video_attachments.upload_for_engine(st, ctx.user.id, m, ad, resolved_atts, res_block=params.get("_res"))
+            params.update(eng_fields)
+        elif src is not None:
             ad = adapter_for(b, st)
             sdata, smime = src[1], src[0]["mime"]
             if params.get("_res"):
@@ -338,28 +484,112 @@ async def create_job(body: JobIn, ctx: Ctx = Depends(current)):
             ad = adapter_for(b, st)
             params["extra_references"] = [await ad.media_upload(d[1], d[0]["mime"], f"reference-{n + 1}." + d[0]["mime"].split("/")[-1]) for n, d in enumerate(refs)]
         jid = await media_svc.submit(st, ctx.user, body.kind, m, b, params, save, expires,
-                                     origin=body.origin, project_id=body.project_id, source_id=source_id, references=ref_ids or None,
+                                     origin=body.origin or ("mcp" if ctx.token is not None else None), project_id=body.project_id, source_id=source_id, references=ref_ids or None,
                                      extra_params={**({"references": [{"image": n + 1, "asset": rid} for n, rid in enumerate(ref_ids)]} if refs else {}),
-                                                   **({"preset": preset_meta} if preset_meta else {})} or None)
+                                                   **({"media_attachments": resolved_atts} if resolved_atts else {}),
+                                                   **(extra or {})} or None)
     except AdapterError as e:
         raise _backend_error(e) from e
+    with st.db.session(write=True) as ws:
+        tokens_svc.record_agent_job(
+            ws, ctx, job_type=body.kind, target_id=jid,
+            batch_id=body.batch_id, idempotency_key=body.idempotency_key,
+            priority=body.priority, depends_on_id=body.depends_on_job_id,
+        )
     await media_svc.refresh(st, jid)
     s.expire_all()
     return {**media_svc.job_out(st, s, p, s.get(MediaJob, jid)), "forced_unsaved": days == 0 and body.save}
 
 
+@router.post("/batch")
+async def create_batch_jobs(body: BatchJobsIn, ctx: Ctx = Depends(current)):
+    """Idempotently enqueue a batch of media jobs into the shared persistent server-side queue."""
+    ctx.need_scope("media:write")
+    if ctx.token is not None:
+        ctx.need_scope("autonomous:submit")
+    _gate(ctx, body.kind)
+    s, st, p = ctx.s, ctx.st, ctx.principal
+    tokens_svc.check_workload_quota(s, ctx, adding=len(body.items))
+    batch_id = f"mb_{uuid.uuid4().hex[:16]}"
+    jobs_out: list[dict[str, Any]] = []
+    created_ids: list[str] = []
+    dedup_count = 0
+
+    for idx, item in enumerate(body.items):
+        ikey = item.idempotency_key or (f"{body.batch_idempotency_key}:{idx}" if body.batch_idempotency_key else None)
+        if ikey:
+            existing_rec = tokens_svc.find_idempotent(s, ctx, ikey)
+            if existing_rec is not None:
+                ej = s.get(MediaJob, existing_rec.target_id)
+                if ej is not None:
+                    created_ids.append(ej.id)
+                    jobs_out.append({**media_svc.job_out(st, s, p, ej), "deduplicated": True})
+                    dedup_count += 1
+                    continue
+
+        dep_id: str | None = None
+        if item.depends_on_index is not None:
+            if item.depends_on_index >= idx or item.depends_on_index >= len(created_ids):
+                raise HTTPException(422, {"code": "invalid_dependency", "message": f"Item {idx} depends_on_index={item.depends_on_index} must reference an earlier item."})
+            dep_id = created_ids[item.depends_on_index]
+        elif body.ordered and idx > 0 and created_ids:
+            dep_id = created_ids[-1]
+
+        sub = JobIn(
+            kind=body.kind,
+            model_id=item.model_id or body.model_id,
+            prompt=item.prompt,
+            seconds=item.seconds if item.seconds is not None else body.seconds,
+            output_fps=item.output_fps if item.output_fps is not None else body.output_fps,
+            quality=item.quality if item.quality is not None else body.quality,
+            aspect=item.aspect if item.aspect is not None else body.aspect,
+            speed=item.speed if item.speed is not None else body.speed,
+            seed=item.seed,
+            prompt_override=item.prompt_override if item.prompt_override is not None else body.prompt_override,
+            media_attachments=item.media_attachments if item.media_attachments is not None else body.media_attachments,
+            source_id=item.source_id,
+            references=item.references or [],
+            project_id=body.project_id,
+            origin=body.origin or ("mcp" if ctx.token is not None else "experiments"),
+            enqueue=True,
+            idempotency_key=ikey,
+            priority=item.priority or 0,
+            batch_id=batch_id,
+            depends_on_job_id=dep_id,
+        )
+        res_job = await create_job(sub, ctx)
+        created_ids.append(res_job["id"])
+        jobs_out.append(res_job)
+
+    return {
+        "batch_id": batch_id,
+        "count": len(jobs_out),
+        "deduplicated_count": dedup_count,
+        "job_ids": created_ids,
+        "jobs": jobs_out,
+    }
+
+
 @router.get("/jobs")
 async def list_jobs(kind: str | None = None, project_id: str | None = None, origin: str | None = None,
-                    status: str | None = None, ctx: Ctx = Depends(current)):
+                    status: str | None = None, limit: int = 50, offset: int = 0, ctx: Ctx = Depends(current)):
+    ctx.need_scope("media:read")
     if kind:
         _kind(kind)
         _gate(ctx, kind)
     else:
         if not any(services.mode_state(ctx.s, ctx.principal, ctx.st, k)["enabled"] for k in media_svc.MEDIA_KINDS):
             raise HTTPException(403, {"code": "forbidden", "message": "Image and video generation are not available to you."})
+    limit = max(1, min(200, limit))
+    offset = max(0, offset)
     media_svc.purge_mem(ctx.st)
     ctx.s.commit()
+    allowed_ids = tokens_svc.visible_target_ids_for_ctx(ctx.s, ctx, ("video", "image"))
+    if allowed_ids is not None and not allowed_ids:
+        return []
     q = select(MediaJob).where(MediaJob.user_id == ctx.user.id)
+    if allowed_ids is not None:
+        q = q.where(MediaJob.id.in_(allowed_ids))
     if kind:
         q = q.where(MediaJob.kind == kind)
     if project_id:
@@ -368,7 +598,7 @@ async def list_jobs(kind: str | None = None, project_id: str | None = None, orig
         q = q.where(MediaJob.origin == origin)
     if status:
         q = q.where(MediaJob.status == status)
-    rows = ctx.s.execute(q.order_by(MediaJob.created_at.desc()).limit(100)).scalars().all()
+    rows = ctx.s.execute(q.order_by(MediaJob.created_at.desc()).offset(offset).limit(limit)).scalars().all()
     refresh_ids = [j.id for j in rows if j.status in media_svc.ACTIVE and j.remote_id]
     ctx.s.commit()  # end read transaction before refresh() opens its own write session
     for jid in refresh_ids:
@@ -376,7 +606,7 @@ async def list_jobs(kind: str | None = None, project_id: str | None = None, orig
     ctx.s.expire_all()
     models = {m.id: m for m in ctx.s.execute(select(Model)).scalars()}
     out = []
-    for j in ctx.s.execute(q.order_by(MediaJob.created_at.desc()).limit(100)).scalars().all():
+    for j in ctx.s.execute(q.order_by(MediaJob.created_at.desc()).offset(offset).limit(limit)).scalars().all():
         o = media_svc.job_out(ctx.st, ctx.s, ctx.principal, j, models)
         if not j.save and j.status == "completed" and not o["assets"]:
             continue  # a no-save result that has expired from memory is simply gone
@@ -388,6 +618,7 @@ async def list_jobs(kind: str | None = None, project_id: str | None = None, orig
 async def get_queue(kind: str | None = None, project_id: str | None = None, origin: str | None = None,
                     limit: int = 50, ctx: Ctx = Depends(current)):
     """Structured view of the caller's server-side generation queue (active, pending in queue_order, and recent finished)."""
+    ctx.need_scope("media:read")
     if kind:
         _kind(kind)
         _gate(ctx, kind)
@@ -397,7 +628,17 @@ async def get_queue(kind: str | None = None, project_id: str | None = None, orig
     limit = max(1, min(100, limit))
     media_svc.purge_mem(ctx.st)
     ctx.s.commit()
+    allowed_ids = tokens_svc.visible_target_ids_for_ctx(ctx.s, ctx, ("video", "image"))
     base = select(MediaJob).where(MediaJob.user_id == ctx.user.id)
+    if allowed_ids is not None:
+        if not allowed_ids:
+            return {
+                "active": [], "pending": [], "finished": [],
+                "counts": {"active": 0, "pending": 0, "completed": 0, "failed": 0, "cancelled": 0},
+                "concurrency": ctx.st.settings.deployment(ctx.s, "media.generation_concurrency"),
+                "max_queued": max(_val(ctx, "media.max_queued_jobs"), _val(ctx, "media.max_concurrent_jobs")),
+            }
+        base = base.where(MediaJob.id.in_(allowed_ids))
     if kind:
         base = base.where(MediaJob.kind == kind)
     if project_id:
@@ -454,6 +695,9 @@ async def get_queue(kind: str | None = None, project_id: str | None = None, orig
 @router.post("/jobs/reorder")
 def reorder_jobs(body: ReorderIn, ctx: Ctx = Depends(current)):
     """Reorder pending queued jobs owned by the caller."""
+    ctx.need_scope("media:write")
+    for jid in body.job_ids:
+        _own_job(ctx, jid)
     try:
         order = media_queue.reorder(ctx.s, ctx.user.id, body.job_ids)
     except media_queue.QueueError as e:
@@ -465,12 +709,16 @@ def reorder_jobs(body: ReorderIn, ctx: Ctx = Depends(current)):
 @router.post("/jobs/{jid}/retry")
 async def retry_job(jid: str, ctx: Ctx = Depends(current)):
     """Queue a fresh retry of a failed or cancelled job without creating duplicate active runs."""
+    ctx.need_scope("media:write")
     j = _own_job(ctx, jid)
     _gate(ctx, j.kind)
+    tokens_svc.check_workload_quota(ctx.s, ctx, adding=1)
     try:
         new_id = media_queue.retry(ctx.st, ctx.s, ctx.principal, ctx.user, j)
     except media_queue.QueueError as e:
         raise HTTPException(e.status, {"code": e.code, "message": e.message}) from None
+    tokens_svc.record_agent_job(ctx.s, ctx, job_type=j.kind, target_id=new_id)
+    audit_ctx(ctx, "media.job.retry", new_id, {"retry_of": jid, "client": ctx.client_name})
     ctx.s.commit()
     if not ctx.st.cfg.background:
         await media_queue.dispatch_once(ctx.st)
@@ -480,6 +728,7 @@ async def retry_job(jid: str, ctx: Ctx = Depends(current)):
 
 @router.get("/jobs/{jid}")
 async def get_job(jid: str, ctx: Ctx = Depends(current)):
+    ctx.need_scope("media:read")
     j = _own_job(ctx, jid)
     _gate(ctx, j.kind)
     ctx.s.commit()
@@ -534,8 +783,10 @@ async def job_analysis_file(jid: str, name: str, ctx: Ctx = Depends(current)):
 
 @router.post("/jobs/{jid}/cancel")
 async def cancel_job(jid: str, ctx: Ctx = Depends(current)):
+    ctx.need_scope("media:write")
     j = _own_job(ctx, jid)
     _gate(ctx, j.kind)
+    audit_ctx(ctx, "media.job.cancel", jid, {"client": ctx.client_name})
     ctx.s.commit()
     try:
         await media_svc.cancel(ctx.st, jid)
@@ -547,6 +798,7 @@ async def cancel_job(jid: str, ctx: Ctx = Depends(current)):
 
 @router.delete("/jobs/{jid}")
 def delete_job(jid: str, ctx: Ctx = Depends(current)):
+    ctx.need_scope("media:write")
     j = _own_job(ctx, jid)
     if j.status in media_svc.ACTIVE:
         raise HTTPException(409, {"code": "active", "message": "Cancel the generation before removing it."})
@@ -584,12 +836,14 @@ def _ranged(data: bytes, mime: str, request: Request, filename: str | None) -> R
 def asset_content(aid: str, request: Request, download: bool = False, preview: bool = False, ctx: Ctx = Depends(current)):
     """The file, by byte range. Same 404 for missing and for someone else's: existence is not disclosed. ``preview`` asks for the converted
     copy of a video the browser cannot play, when there is one."""
+    ctx.need_scope("assets:read")
     from . import media_assets
     return media_assets.serve_content(request, ctx, aid, download, preview)
 
 
 @router.delete("/assets/{aid}")
 def delete_asset(aid: str, ctx: Ctx = Depends(current)):
+    ctx.need_scope("assets:write")
     if aid.startswith("me_"):
         v = media_svc._mem(ctx.st).get(aid)
         if v is None or v["user_id"] != ctx.user.id:

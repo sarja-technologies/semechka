@@ -20,7 +20,9 @@
   import PresetOptions from './PresetOptions.svelte';
   import ResolutionPicker from '$lib/components/media/ResolutionPicker.svelte';
   import { defaultRes, nearestAspect, planFor, resParams, type ResState } from '$lib/media/resolution';
-  import { buildVideoParams, loadVideoSettings, reconcileForModel, saveVideoSettings, validateVideoSettings, type VideoSettingsState } from '$lib/media/videoSettings';
+  import { buildVideoParams, compactVideoSummary, loadVideoSettings, reconcileForModel, saveVideoSettings, validateVideoSettings, type VideoSettingsState } from '$lib/media/videoSettings';
+  import { previewPromptOverrides } from '$lib/media/promptOverride';
+  import { classifyVideoRoute, defaultVideoRole, rolesForKind, type VideoRole } from '$lib/media/videoAttachments';
   import { PRESET_KEY, portraitSizes, tierOf, withPreset, type PresetInfo } from '$lib/media/preset';
   import { trayFor, type AddContext } from '$lib/media/tray.svelte';
   import { autoAssign, currentOperation, evaluate, opLabel, plainSlots, profileSlots, type Slot } from '$lib/media/roles';
@@ -299,15 +301,59 @@
   }
   $effect(() => { if (presetInfo && pendingPreset) { pendingPreset = false; untrack(() => setPreset(true)); } });
 
+  // Unified MiniMax H3 / Video attachment roles: intelligent default per media type, user-editable on each compact chip
+  const isH3Video = $derived(op === 'video' && !prof && (Boolean(mopt?.attachment_roles?.length) || mopt?.duration?.duration_alignment === 'h3_17k_plus_5' || refCap >= 2));
+  const useVideoRoles = $derived(op === 'video' && !prof && !presetOn);
+  const videoMediaItems = $derived(tray.items.filter((i) => i.kind !== 'file' && !i.error));
+  const VALID_VROLES = new Set(['first_frame', 'last_frame', 'subject', 'style', 'motion', 'audio']);
+  $effect(() => {
+    if (!useVideoRoles) return;
+    const h3 = isH3Video;
+    untrack(() => {
+      let changed = false;
+      for (const it of tray.items) {
+        if (it.kind === 'file') continue;
+        const allowed = rolesForKind(it.kind, h3);
+        const curValid = it.role && VALID_VROLES.has(it.role) && allowed.some((r) => r.id === it.role);
+        if (!curValid) {
+          const d = defaultVideoRole(it.kind, tray.items.filter((x) => x.key !== it.key && x.role && VALID_VROLES.has(x.role)), h3);
+          it.role = d;
+          it.roleAuto = true;
+          changed = true;
+        }
+      }
+      if (changed) tray.save();
+    });
+  });
+  const videoRoute = $derived(useVideoRoles ? classifyVideoRoute(videoMediaItems.map((i) => ({ kind: i.kind, role: i.role }))) : null);
+  const poLive = $derived(
+    op === 'video' && !prof && vs.promptOverride && text.trim()
+      ? previewPromptOverrides(text, {
+          minSeconds: mopt?.duration?.min ?? 4,
+          maxSeconds: mopt?.duration ? Math.min(mopt.duration.max, vmax ?? mopt.duration.max) : (vmax ?? 15),
+          modelMax: mopt?.duration?.model_max ?? mopt?.duration?.max ?? 15,
+          modelName: alias
+        })
+      : null
+  );
+  const videoSummary = $derived(op === 'video' && !prof && mopt ? compactVideoSummary(vs, mopt, poLive?.overrides ?? null) : '');
+
   const slots = $derived<Slot[]>(prof ? profileSlots(prof, operation) : presetOn ? [] : plainSlots(op, { needSource: !!needSource, canUseSource: !cannotUseSource, vision: true, refs: refMode ? refCap : takes, alias, refMode }));
   const noSlotWhy = $derived<{ image?: string }>(prof ? {} : presetOn ? { image: 'iPhone Photo makes a new picture from words, so it does not use pictures.' }
     : op === 'text' ? {} : op === 'image' ? { image: `${alias} makes pictures from words only; it cannot edit pictures.` } : { image: `${alias} cannot animate a picture.` });
   /** a chat model that cannot see pictures still gets the message with its attachments, but only their names: said on each thumbnail */
   const tags = $derived<Record<string, string>>(op === 'text' && !sees ? Object.fromEntries(tray.items.filter((i) => i.kind === 'image').map((i) => [i.key, 'Names only'])) : {});
-  const verdict = $derived(evaluate(tray.items, slots, operation, { noSlot: noSlotWhy }));
+  const verdict = $derived(
+    useVideoRoles
+      ? { state: Object.fromEntries(tray.items.map((i) => [i.key, i.kind === 'file' ? 'unused' : i.role ? 'used' : 'unused'])) as Record<string, 'used' | 'unused' | 'extra' | 'unassigned'>,
+          problems: videoRoute?.problem ? [videoRoute.problem] : [],
+          notes: [],
+          why: {} }
+      : evaluate(tray.items, slots, operation, { noSlot: noSlotWhy })
+  );
   const slotKey = $derived(JSON.stringify(slots.map((x) => [x.input, x.kind, x.max])));
   // roles follow the operation: files whose role the operation does not use are kept (and shown as unused), never dropped
-  $effect(() => { void slotKey; void tray; untrack(() => { autoAssign(tray.items, slots); tray.save(); }); });
+  $effect(() => { void slotKey; void tray; if (useVideoRoles) return; untrack(() => { autoAssign(tray.items, slots); tray.save(); }); });
   /** The order is the meaning (the first picture is the one to change, the rest are references): after a move, the roles the program chose follow it. */
   function moved() { for (const it of tray.items) if (it.roleAuto) it.role = null; autoAssign(tray.items, slots); tray.save(); }
   /** Places that still want a file, shown as visible add cards (an editing operation's source video and reference pictures). */
@@ -344,9 +390,9 @@
     return () => clearTimeout(saveT);
   });
 
-  /** Write <Picture N> in the prompt at the caret (or in place of the selection): the tag every H3 path understands. */
-  function insertTag(n: number) {
-    const tag = `<Picture ${n}>`;
+  /** Write <Picture N>, <Video N>, or <Audio N> in the prompt at the caret (or in place of the selection). */
+  function insertTag(n: number, kind: 'Picture' | 'Video' | 'Audio' = 'Picture') {
+    const tag = `<${kind} ${n}>`;
     const a = box?.selectionStart ?? text.length, b = box?.selectionEnd ?? text.length;
     const pre = text.slice(0, a), post = text.slice(b);
     const lead = pre && !/\s$/.test(pre) ? ' ' : '', tail = /^\s/.test(post) ? '' : ' ';
@@ -361,24 +407,32 @@
   const tooLong = $derived(text.length > ui.composer.max_chars);
   const promptRequired = $derived(!!textSpec?.required);
   const textTooLong = $derived(!!textSpec?.max_length && text.length > textSpec.max_length);
+  const poError = $derived(poLive?.errors?.[0] ?? '');
   const blocked = $derived(!modelId || tray.busy || tray.failed || tooLong || textTooLong || (op !== 'text' && (prof ? (!!pproblem || !!verdict.problems.length || (promptRequired && !text.trim()))
-    : (!text.trim() || (needSource && !hasImage) || presetNoText || (op === 'video' ? !!vidProblem : (!!rplan && !rplan.supported)) || !!verdict.problems.length))));
+    : (!text.trim() || (needSource && !hasImage) || presetNoText || (op === 'video' ? (!!vidProblem || !!poError) : (!!rplan && !rplan.supported)) || !!verdict.problems.length))));
   const canSend = $derived(!busy && !blocked && (!!text.trim() || (op === 'text' && usedItems.length > 0) || (!!prof && usedItems.some((i) => i.kind === 'video'))));
   /** What the message carries, in the shape the thread sends. */
-  const asAttachment = (i: (typeof tray.items)[number]): Attachment => i.legacy ?? { id: i.asset!.id, name: i.name, kind: i.kind === 'video' ? 'video' : 'image', mime: i.asset!.mime, size: i.asset!.size,
+  const asAttachment = (i: (typeof tray.items)[number]): Attachment => i.legacy ?? { id: i.asset!.id, name: i.name, kind: i.kind === 'video' ? 'video' : i.kind === 'audio' ? 'audio' : 'image', mime: i.asset!.mime, size: i.asset!.size,
     width: i.asset!.width, height: i.asset!.height, duration: i.asset!.duration, role: i.role ?? undefined, generated: i.asset!.origin === 'generated' } as Attachment;
   function send() {
     if (!canSend) return;
     // only what the chosen operation uses goes with the message; the rest stays where it is until the operation changes back
     // in an ordinary picture request the picture to change comes first and the reference pictures follow in the order shown
-    const sent = usedItems.filter((i) => (op === 'text' ? i.kind !== 'video' : prof ? true : i.role === 'source' || ((op === 'image' || op === 'video') && i.role === 'ref')))
-      .sort((a, b) => (op === 'image' && !prof ? Number(b.role === 'source') - Number(a.role === 'source') : 0));
+    const sent = useVideoRoles
+      ? usedItems.filter((i) => i.kind !== 'file' && i.role)
+      : usedItems.filter((i) => (op === 'text' ? i.kind !== 'video' && i.kind !== 'audio' : prof ? true : i.role === 'source' || (op === 'image' && i.role === 'ref')))
+          .sort((a, b) => (op === 'image' && !prof ? Number(b.role === 'source') - Number(a.role === 'source') : 0));
     const byRole: Record<string, string[]> = {};
     if (prof) for (const i of sent) if (i.asset && i.role) (byRole[i.role] ??= []).push(i.asset.id);
+    const mediaAttachments = useVideoRoles
+      ? sent.map((i) => ({ id: i.asset?.id ?? i.legacy?.id ?? '', role: i.role! })).filter((x) => !!x.id)
+      : undefined;
     const turn: Turn = { content: text.trim(), attachments: sent.map(asAttachment), operation: op, modelId,
       modelLabel: model?.label ?? model?.alias ?? 'Assistant', media: op !== 'text' ? mediaParams() : undefined,
-      sourceId: op !== 'text' && !prof && !(op === 'video' && refMode) ? sent.find((i) => i.kind === 'image')?.asset?.id ?? sent.find((i) => i.kind === 'image')?.legacy?.id ?? null : null,
-      references: op === 'video' && !prof && refMode ? sent.filter((i) => i.role === 'ref').map((i) => i.asset?.id ?? i.legacy?.id).filter((x): x is string => !!x) : undefined,
+      sourceId: op === 'image' && !prof ? sent.find((i) => i.kind === 'image')?.asset?.id ?? sent.find((i) => i.kind === 'image')?.legacy?.id ?? null : null,
+      references: undefined,
+      mediaAttachments: mediaAttachments?.length ? mediaAttachments : undefined,
+      promptOverride: op === 'video' && !prof && vs.promptOverride ? true : undefined,
       label: prof ? `${operation ? opLabel(operation) : 'Edit'} · ${prof.name ?? model?.alias ?? 'editing'}` : undefined,
       preset: presetOn ? { id: 'iphone_photo', scenes: [...preset.scenes] } : undefined,
       webSearch: op === 'text' ? webFor(model) : undefined,
@@ -445,8 +499,8 @@
     {/if}
     {#if tray.items.length || (prof && emptySlots.length)}
       <div class="trayrow">
-        <MediaAttachmentTray {tray} {slots} {verdict} {operation} onreplace={replace} onadd={prof && canMedia ? () => (pickerOpen = true) : undefined} empty={prof || refMode ? emptySlots : []} onslot={chooseFor}
-          useLabel={prof ? 'Use as source' : 'Use edited version'} compact={!prof} {tags} onmoved={prof ? undefined : moved} />
+        <MediaAttachmentTray {tray} {slots} {verdict} {operation} onreplace={replace} onadd={prof && canMedia ? () => (pickerOpen = true) : undefined} empty={prof ? emptySlots : []} onslot={chooseFor}
+          useLabel={prof ? 'Use as source' : 'Use edited version'} compact={!prof} compactRoleSelect={useVideoRoles} roleChoices={useVideoRoles ? (it) => rolesForKind(it.kind, isH3Video) : undefined} {tags} onmoved={prof || useVideoRoles ? undefined : moved} />
       </div>
     {/if}
     {#if prof && slots.some((x) => x.numbered)}
@@ -481,23 +535,22 @@
       {#if canAttach || canMedia}<button type="button" class="linkish under" onclick={choose}>Add a picture</button>{/if}</span></p>
     {:else if !prof && cannotUseSource}
     <p class="hint capnote" role="status"><Icon name="warn" size={14} /> <span>{alias} {op === 'image' ? 'makes pictures from words only' : 'cannot animate a picture'}, so the attached {usedPics > 1 ? 'pictures are' : 'picture is'} not used. Choose a model that can {op === 'image' ? 'edit pictures' : 'animate'} or remove {usedPics > 1 ? 'them' : 'it'}.</span></p>
-    {:else if op === 'video' && !prof && refMode}
+    {:else if useVideoRoles && videoMediaItems.length && videoRoute}
     <div class="refnote" role="status" data-testid="ref-note">
-      <span class="muted">{alias} takes up to {refCap} reference pictures. Name them in your prompt where they should appear:</span>
-      <span class="refchips" role="group" aria-label="Name a reference picture in your prompt">
-        {#each Array.from({ length: Math.min(imgCount, refCap) }, (_, k) => k + 1) as n (n)}
-          <button type="button" class="rchip" onclick={() => insertTag(n)} title={`Writes <Picture ${n}> in your prompt`} data-testid={`ref-chip-${n}`}>Image {n}</button>
-        {/each}
-      </span>
-    </div>
-    {:else if op === 'video' && !prof && refCap >= 2 && imgCount === 1}
-    <div class="refnote" role="status">
-      <span class="muted">Use this picture as</span>
-      <span class="seg" role="radiogroup" aria-label="How to use this picture">
-        <button type="button" role="radio" aria-checked={picUse === 'frame'} class:on={picUse === 'frame'} onclick={() => (picUse = 'frame')} data-testid="use-frame">First frame</button>
-        <button type="button" role="radio" aria-checked={picUse === 'refs'} class:on={picUse === 'refs'} onclick={() => (picUse = 'refs')} data-testid="use-ref">Reference</button>
-      </span>
-      <span class="muted">Add more pictures to use them as references.</span>
+      <span class="route-pill" class:bad={!!videoRoute.problem} data-testid="h3-route-badge">{videoRoute.label}</span>
+      {#if !videoRoute.problem && videoRoute.family === 'ref2va'}
+        <span class="refchips" role="group" aria-label="Insert reference tag in prompt">
+          {#each Array.from({ length: videoRoute.pictureCount }, (_, k) => k + 1) as n (`p${n}`)}
+            <button type="button" class="rchip" onclick={() => insertTag(n, 'Picture')} title={`Writes <Picture ${n}> in your prompt`} data-testid={`ref-chip-${n}`}>&lt;Picture {n}&gt;</button>
+          {/each}
+          {#each Array.from({ length: videoRoute.videoCount }, (_, k) => k + 1) as n (`v${n}`)}
+            <button type="button" class="rchip" onclick={() => insertTag(n, 'Video')} title={`Writes <Video ${n}> in your prompt`}>&lt;Video {n}&gt;</button>
+          {/each}
+          {#each Array.from({ length: videoRoute.audioCount }, (_, k) => k + 1) as n (`a${n}`)}
+            <button type="button" class="rchip" onclick={() => insertTag(n, 'Audio')} title={`Writes <Audio ${n}> in your prompt`}>&lt;Audio {n}&gt;</button>
+          {/each}
+        </span>
+      {/if}
     </div>
     {:else if op === 'image' && !prof && hasImage && takes > 1 && sentCount === 1}
     <p class="hint capnote soft" role="status"><Icon name="info" size={14} /> <span>{alias} edits the first picture. You can add up to {takes - 1} more as references and call them image 2, image 3 in your words.</span></p>
@@ -508,7 +561,7 @@
     <div class="bar">
       {#if canAttach || canMedia}
         <AttachMenu onupload={choose} onlibrary={() => (pickerOpen = true)} withLibrary={canMedia} />
-        <input type="file" multiple class="sr-only" tabindex="-1" aria-hidden="true" bind:this={fileInput} onchange={pick} accept={canMedia ? 'image/*,video/*,.txt,.md,.csv,.json,.pdf' : undefined} />
+        <input type="file" multiple class="sr-only" tabindex="-1" aria-hidden="true" bind:this={fileInput} onchange={pick} accept={canMedia ? (op === 'video' ? 'image/*,video/*,audio/*' : 'image/*,video/*,.txt,.md,.csv,.json,.pdf') : undefined} />
       {/if}
       {#if showOps}
         <div class="ops" role="radiogroup" aria-label="What to make">
@@ -525,8 +578,14 @@
       {/if}
       {#if prof}
         <button type="button" class="round ghostr" class:on={profOpen} aria-expanded={profOpen} aria-controls="profile-settings" title="Settings for this operation" aria-label="Settings for this operation" onclick={() => (profOpen = !profOpen)}><Icon name="sliders" size={16} /></button>
+      {:else if op === 'video' && mopt}
+        <button type="button" class="vsum-btn" class:on={setOpen} aria-expanded={setOpen} aria-controls="media-settings" title="Video generation settings" aria-label="Video generation settings" data-testid="video-settings-toggle" onclick={() => (setOpen = !setOpen)}>
+          <Icon name="sliders" size={14} />
+          <span class="vsum-txt" data-testid="video-settings-summary">{videoSummary || 'Settings'}</span>
+          {#if vs.promptOverride && poLive && Object.keys(poLive.overrides).length}<span class="po-dot" title="Prompt Override active">PO</span>{/if}
+        </button>
       {:else if op !== 'text' && mopt}
-        <button type="button" class="round ghostr" class:on={setOpen} aria-expanded={setOpen} aria-controls="media-settings" title={op === 'video' ? 'Video settings' : 'Picture settings'} aria-label="Settings" onclick={() => (setOpen = !setOpen)}><Icon name="sliders" size={16} /></button>
+        <button type="button" class="round ghostr" class:on={setOpen} aria-expanded={setOpen} aria-controls="media-settings" title="Picture settings" aria-label="Settings" onclick={() => (setOpen = !setOpen)}><Icon name="sliders" size={16} /></button>
       {/if}
       {#if op === 'text' && model?.web_search}<WebSearchControl disabled={busy} />{/if}
       <span class="spacer"></span>
@@ -556,13 +615,13 @@
     {#if !profOpen && pproblem && prof.ready}<p class="tiny err" role="status">{pproblem} <button type="button" class="linkish" onclick={() => (profOpen = true)}>Open settings</button></p>{/if}
     {#if !prof.ready}<p class="tiny err" role="status">This can’t run yet: {prof.reason ?? 'the server has not finished setting it up.'}</p>{/if}
   {/if}
-  {#if !setOpen && vidProblem && op === 'video' && !prof}
-    <p class="tiny err" role="status">{vidProblem} <button type="button" class="linkish under" onclick={() => (setOpen = true)}>Open settings</button></p>
+  {#if !setOpen && (vidProblem || poError) && op === 'video' && !prof}
+    <p class="tiny err" role="status">{poError || vidProblem} <button type="button" class="linkish under" onclick={() => (setOpen = true)}>Open settings</button></p>
   {/if}
   {#if setOpen && op !== 'text' && mopt && !prof}
     <div class="settings" id="media-settings">
       {#if op === 'video'}
-        <VideoSettings model={mopt} {resSpec} bind:value={vs} maxSeconds={vmax} editParams={!!ui.composer.edit_params} disabled={busy} bind:durationRaw={vsDurRaw} />
+        <VideoSettings model={mopt} {resSpec} bind:value={vs} maxSeconds={vmax} promptText={text} editParams={!!ui.composer.edit_params} disabled={busy} bind:durationRaw={vsDurRaw} />
       {:else}
         {#if presetOn && presetInfo}
           <PresetOptions info={presetInfo} modelId={modelId} sizes={sizeChoices} bind:size={preset.size} bind:scenes={preset.scenes} onpick={(id) => (chosen.image = id)} disabled={busy} />
@@ -596,7 +655,7 @@
 </div>
 </MediaDropzone>
 
-<MediaAssetPicker bind:open={pickerOpen} accept={prof ? 'any' : op === 'text' ? 'image' : 'image'} onpick={(list) => { for (const a of list) addAsset(a); }} />
+<MediaAssetPicker bind:open={pickerOpen} accept={prof ? 'any' : op === 'video' ? 'studio' : 'image'} onpick={(list) => { for (const a of list) addAsset(a); }} />
 </div>
 
 <style>
@@ -613,11 +672,7 @@
   .rchip { all: unset; box-sizing: border-box; cursor: pointer; padding: 2px 9px; min-height: 24px; display: inline-flex; align-items: center; border-radius: 12px; border: 1px solid var(--border-strong); color: var(--fg); font-size: 12px; font-weight: 500;
     transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease); }
   .rchip:hover { background: var(--hover); border-color: var(--m-ring); } .rchip:focus-visible { outline: 2px solid var(--m-ring); outline-offset: 1px; }
-  .refnote .seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; }
-  .refnote .seg button { all: unset; box-sizing: border-box; cursor: pointer; padding: 3px 10px; min-height: 24px; font-size: 12px; font-weight: 500; color: var(--fg-muted); }
-  .refnote .seg button + button { border-left: 1px solid var(--border-strong); }
-  .refnote .seg button.on { background: var(--hover); color: var(--fg); } .refnote .seg button:focus-visible { outline: 2px solid var(--m-ring); outline-offset: -2px; }
-  @media (pointer: coarse) { .rchip, .refnote .seg button { min-height: 32px; } }
+  @media (pointer: coarse) { .rchip { min-height: 32px; } }
   textarea:disabled { cursor: not-allowed; }
   .bar { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-left: -6px; }
   .round { all: unset; box-sizing: border-box; display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 999px; cursor: pointer; flex: none;
@@ -649,6 +704,12 @@
   .chipb { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px; border-radius: 999px; font-size: 13px; color: var(--fg-muted); cursor: pointer; border: 1px solid var(--border); flex: none; }
   .chipb:hover:not(:disabled) { color: var(--fg); background: var(--hover); } .chipb.on { color: var(--fg); background: var(--m-ring-soft); border-color: var(--m-ring); }
   .chipb:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; } .chipb:disabled { cursor: default; opacity: 0.6; }
+  .vsum-btn { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 999px; font-size: 12px; font-weight: 500; color: var(--fg-muted); cursor: pointer; border: 1px solid var(--border); background: var(--bg-2); white-space: nowrap; flex: none; transition: background var(--fast) var(--ease), color var(--fast) var(--ease), border-color var(--fast) var(--ease); }
+  .vsum-btn:hover, .vsum-btn.on { color: var(--fg); background: var(--hover); border-color: var(--border-strong); }
+  .vsum-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .po-dot { font-size: 10px; font-weight: 700; padding: 0 5px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--accent, var(--fg)); }
+  .route-pill { font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--bg-2); color: var(--fg); border: 1px solid var(--border); }
+  .route-pill.bad { color: var(--danger); border-color: var(--danger); }
   .send.wide { width: auto; padding: 0 12px 0 9px; gap: 6px; display: inline-flex; align-items: center; } .sl { font-size: 13px; font-weight: 500; white-space: nowrap; }
   .settings { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card-bg); max-height: min(40vh, 340px); overflow-y: auto; }
   .fld { display: grid; gap: 2px; font-size: 12px; color: var(--fg-muted); width: 130px; }

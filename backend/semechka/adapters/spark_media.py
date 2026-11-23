@@ -24,8 +24,8 @@ from .sarness import _plain
 
 _IMAGE_KEYS = ("model", "prompt", "negative_prompt", "width", "height", "steps", "guidance", "seed", "scheduler",
                "reference_image", "denoise", "extra_references", "mask_image", "loras", "upscale", "batch_size")
-_VIDEO_KEYS = ("model", "prompt", "negative_prompt", "width", "height", "frames", "fps", "steps", "speed", "guidance", "seed",
-               "flow_shift", "start_image", "end_image", "extra_references")
+_VIDEO_KEYS = ("model", "prompt", "negative_prompt", "width", "height", "frames", "fps", "seconds", "steps", "speed", "guidance", "seed",
+               "flow_shift", "start_image", "end_image", "extra_references", "media_attachments")
 
 
 def _drop_none(d: dict) -> dict:
@@ -59,6 +59,9 @@ def media_meta(m: dict) -> dict:
         media["caution"] = clean_error(m["caution"])
     if m.get("timing"):
         media["timing"] = m["timing"]
+    for extra_k in ("attachment_roles", "attachment_limits", "output_fps_options"):
+        if m.get(extra_k):
+            media[extra_k] = m[extra_k]
     return _drop_none({"engine_name": m.get("name"), "architecture": m.get("family"), "license": m.get("license"), "description": m.get("description"),
                        "size_bytes": m.get("size_bytes"), "vram_estimate_mb": m.get("vram_estimate_mb"), "runtime": "comfyui", "media": media})
 

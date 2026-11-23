@@ -60,7 +60,7 @@
   const filteredItems = $derived(filter === 'all' ? allItems : allItems.filter((x) => x.kind === filter));
 
   function statusLabel(j: QueueJob): string {
-    return { pending: 'Pending', generating: 'Generating', enhancing: 'Enhancing 2K', completed: 'Completed', failed: 'Failed', cancelled: 'Cancelled' }[j.display_status] ?? j.status;
+    return { pending: 'Pending', generating: 'Generating', enhancing: 'Enhancing', interpolating: 'Interpolating FPS', completed: 'Completed', failed: 'Failed', cancelled: 'Cancelled' }[j.display_status] ?? j.status;
   }
   function stepsText(applied: Record<string, any> | null | undefined, params: Record<string, any> | null | undefined): string {
     const st = applied?.steps ?? params?.steps;

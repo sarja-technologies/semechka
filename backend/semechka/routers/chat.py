@@ -553,6 +553,9 @@ class GenIn(BaseModel):
     source_id: str | None = None  # image/video: the picture to edit or animate (an attachment or a generated image)
     # video: pictures that are REFERENCES (reference-to-video), in the order shown: <Picture 1> .. <Picture N> in the prompt. Not combined with source_id (a first frame).
     references: list[str] = Field(default_factory=list, max_length=12)
+    # video: unified role-assigned attachments (first_frame, last_frame, subject, style, motion, audio)
+    media_attachments: list[media_routes.MediaAttachmentIn] = Field(default_factory=list, max_length=16)
+    prompt_override: bool = False  # video: parse explicitly stated technical settings from prompt when enabled
     # image: the shared "iPhone Photo" preset (Imajutsu's prompt builder, 9:16, routed wording); the other attachments are reference pictures
     preset: Literal["iphone_photo"] | None = None
     scenes: list[str] = Field(default_factory=list, max_length=12)
@@ -1020,7 +1023,9 @@ def _media_modes(m: Model) -> list[str]:
 async def _generate_media(ctx: Ctx, c: Conversation, body: GenIn, regenerate: Message | None = None):
     """Image or video generation as a turn of the conversation: the person's message, then a result message that
     follows the job (queued, running, done, failed, cancelled). Returns both messages; poll the job for progress."""
+    from .. import prompt_override, video_attachments
     s, st, p = ctx.s, ctx.st, ctx.principal
+    raw_media_atts: list[dict] = []
     if regenerate is not None:
         kind = regenerate.kind
         user_msg = s.get(Message, regenerate.parent_id or "")
@@ -1031,6 +1036,7 @@ async def _generate_media(ctx: Ctx, c: Conversation, body: GenIn, regenerate: Me
         source_id = (regenerate.meta or {}).get("source")
         ref_ids = list((regenerate.meta or {}).get("refs") or [])
         as_refs = bool((regenerate.meta or {}).get("ref_mode"))
+        raw_media_atts = list((regenerate.meta or {}).get("media_attachments") or [])
         preset = ((regenerate.meta or {}).get("preset") or {})
         preset_id, scenes = body.preset or preset.get("id"), list(body.scenes or preset.get("scenes") or [])
         if body.media is not None:
@@ -1043,11 +1049,12 @@ async def _generate_media(ctx: Ctx, c: Conversation, body: GenIn, regenerate: Me
         kind = body.operation
         prompt = _check_text(ctx, body.content).strip()
         pics = [i for i in body.attachments if i.startswith(("at_", "ma_"))]
-        source_id = body.source_id or next(iter(pics), None)
+        raw_media_atts = [a.model_dump() for a in body.media_attachments] if (kind == "video" and body.media_attachments) else []
+        source_id = None if raw_media_atts else (body.source_id or next(iter(pics), None))
         # every other picture of the message goes along as a reference picture (kind image only; the model must take them)
         ref_ids = [i for i in dict.fromkeys(pics) if i != source_id] if kind == "image" else []
         as_refs = False
-        if kind == "video":
+        if kind == "video" and not raw_media_atts:
             # video: the pictures are EITHER a first frame (one picture) OR references for reference-to-video (all of them, in order). None is dropped.
             want = [i for i in dict.fromkeys(body.references) if i.startswith(("at_", "ma_"))]
             if body.references and len(want) != len(body.references):
@@ -1067,10 +1074,17 @@ async def _generate_media(ctx: Ctx, c: Conversation, body: GenIn, regenerate: Me
     modes = _media_modes(m)
     src = None
     refs: list[tuple[dict, bytes]] = []
-    if preset_id and (source_id or ref_ids):
+    resolved_atts: list[dict] = []
+    att_route: dict | None = None
+    if preset_id and (source_id or ref_ids or raw_media_atts):
         raise HTTPException(422, {"code": "unsupported", "message": "iPhone Photo makes a new picture from words; it does not use attached pictures. "
                                                                     "Remove them or switch the preset off."})
-    if kind == "video" and as_refs:
+    if kind == "video" and raw_media_atts:
+        try:
+            resolved_atts, att_route = video_attachments.validate_attachments(st, s, ctx.user.id, m, raw_media_atts)
+        except video_attachments.AttachmentRoleError as e:
+            raise HTTPException(e.status, {"code": e.code, "message": e.message}) from None
+    elif kind == "video" and as_refs:
         cap = media_svc.video_ref_cap(m)
         if cap < 1:
             raise HTTPException(422, {"code": "unsupported", "message": f"{m.alias} cannot use reference pictures. Choose a model that can (for example MiniMax H3), or attach one starting picture."})
@@ -1106,10 +1120,33 @@ async def _generate_media(ctx: Ctx, c: Conversation, body: GenIn, regenerate: Me
         raise HTTPException(422, {"code": "unsupported", "message": f"{m.alias} edits pictures. Attach the picture to change."})
     media_routes.admit_job(ctx, True, kind)
     preset_meta = None
+    prompt_override_meta: dict | None = None
     if preset_id:  # the words go through the shared builder; the person's own words stay as the message
         req, preset_meta = await media_routes.preset_params(ctx, kind, m, prompt, media_in, scenes, keep_size=regenerate is not None)
     else:
         req = {**media_in, "prompt": prompt}
+    use_po = bool(body.prompt_override or media_in.get("prompt_override"))
+    if kind == "video" and use_po:
+        info = media_svc.media_info(m)
+        vmax = st.settings.value_for(s, "media.video_max_seconds", p)
+        po = await prompt_override.parse_prompt_overrides(
+            st, s, prompt,
+            model_limits=info.get("limits"), model_defaults=info.get("defaults"),
+            max_seconds=vmax, model_name=m.alias,
+        )
+        if po["errors"]:
+            raise HTTPException(422, {"code": "prompt_override_unsupported", "message": " ".join(po["errors"])})
+        if po["overrides"]:
+            for k, v in po["overrides"].items():
+                req[k] = v
+                if k == "seconds":
+                    req.pop("frames", None)
+                if k in ("aspect", "quality"):
+                    req.pop("width", None)
+                    req.pop("height", None)
+            prompt_override_meta = {"applied": po["overrides"], "source": po["source"], **({"llm_model": po["llm_model"]} if po.get("llm_model") else {})}
+    if resolved_atts and att_route and att_route["family"] == "ref2va":
+        req["references"] = [x["id"] for x in resolved_atts if x["role"] in ("subject", "style")]
     params = media_routes.check_params(ctx, kind, m, req)
     if regenerate is not None:
         parent_id = regenerate.parent_id
@@ -1126,6 +1163,10 @@ async def _generate_media(ctx: Ctx, c: Conversation, body: GenIn, regenerate: Me
             miss = [r for r in ref_ids if r not in [a["id"] for a in atts]]
             if miss:
                 atts += _claim(ctx, miss, c)
+        if resolved_atts:
+            miss = [x["id"] for x in resolved_atts if x["id"] not in [a["id"] for a in atts]]
+            if miss:
+                atts += _claim(ctx, miss, c)
         um = _new_user_message(ctx, c, parent, prompt, [a["id"] for a in atts], kind)
         if preset_meta:  # so editing the message later keeps the preset
             um.meta = {**(um.meta or {}), "preset": {"id": preset_meta["id"], "scenes": preset_meta["scenes"]}}
@@ -1138,6 +1179,8 @@ async def _generate_media(ctx: Ctx, c: Conversation, body: GenIn, regenerate: Me
         meta["refs"] = ref_ids
     if as_refs:
         meta["ref_mode"] = True
+    if resolved_atts:
+        meta["media_attachments"] = resolved_atts
     if preset_meta:
         meta["preset"] = {"id": preset_meta["id"], "label": preset_meta["label"], "scenes": preset_meta["scenes"]}
     am = Message(conversation_id=c.id, parent_id=parent_id, role="assistant", kind=kind, model_id=m.id, status="pending",
@@ -1150,7 +1193,11 @@ async def _generate_media(ctx: Ctx, c: Conversation, body: GenIn, regenerate: Me
     am_id = am.id
     s.commit()
     try:
-        if src is not None:  # the engine reads source images from its own upload store
+        if resolved_atts:
+            ad = adapter_for(b, st)
+            eng_fields = await video_attachments.upload_for_engine(st, ctx.user.id, m, ad, resolved_atts, res_block=params.get("_res"))
+            params.update(eng_fields)
+        elif src is not None:  # the engine reads source images from its own upload store
             ad = adapter_for(b, st)
             sdata, smime = src[1], src[0]["mime"]
             if params.get("_res"):   # a quality + aspect was asked for: the picture is brought to that shape first (trimmed a little, or extended; never stretched)
@@ -1164,8 +1211,14 @@ async def _generate_media(ctx: Ctx, c: Conversation, body: GenIn, regenerate: Me
         if as_refs:  # reference-to-video: every picture goes to the model, in the order shown (the engine names them <Picture 1> ..)
             ad = adapter_for(b, st)
             params["extra_references"] = [await ad.media_upload(d[1], d[0]["mime"], f"reference-{n + 1}." + d[0]["mime"].split("/")[-1]) for n, d in enumerate(refs)]
+        extra_p = {
+            **({"references": [{"image": n + 1, "asset": rid} for n, rid in enumerate(ref_ids)]} if as_refs else {}),
+            **({"media_attachments": resolved_atts} if resolved_atts else {}),
+            **({"h3_route": att_route} if att_route else {}),
+            **({"prompt_overrides": prompt_override_meta} if prompt_override_meta else {}),
+        } or None
         await media_svc.submit(st, ctx.user, kind, m, b, params, True, expires, job_id=job_id, conversation_id=c.id,
-                               message_id=am_id, **({"extra_params": {"references": [{"image": n + 1, "asset": rid} for n, rid in enumerate(ref_ids)]}} if as_refs else {}))
+                               message_id=am_id, extra_params=extra_p)
     except AdapterError as e:
         am = s.get(Message, am_id)
         am.status, am.meta = "error", {**meta, "error": str(e)[:300]}

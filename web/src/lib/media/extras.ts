@@ -19,11 +19,11 @@ export const GROUPS: Record<Group, { title: string; lead: string; icon: string }
   audio: { title: 'Audio', icon: 'audio', lead: 'Speech from text and music from a description, made on this server. Files are saved to the Library like everything else.' },
   tools: { title: 'Picture tools', icon: 'image', lead: 'Single-purpose picture tools: cut out the subject, split a picture into layers, or borrow the look of a reference picture.' },
   '3d': { title: '3D', icon: 'cube', lead: 'Turn one picture into a 3D relief you can turn around. It shows only the surfaces the camera saw, not a closed object.' },
-  video: { title: 'Video tools', icon: 'film', lead: 'Make a video sharper and larger, or smoother with in-between frames. The original stays as it is; the result is a new video.' }
+  video: { title: 'Video tools', icon: 'film', lead: 'Edit a video, upscale resolution, or create smooth high-FPS motion. The original stays as it is; the result is saved as a new video.' }
 };
 
-/** The engine's video tools among the Videos block's editing profiles: upscale and smooth motion (never the editor, never REA). */
-const VIDEO_TOOL = /(video-upscale|smooth-motion)/;
+/** The engine's video tools among the Videos block's editing profiles: video edit, upscale and smooth motion (never OpenJutsu Studio, never REA). */
+const VIDEO_TOOL = /(video-edit|video-upscale|smooth-motion)/;
 export function videoTools(options: any): Tool[] {
   const out: Tool[] = [];
   for (const m of options?.models ?? []) {

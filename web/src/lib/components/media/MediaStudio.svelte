@@ -12,9 +12,13 @@
   import MediaCard from '$lib/components/chat/MediaCard.svelte';
   import VideoSettings from '$lib/components/chat/VideoSettings.svelte';
   import VideoQueue from '$lib/components/media/VideoQueue.svelte';
+  import FilmProductionCard from '$lib/components/media/FilmProductionCard.svelte';
+  import { createFilmProduction, getFilmProduction, listFilmProductions, planFilm, type FilmPlan, type FilmProductionOut } from '$lib/editor/film';
   import DurationControl from '$lib/components/media/DurationControl.svelte';
   import MediaAssetPicker from '$lib/components/media/MediaAssetPicker.svelte';
   import MediaThumb from '$lib/components/media/MediaThumb.svelte';
+  import MediaDropzone from '$lib/components/media/MediaDropzone.svelte';
+  import AttachMenu from '$lib/components/media/AttachMenu.svelte';
   import ResolutionPicker from '$lib/components/media/ResolutionPicker.svelte';
   import PromptComposer from '$lib/components/media/PromptComposer.svelte';
   import PresetOptions from '$lib/components/chat/PresetOptions.svelte';
@@ -25,13 +29,16 @@
   import { loadDraft, saveDraft } from '$lib/media/drafts';
   import { PRESET_KEY, portraitSizes, presetDefaultModel, tierOf, withPreset, type PresetInfo } from '$lib/media/preset';
   import { defaultRes, nearestAspect, planFor, resParams, type ResState } from '$lib/media/resolution';
-  import { Upload, precheck } from '$lib/media/upload.svelte';
+  import { Upload, isAudio, isStudioFile, precheck } from '$lib/media/upload.svelte';
   import { planDuration } from '$lib/media/duration';
   import { handoff } from '$lib/media/handoff.svelte';
   import { type Asset } from '$lib/media/assets';
   import { MediaQueue, type QueueJob } from '$lib/media/queue.svelte';
+  import { previewPromptOverrides } from '$lib/media/promptOverride';
+  import { classifyVideoRoute, defaultVideoRole, rolesForKind, type MediaKind, type VideoRole } from '$lib/media/videoAttachments';
   import {
     buildVideoParams,
+    compactVideoSummary,
     defaultVideoSettings,
     emptyOverrides,
     loadVideoSettings,
@@ -138,22 +145,26 @@
   $effect(() => { if (multi && ref) untrack(() => { addAssets([ref!]); ref = null; }); });
   const refBusy = $derived(!!up && up.active);
 
-  // ---- several reference pictures (MiniMax H3 reference-to-video): Image 1 ... Image N, in the order shown ----------------------------------------------
-  type Item = { key: string; asset?: Asset; up?: Upload; error?: string; name: string };
+  // ---- unified video attachments (minimal: no permanent boxes; compact chips with role dropdowns) ----
+  type Item = { key: string; kind: MediaKind; role: VideoRole | null; asset?: Asset; up?: Upload; error?: string; name: string };
   const refCap = $derived<number>(kind === 'video' && !advanced ? Number(model?.ref_cap) || 0 : 0);
-  const multi = $derived(refCap >= 2);
+  const isH3Model = $derived(isVideoQueue && (Boolean((model as any)?.attachment_roles?.length) || model?.duration?.duration_alignment === 'h3_17k_plus_5' || refCap >= 2));
+  const multi = $derived(isVideoQueue);
   let items = $state<Item[]>([]), picUse = $state<'frame' | 'refs'>('frame'), itemNote = $state('');
   let multiInput: HTMLInputElement | undefined = $state(), promptBox: HTMLTextAreaElement | undefined = $state(), seq = 0;
-  const refMode = $derived(multi && (items.length >= 2 || (items.length === 1 && picUse === 'refs')));
+  let videoSettingsOpen = $state(false);
+  const videoRoute = $derived(isVideoQueue ? classifyVideoRoute(items.filter((i) => !i.error).map((i) => ({ kind: i.kind, role: i.role }))) : null);
+  const refMode = $derived(isVideoQueue ? videoRoute?.family === 'ref2va' : false);
   const itemsBusy = $derived(items.some((i) => i.up?.active));
-  $effect(() => { if (items.length !== 1) picUse = 'frame'; });
   function addFiles(list: FileList | File[]) {
     itemNote = '';
     for (const f of list) {
-      if (items.length >= refCap) { itemNote = `${model?.alias ?? 'This model'} takes at most ${refCap} reference pictures.`; break; }
-      if (!f.type.startsWith('image/')) { itemNote = `${f.name} is not a picture.`; continue; }
+      if (items.length >= 16) { itemNote = 'At most 16 attachments can be added to one clip.'; break; }
+      if (!isStudioFile(f)) { itemNote = `${f.name} is not a supported image, video, or audio file.`; continue; }
       const why = precheck(f, maxMb); if (why) { itemNote = why; continue; }
-      const it: Item = { key: `i${++seq}`, name: f.name, up: new Upload(f, false) };
+      const mkind: MediaKind = isAudio(f) ? 'audio' : (f.type || '').startsWith('video/') || /\.(mp4|m4v|mov|webm|mkv|avi)$/i.test(f.name) ? 'video' : 'image';
+      const role = defaultVideoRole(mkind, items.map((x) => ({ kind: x.kind, role: x.role })), isH3Model);
+      const it: Item = { key: `i${++seq}`, kind: mkind, role, name: f.name, up: new Upload(f, false) };
       items.push(it);
       const live = items[items.length - 1];
       live.up!.start().then((a) => { if (a) { live.asset = a; live.name = a.name ?? live.name; live.up = undefined; } else if (live.up?.status === 'error') live.error = live.up.error; else items = items.filter((x) => x.key !== live.key); });
@@ -162,26 +173,30 @@
   function addAssets(list: Asset[]) {
     itemNote = '';
     for (const a of list) {
-      if (a.kind !== 'image') continue;
-      if (items.length >= refCap) { itemNote = `${model?.alias ?? 'This model'} takes at most ${refCap} reference pictures.`; break; }
-      items.push({ key: `i${++seq}`, asset: a, name: a.name ?? 'Picture' });
+      if (!['image', 'video', 'audio'].includes(a.kind)) continue;
+      if (items.length >= 16) { itemNote = 'At most 16 attachments can be added to one clip.'; break; }
+      if (items.some((x) => x.asset?.id === a.id)) continue;
+      const mkind = a.kind as MediaKind;
+      const role = defaultVideoRole(mkind, items.map((x) => ({ kind: x.kind, role: x.role })), isH3Model);
+      items.push({ key: `i${++seq}`, kind: mkind, role, asset: a, name: a.name ?? (mkind === 'audio' ? 'Audio' : mkind === 'video' ? 'Video' : 'Picture') });
     }
   }
   function chosenMany(e: Event) { const i = e.currentTarget as HTMLInputElement; if (i.files) addFiles([...i.files]); i.value = ''; }
   function removeItem(key: string) { const it = items.find((x) => x.key === key); it?.up?.cancel(); items = items.filter((x) => x.key !== key); itemNote = ''; }
+  function setItemRole(key: string, role: string) {
+    items = items.map((x) => (x.key === key ? { ...x, role: (role || null) as VideoRole | null } : x));
+  }
   function moveItem(i: number, d: number) { const j = i + d; if (j < 0 || j >= items.length) return; const a = items.slice(); [a[i], a[j]] = [a[j], a[i]]; items = a; }
-  /** Write <Picture N> into the description at the caret. */
-  function tag(n: number) {
+  /** Write <Picture N>, <Video N>, or <Audio N> into the description at the caret. */
+  function tag(n: number, kindTag: 'Picture' | 'Video' | 'Audio' = 'Picture') {
     const a = promptBox?.selectionStart ?? prompt.length, b = promptBox?.selectionEnd ?? prompt.length, pre = prompt.slice(0, a), post = prompt.slice(b);
-    const lead = pre && !/\s$/.test(pre) ? ' ' : '', tail = /^\s/.test(post) ? '' : ' ', t = `<Picture ${n}>`;
+    const lead = pre && !/\s$/.test(pre) ? ' ' : '', tail = /^\s/.test(post) ? '' : ' ', t = `<${kindTag} ${n}>`;
     prompt = pre + lead + t + tail + post;
     const at = (pre + lead + t + tail).length;
     requestAnimationFrame(() => { promptBox?.focus(); promptBox?.setSelectionRange(at, at); });
   }
-  const readyItems = $derived(items.filter((i) => i.asset));
-  const usable = $derived(Math.min(readyItems.length, refCap));
-  // when the model changes to one without references, the pictures stay out of the way (never sent)
-  $effect(() => { if (!multi && items.length) untrack(() => { for (const i of items) i.up?.cancel(); items = []; }); });
+  const readyItems = $derived(items.filter((i) => i.asset && !i.error));
+  const usable = $derived(readyItems.length);
 
   // ---- shared video settings (Phase 1 + Phase 2: identical model-aware settings across Chat, Experiments, and Video Studio) ----
   let videoSettings = $state<VideoSettingsState>(defaultVideoSettings(null));
@@ -211,30 +226,89 @@
     saveVideoSettings(uid, snap);
   });
 
-  // ---- result / queue ------------------------------------------------------------------------------------------------------
+  // ---- result / queue / long-form films -------------------------------------------------------------------------------------
   let job = $state<any>(null), starting = $state(false), err = $state('');
+  let filmPlan = $state<FilmPlan | null>(null);
+  let filmProductions = $state<FilmProductionOut[]>([]);
+  let filmBusy = $state(false);
   let stage: HTMLElement | undefined = $state();
-  const running = $derived(isVideoQueue ? starting : (starting || (!!job && (job.status === 'queued' || job.status === 'running'))));
+  const running = $derived(isVideoQueue ? (starting || filmBusy) : (starting || (!!job && (job.status === 'queued' || job.status === 'running'))));
+
+  async function loadFilms() {
+    if (kind !== 'video') return;
+    try {
+      const res = await listFilmProductions();
+      const base = res.productions ?? [];
+      // Fetch node details for active/latest film so shot progress & actions stay live
+      if (base.length) {
+        const detailed = await Promise.all(
+          base.slice(0, 4).map((f) => getFilmProduction(f.id).catch(() => f))
+        );
+        filmProductions = [...detailed, ...base.slice(4)];
+      } else {
+        filmProductions = [];
+      }
+    } catch {
+      // ignore if library disabled
+    }
+  }
+
   onMount(() => {
     if (!hist) history.load();
     history.start();
+    let filmTimer: ReturnType<typeof setInterval> | null = null;
     if (kind === 'video') {
       videoQueue.oncomplete = (j) => { history.track(j.id); };
       videoQueue.start();
+      void loadFilms();
+      filmTimer = setInterval(() => {
+        if (filmProductions.some((f) => f.status === 'running' || f.status === 'assembling')) {
+          void loadFilms();
+        }
+      }, 4000);
     }
     return () => {
       if (!hist) history.stop();
       if (kind === 'video') videoQueue.stop();
+      if (filmTimer) clearInterval(filmTimer);
     };
   });
 
+  const poLive = $derived(
+    isVideoQueue && videoSettings.promptOverride && prompt.trim()
+      ? previewPromptOverrides(prompt, {
+          minSeconds: model?.duration?.min ?? 4,
+          maxSeconds: model?.duration ? Math.min(model.duration.max, vmax ?? model.duration.max) : (vmax ?? 15),
+          modelMax: model?.duration?.model_max ?? model?.duration?.max ?? 15,
+          modelName: model?.alias ?? 'This model',
+          allowFilm: true
+        })
+      : null
+  );
+  const clipMaxS = $derived(model?.duration ? Math.min(model.duration.max, vmax ?? model.duration.max) : (vmax ?? 15));
+  const requestedFilmSeconds = $derived.by(() => {
+    if (!isVideoQueue) return null;
+    if (poLive?.mode === 'film' && poLive.overrides.seconds && poLive.overrides.seconds > clipMaxS) {
+      return poLive.overrides.seconds;
+    }
+    if (videoSettings.seconds > clipMaxS && videoSettings.seconds <= 180) {
+      return Math.round(videoSettings.seconds);
+    }
+    return null;
+  });
+  const videoCompactSummary = $derived(
+    isVideoQueue && model ? compactVideoSummary(videoSettings, model as unknown as VideoModelOpt, poLive?.overrides ?? null) : ''
+  );
+
   const videoSettingsErr = $derived(
     isVideoQueue && model
-      ? validateVideoSettings(videoSettings, model as unknown as VideoModelOpt, opts?.resolution ?? null, {
-          maxSeconds: vmax,
-          editParams: !!ui.composer.edit_params,
-          durationRaw: videoDurRaw
-        })
+      ? (requestedFilmSeconds
+          ? ''
+          : validateVideoSettings(videoSettings, model as unknown as VideoModelOpt, opts?.resolution ?? null, {
+              maxSeconds: vmax,
+              editParams: !!ui.composer.edit_params,
+              durationRaw: videoDurRaw
+            })) || (poLive?.errors?.[0] ?? '') || (videoRoute?.problem ?? '')
       : ''
   );
 
@@ -264,7 +338,24 @@
     if (why || running) return;
     err = ''; starting = true;
     try {
-      if (isVideoQueue) {
+      if (isVideoQueue && requestedFilmSeconds) {
+        const effFps = poLive?.overrides.output_fps ?? videoSettings.outputFps ?? 24;
+        const effRes = (poLive?.overrides.quality ?? videoSettings.quality ?? '768p') as '768p' | '1080p' | '2K';
+        const effAspect = (poLive?.overrides.aspect ?? videoSettings.aspect ?? '16:9') as '16:9' | '9:16' | '1:1' | '4:3';
+        const atts = readyItems.filter((i) => i.role).map((i) => ({ id: i.asset!.id, role: i.role! }));
+        const planned = await planFilm({
+          brief: prompt.trim(),
+          target_duration_s: requestedFilmSeconds,
+          aspect: effAspect,
+          resolution: effRes,
+          output_fps: effFps,
+          speed_pref: 'fast',
+          model_policy: model?.alias ? model.alias : 'auto',
+          media_attachments: atts
+        });
+        filmPlan = planned.plan;
+        toast(`Planned ${planned.plan.shots.length}-shot film (${planned.plan.planned_duration_s}s). Review or edit shots, then click Start Film Production.`, 'ok');
+      } else if (isVideoQueue) {
         const vmedia = buildVideoParams(videoSettings, model as unknown as VideoModelOpt, opts?.resolution ?? null, {
           maxSeconds: vmax,
           editParams: !!ui.composer.edit_params
@@ -277,16 +368,17 @@
           origin: 'experiments',
           ...vmedia
         };
-        if (multi && refMode && readyItems.length) {
-          body.references = readyItems.slice(0, usable).map((i) => i.asset!.id);
-        } else if (multi && readyItems.length === 1) {
-          body.source_id = readyItems[0].asset!.id;
+        if (readyItems.length) {
+          body.media_attachments = readyItems
+            .filter((i) => i.role)
+            .map((i) => ({ id: i.asset!.id, role: i.role! }));
         } else if (ref) {
           body.source_id = ref.id;
         }
         const created = await videoQueue.enqueue(body);
         history.track(created.id);
         prompt = '';
+        items = [];
         toast(created.queue_position ? `Added to queue (#${created.queue_position}). You can prepare the next video now.` : 'Video queued. You can prepare the next video now.', 'ok');
       } else {
         const media = mediaParams({ kind, size: advanced ? size : '', seed: advanced ? seed : '', negative, steps: advanced ? steps : '', guidance: advanced ? guidance : '',
@@ -303,6 +395,36 @@
       }
     } catch (e) { err = errText(e); } finally { starting = false; }
   }
+  async function startReviewedFilm(plan: FilmPlan) {
+    if (filmBusy) return;
+    filmBusy = true;
+    err = '';
+    try {
+      const atts = readyItems.filter((i) => i.role).map((i) => ({ id: i.asset!.id, role: i.role! }));
+      const created = await createFilmProduction({
+        brief: prompt.trim() || plan.title,
+        target_duration_s: plan.target_duration_s,
+        aspect: plan.aspect,
+        resolution: plan.resolution,
+        output_fps: plan.output_fps ?? 24,
+        speed_pref: plan.speed_pref || 'fast',
+        model_policy: plan.model_policy || 'auto',
+        media_attachments: atts,
+        plan,
+        auto_start: true
+      });
+      filmPlan = null;
+      prompt = '';
+      items = [];
+      filmProductions = [created, ...filmProductions.filter((f) => f.id !== created.id)];
+      toast(`Film "${created.title}" started (${created.shot_progress?.total_shots ?? plan.shots.length} shots).`, 'ok');
+    } catch (e) {
+      err = errText(e);
+    } finally {
+      filmBusy = false;
+    }
+  }
+
   /** Reuse a video queue item's prompt and settings back into the form so the user can tweak and enqueue another clip. */
   async function reuseQueueJob(q: QueueJob) {
     reuseNote = '';
@@ -406,6 +528,107 @@
 {:else}
   <div class="studio" class:adv={advanced}>
     <form class="form" onsubmit={(e) => { e.preventDefault(); generate(); }} aria-label={kind === 'image' ? 'Make a picture' : 'Make a video'}>
+      {#if isVideoQueue}
+        <MediaDropzone onfiles={addFiles} disabled={!canUpload} hint="Drop images, videos, or audio" sub="Assign each file a role (first frame, last frame, subject, style, motion, audio)">
+          <div class="vcomp">
+            {#if items.length}
+              <div class="vchips" data-testid="video-attachment-chips">
+                {#each items as it (it.key)}
+                  <div class="vchip" class:bad={!!it.error} data-testid="mref">
+                    <span class="vct">
+                      {#if it.kind === 'audio'}
+                        <span class="vcaud"><Icon name="audio" size={16} /></span>
+                      {:else if it.asset}
+                        <MediaThumb id={it.asset.id} kind={it.kind} name={it.name} ratio="1 / 1" badge={false} />
+                      {:else if it.up?.local}
+                        <img src={it.up.local} alt="" />
+                      {:else}
+                        <span class="vcaud"><Icon name={it.kind === 'video' ? 'video' : 'image'} size={16} /></span>
+                      {/if}
+                      {#if it.up?.active}<span class="mp tiny" role="status">{Math.round((it.up.fraction ?? 0) * 100)}%</span>{/if}
+                      {#if it.error}<span class="mp bad tiny" role="alert">{it.error}</span>{/if}
+                      <button type="button" class="vcrm" onclick={() => removeItem(it.key)} aria-label={`Remove ${it.name}`} title="Remove"><Icon name="x" size={11} /></button>
+                    </span>
+                    <select class="vcrole" aria-label={`Role for ${it.name}`} value={it.role ?? ''} onchange={(e) => setItemRole(it.key, e.currentTarget.value)} data-testid="chip-role-select">
+                      {#each rolesForKind(it.kind, isH3Model) as r (r.id)}<option value={r.id}>{r.label}</option>{/each}
+                    </select>
+                  </div>
+                {/each}
+              </div>
+              {#if videoRoute}
+                <div class="vroute-row">
+                  <span class="route-pill" class:bad={!!videoRoute.problem} data-testid="h3-route-badge">{videoRoute.label}</span>
+                  {#if !videoRoute.problem && videoRoute.family === 'ref2va'}
+                    <span class="chips" role="group" aria-label="Insert reference tag in prompt">
+                      {#each Array.from({ length: videoRoute.pictureCount }, (_, k) => k + 1) as n (`p${n}`)}
+                        <button type="button" class="chip" onclick={() => tag(n, 'Picture')}>&lt;Picture {n}&gt;</button>
+                      {/each}
+                      {#each Array.from({ length: videoRoute.videoCount }, (_, k) => k + 1) as n (`v${n}`)}
+                        <button type="button" class="chip" onclick={() => tag(n, 'Video')}>&lt;Video {n}&gt;</button>
+                      {/each}
+                      {#each Array.from({ length: videoRoute.audioCount }, (_, k) => k + 1) as n (`a${n}`)}
+                        <button type="button" class="chip" onclick={() => tag(n, 'Audio')}>&lt;Audio {n}&gt;</button>
+                      {/each}
+                    </span>
+                  {/if}
+                </div>
+              {/if}
+            {/if}
+
+            <PromptComposer id="st" bind:value={prompt} bind:negative bind:el={promptBox} showNegative={false} max={promptMax} onsubmit={generate}
+              label="What should happen in the video?"
+              placeholder="A paper boat drifts down a rain-soaked street, the camera follows at water level" />
+
+            <div class="vbar">
+              <AttachMenu onupload={() => multiInput?.click()} onlibrary={() => (pickerOpen = true)} withLibrary={canUpload} />
+              <input bind:this={multiInput} type="file" accept="image/*,video/*,audio/*" multiple class="sr-only" tabindex="-1" aria-label="Upload media attachments" onchange={chosenMany} />
+              {#if model}
+                <button
+                  type="button"
+                  class="vsum-btn"
+                  class:on={videoSettingsOpen}
+                  aria-expanded={videoSettingsOpen}
+                  aria-controls="studio-video-settings"
+                  data-testid="video-settings-toggle"
+                  onclick={() => (videoSettingsOpen = !videoSettingsOpen)}
+                >
+                  <Icon name="sliders" size={14} />
+                  <span data-testid="video-settings-summary">{videoCompactSummary || 'Settings'}</span>
+                  {#if videoSettings.promptOverride && poLive && Object.keys(poLive.overrides).length}
+                    <span class="po-dot" title="Prompt Override active">PO</span>
+                  {/if}
+                </button>
+              {/if}
+              <span class="vbar-sp"></span>
+              {#if cat && !cat.error && cat.models.length}
+                <ModelChooser catalog={pickerCat} op={kind} bind:value={() => chooserValue, choose} placement="down" label="Video model" />
+              {/if}
+            </div>
+            {#if itemNote}<p class="err small" role="alert">{itemNote}</p>{/if}
+            {#if videoRoute?.problem}<p class="err small" role="alert" data-testid="route-error">{videoRoute.problem}</p>{/if}
+          </div>
+        </MediaDropzone>
+
+        {#if cat?.error}<p class="err" role="alert">{cat.error}</p>
+        {:else if !cat}<p class="muted small" role="status">Loading models…</p>
+        {:else if !cat.models.length}<p class="muted small">No {noun} model is available to you.</p>{/if}
+
+        {#if videoSettingsOpen && model}
+          <div class="field vset-wrap" id="studio-video-settings">
+            <VideoSettings
+              model={model as unknown as VideoModelOpt}
+              resSpec={opts?.resolution ?? null}
+              bind:value={videoSettings}
+              bind:durationRaw={videoDurRaw}
+              maxSeconds={vmax}
+              allowFilm={true}
+              promptText={prompt}
+              editParams={!!ui.composer.edit_params}
+              defaultAdvancedOpen={advanced}
+            />
+          </div>
+        {/if}
+      {:else}
       <PromptComposer id="st" bind:value={prompt} bind:negative bind:el={promptBox} showNegative={!isVideoQueue && !!model?.negative_prompt && !iphone} max={promptMax} onsubmit={generate}
         label={kind === 'image' ? (iphone ? 'Describe the photo' : 'What should the picture show?') : 'What should happen in the video?'}
         placeholder={iphone ? 'My friend laughing at a street market, late afternoon, a little motion blur' : kind === 'image' ? 'A lighthouse on a cliff at dusk, long shadows, calm sea' : 'A paper boat drifts down a rain-soaked street, the camera follows at water level'} />
@@ -420,19 +643,7 @@
         {:else if model?.description}<span class="hint tiny">{model.description}</span>{/if}
       </div>
 
-      {#if isVideoQueue && model}
-        <div class="field vset-wrap">
-          <VideoSettings
-            model={model as unknown as VideoModelOpt}
-            resSpec={opts?.resolution ?? null}
-            bind:value={videoSettings}
-            bind:durationRaw={videoDurRaw}
-            maxSeconds={vmax}
-            editParams={!!ui.composer.edit_params}
-            defaultAdvancedOpen={advanced}
-          />
-        </div>
-      {:else if iphone && presetInfo}
+      {#if iphone && presetInfo}
         <div class="field"><PresetOptions info={presetInfo} modelId={modelId} sizes={pSizes} bind:size={pSize} bind:scenes={pScenes} onpick={(id) => (modelId = id)} disabled={running} /></div>
       {:else if useRes && opts?.resolution}
         <div class="field"><ResolutionPicker spec={opts.resolution} res={model?.resolution} bind:value={rs} id="st-res" onuser={(w) => { if (w === 'aspect') aspectTouched = true; }} /></div>
@@ -443,52 +654,8 @@
         </div>
       {/if}
 
-      {#if !isVideoQueue && kind === 'video' && model?.duration}
-        <DurationControl spec={model.duration} bind:seconds={secs} {fps} maxSeconds={vmax} onuser={() => (secsTouched = true)} />
-      {/if}
-
       {#if iphone}
         <p class="hint tiny">iPhone Photo makes a new picture from words, so it does not use reference pictures. Choose another model to edit or follow a picture.</p>
-      {:else if multi}
-      <div class="field ref" data-testid="multi-ref">
-        <span class="label" id="st-mref-l">Pictures <span class="muted">optional, up to {refCap}</span></span>
-        {#if items.length}
-          <ul class="mrefs" aria-labelledby="st-mref-l">
-            {#each items as it, i (it.key)}
-              <li class="mref" data-testid="mref">
-                <span class="mt">{#if it.asset}<MediaThumb id={it.asset.id} kind="image" name={it.name} ratio="1 / 1" badge={false} />{:else if it.up?.local}<img src={it.up.local} alt="" />{/if}
-                  {#if it.up?.active}<span class="mp tiny" role="status">{Math.round((it.up.fraction ?? 0) * 100)}%</span>{/if}
-                  {#if it.error}<span class="mp bad tiny" role="alert">{it.error}</span>{/if}</span>
-                <span class="mn">{refMode ? `Image ${i + 1}` : 'First frame'}</span>
-                <span class="ma">
-                  <button type="button" class="btn ghost sm" onclick={() => moveItem(i, -1)} disabled={i === 0} aria-label={`Move ${it.name} earlier`}><Icon name="chevron" size={13} /></button>
-                  <button type="button" class="btn ghost sm" onclick={() => moveItem(i, 1)} disabled={i === items.length - 1} aria-label={`Move ${it.name} later`}><Icon name="chevron" size={13} /></button>
-                  <button type="button" class="btn ghost sm" onclick={() => removeItem(it.key)} aria-label={`Remove ${it.name}`}><Icon name="x" size={13} /></button>
-                </span>
-              </li>
-            {/each}
-          </ul>
-        {/if}
-        {#if items.length < refCap}
-          <div class="refadd">
-            <button type="button" class="btn" disabled={!canUpload} onclick={() => multiInput?.click()}><Icon name="upload" size={15} /> {items.length ? 'Add pictures' : 'Upload pictures'}</button>
-            <button type="button" class="btn" disabled={!canUpload} onclick={() => (pickerOpen = true)}><Icon name="library" size={15} /> From Library</button>
-          </div>
-        {/if}
-        <input bind:this={multiInput} type="file" accept="image/*" multiple class="sr-only" tabindex="-1" aria-labelledby="st-mref-l" onchange={chosenMany} />
-        {#if items.length === 1}
-          <div class="mseg" role="radiogroup" aria-label="How to use this picture">
-            <button type="button" role="radio" aria-checked={picUse === 'frame'} class:on={picUse === 'frame'} onclick={() => (picUse = 'frame')}>First frame</button>
-            <button type="button" role="radio" aria-checked={picUse === 'refs'} class:on={picUse === 'refs'} onclick={() => (picUse = 'refs')}>Reference</button>
-          </div>
-        {:else if refMode}
-          <div class="chips" role="group" aria-label="Name a picture in your description">
-            {#each Array.from({ length: Math.min(items.length, refCap) }, (_, k) => k + 1) as n (n)}<button type="button" class="chip" onclick={() => tag(n)} title={`Writes <Picture ${n}> in your description`}>Image {n}</button>{/each}
-          </div>
-          <span class="hint tiny">Name them in your description where they should appear, for example &lt;Picture 1&gt;.</span>
-        {/if}
-        {#if itemNote}<p class="err small" role="alert">{itemNote}</p>{/if}
-      </div>
       {:else}
       <div class="field ref">
         <span class="label" id="st-ref-l">Reference picture {#if rules.needs}<span class="req">required</span>{:else}<span class="muted">optional</span>{/if}</span>
@@ -498,7 +665,7 @@
             <span class="rn">
               <strong>{ref?.name ?? up?.file.name}</strong>
               {#if refBusy}<span class="tiny muted" role="status">{up?.status === 'processing' ? 'Processing…' : `Uploading ${Math.round((up?.fraction ?? 0) * 100)}%`}</span>
-              {:else if ref}<span class="tiny muted">{kind === 'image' ? 'The model changes or follows this picture.' : 'The video starts from this picture.'}</span>{/if}
+              {:else if ref}<span class="tiny muted">The model changes or follows this picture.</span>{/if}
             </span>
             <button type="button" class="btn ghost sm" onclick={clearRef} aria-label="Remove the reference picture"><Icon name="x" size={14} /> Remove</button>
           </div>
@@ -512,6 +679,7 @@
         {#if refNote}<p class="err small" role="alert">{refNote}</p>{/if}
         {#if !ref && !up && !rules.needs && model && !rules.accepts}<span class="hint tiny">{model.alias} works from words only.</span>{/if}
       </div>
+      {/if}
       {/if}
 
       {#if advanced && !isVideoQueue}
@@ -542,7 +710,7 @@
       <div class="go">
         <button type="submit" class="btn primary go-btn" disabled={!!why || running} aria-describedby="st-why" data-testid="generate">
           {#if isVideoQueue}
-            {#if starting}Adding to queue…{:else if videoQueue.hasLive}Add to queue ({videoQueue.counts.active + videoQueue.counts.pending} in queue){:else}Add to queue{/if}
+            {#if starting}{requestedFilmSeconds ? 'Planning film…' : 'Adding to queue…'}{:else if requestedFilmSeconds}Plan {requestedFilmSeconds}s Film{:else if videoQueue.hasLive}Add to queue ({videoQueue.counts.active + videoQueue.counts.pending} in queue){:else}Add to queue{/if}
           {:else}
             {#if running}{starting ? 'Sending…' : 'Working…'}{:else}Generate {noun}{/if}
           {/if}
@@ -562,6 +730,16 @@
 
     <section class="stage" bind:this={stage} aria-label={isVideoQueue ? 'Video queue' : 'Result'} aria-live="polite">
       {#if isVideoQueue}
+        <FilmProductionCard
+          bind:draftPlan={filmPlan}
+          productions={filmProductions}
+          busy={filmBusy}
+          onstartplan={startReviewedFilm}
+          ondismissplan={() => (filmPlan = null)}
+          onupdated={(f) => {
+            filmProductions = [f, ...filmProductions.filter((x) => x.id !== f.id)];
+          }}
+        />
         <VideoQueue queue={videoQueue} onreuse={reuseQueueJob} />
       {:else if job}
         {#key job.id}<MediaCard {job} {kind} large onchange={changed} onuse={kind === 'image' ? useAsRef : undefined} />{/key}
@@ -576,11 +754,27 @@
     </section>
     <div class="histwrap"><GenerationHistory {history} onreuse={reuse} current={job?.id ?? null} onselect={showJob} /></div>
   </div>
-  <MediaAssetPicker bind:open={pickerOpen} accept="image" title={multi ? "Choose pictures" : "Choose a reference picture"} onpick={(a) => { if (multi) { addAssets(a); return; } up?.cancel(); up = null; ref = a[0]; }} />
+  <MediaAssetPicker bind:open={pickerOpen} accept={isVideoQueue ? 'studio' : 'image'} title={isVideoQueue ? 'Attach media from Library' : 'Choose a reference picture'} onpick={(a) => { if (isVideoQueue) { addAssets(a); return; } up?.cancel(); up = null; ref = a[0]; }} />
 {/if}
 
 <style>
-  .studio { display: grid; grid-template-columns: minmax(300px, 420px) minmax(0, 1fr); gap: 32px; padding: 20px 24px 40px; width: 100%; max-width: 1440px; margin: 0 auto; align-items: start; }
+  .studio { display: grid; grid-template-columns: minmax(300px, 440px) minmax(0, 1fr); gap: 32px; padding: 20px 24px 40px; width: 100%; max-width: 1440px; margin: 0 auto; align-items: start; }
+  .vcomp { display: grid; gap: 10px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card-bg, var(--bg)); margin-bottom: 12px; }
+  .vchips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .vchip { display: grid; gap: 4px; width: 92px; }
+  .vct { position: relative; width: 92px; height: 72px; border-radius: 8px; overflow: hidden; border: 1px solid var(--border); background: var(--m-card); display: grid; place-items: center; }
+  .vct img { width: 100%; height: 100%; object-fit: cover; }
+  .vcaud { color: var(--accent, var(--fg-muted)); }
+  .vcrm { all: unset; position: absolute; right: 3px; top: 3px; width: 20px; height: 20px; border-radius: 50%; background: rgba(14,15,16,.75); color: #fff; display: grid; place-items: center; cursor: pointer; }
+  .vcrole { width: 100%; height: 24px; padding: 0 4px; font-size: 11px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-2); color: var(--fg); }
+  .vroute-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .route-pill { font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--bg-2); color: var(--fg); border: 1px solid var(--border); }
+  .route-pill.bad { color: var(--danger); border-color: var(--danger); }
+  .vbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 2px; }
+  .vbar-sp { flex: 1 1 auto; }
+  .vsum-btn { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 999px; font-size: 12px; font-weight: 500; color: var(--fg-muted); cursor: pointer; border: 1px solid var(--border); background: var(--bg-2); white-space: nowrap; }
+  .vsum-btn:hover, .vsum-btn.on { color: var(--fg); background: var(--hover); border-color: var(--border-strong); }
+  .po-dot { font-size: 10px; font-weight: 700; padding: 0 5px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--accent, var(--fg)); }
   .form { display: grid; gap: 4px; min-width: 0; }
   .form .field { margin-bottom: 14px; }
   .vset-wrap { padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card-bg, var(--bg)); }
@@ -604,14 +798,7 @@
     .studio { grid-template-columns: minmax(0, 1fr); gap: 20px; padding: 12px 16px 24px; }
     .blank { min-height: 220px; }
   }
-  .mrefs { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 10px; }
-  .mref { display: grid; gap: 4px; justify-items: stretch; }
-  .mt { position: relative; display: block; aspect-ratio: 1; border-radius: 10px; overflow: hidden; border: 1px solid var(--border); background: var(--m-card); } .mt img { width: 100%; height: 100%; object-fit: cover; }
   .mp { position: absolute; inset: auto 0 0 0; padding: 12px 6px 4px; color: #fff; background: linear-gradient(to top, rgba(10,11,12,.8), transparent); } .mp.bad { background: rgba(120,28,28,.85); }
-  .mn { font-size: 12px; font-weight: 600; } .ma { display: flex; gap: 2px; } .ma :global(.btn) { padding-inline: 6px; } .ma :global(.btn:first-child svg) { transform: scaleX(-1); }
   .chips { display: flex; gap: 5px; flex-wrap: wrap; } .chip { all: unset; box-sizing: border-box; cursor: pointer; padding: 2px 10px; min-height: 26px; display: inline-flex; align-items: center; border-radius: 13px; border: 1px solid var(--border-strong); font-size: 12px; font-weight: 500; }
   .chip:hover { background: var(--hover); border-color: var(--m-ring); } .chip:focus-visible { outline: 2px solid var(--m-ring); outline-offset: 1px; }
-  .mseg { display: inline-flex; width: fit-content; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; }
-  .mseg button { all: unset; box-sizing: border-box; cursor: pointer; padding: 4px 12px; min-height: 28px; font-size: 12.5px; font-weight: 500; color: var(--fg-muted); } .mseg button + button { border-left: 1px solid var(--border-strong); }
-  .mseg button.on { background: var(--hover); color: var(--fg); } .mseg button:focus-visible { outline: 2px solid var(--m-ring); outline-offset: -2px; }
 </style>

@@ -64,9 +64,15 @@ def materialize_production(
     brief: str,
     plan: dict[str, Any],
     auto_start: bool = False,
+    origin_client: str = "Semechka UI",
+    batch_id: str | None = None,
+    idempotency_key: str | None = None,
 ) -> FilmProduction:
     """Persist a validated, normalized production plan as a FilmProduction + FilmNode DAG."""
     now = time.time()
+    output_fps = int(plan.get("output_fps") or 24)
+    if output_fps not in (24, 30, 48, 60):
+        output_fps = 24
     film = FilmProduction(
         user_id=user_id,
         project_id=project_id,
@@ -82,6 +88,12 @@ def materialize_production(
         plan_enc=_enc(st, {
             "continuity_bible": plan.get("continuity_bible") or {},
             "user_references": plan.get("user_references") or {},
+            "user_attachments": plan.get("user_attachments") or [],
+            "soundtrack_asset_id": plan.get("soundtrack_asset_id"),
+            "output_fps": output_fps,
+            "origin_client": origin_client or "Semechka UI",
+            "batch_id": batch_id,
+            "idempotency_key": idempotency_key,
             "estimates": plan.get("estimates") or {},
             "validation_history": plan.get("validation_history") or [],
             "planned_duration_s": plan.get("planned_duration_s") or plan.get("target_duration_s") or 30.0,
@@ -173,8 +185,11 @@ def materialize_production(
                 "width": int(sh.get("width") or 864),
                 "height": int(sh.get("height") or 480),
                 "fps": int(sh.get("fps") or 24),
+                "output_fps": int(sh.get("output_fps") or output_fps),
                 "speed": sh.get("speed"),
                 "camera": sh.get("camera") or "",
+                "audio_cue": sh.get("audio_cue") or "",
+                "continuity_method": sh.get("continuity_method") or ("chain_last_frame" if chain_prev else "establishing"),
                 "transition_in": sh.get("transition_in") or "cut",
                 "source_ref": src_ref,
                 "reference_ids": ref_ids,
@@ -199,7 +214,13 @@ def materialize_production(
         title="Assemble Final Film MP4",
         status="pending",
         depends_on_json=json.dumps(shot_keys),
-        params_enc=_enc(st, {"aspect": film.aspect, "resolution": film.resolution}),
+        params_enc=_enc(st, {
+            "aspect": film.aspect,
+            "resolution": film.resolution,
+            "output_fps": output_fps,
+            "soundtrack_asset_id": plan.get("soundtrack_asset_id"),
+            "partial": False,
+        }),
         resource_json=json.dumps({"est_vram_mb": 0, "est_seconds": 5.0}),
     ))
     s.flush()
@@ -264,26 +285,53 @@ def production_out(st, s, film: FilmProduction, *, include_nodes: bool = True) -
                 "finished_at": n.finished_at,
             })
 
+    shot_nodes = [n for n in nodes if n.node_type == "video_shot"]
+    completed_shots = sum(1 for n in shot_nodes if n.status == "completed")
+    active_shot_idx = next((i + 1 for i, n in enumerate(shot_nodes) if n.status in ("queued", "running")), None)
+    stage = (
+        "complete" if film.status == "completed"
+        else "assembling" if film.status == "assembling"
+        else film.status
+    )
+    if film.status == "running" and active_shot_idx is not None:
+        active_node = shot_nodes[active_shot_idx - 1]
+        mj = jobs_by_id.get(active_node.media_job_id) if active_node.media_job_id else None
+        if mj and mj.progress_text:
+            stage = f"shot_{active_shot_idx}_of_{len(shot_nodes)}:{mj.status}"
+        else:
+            stage = f"shot_{active_shot_idx}_of_{len(shot_nodes)}"
+
     out: dict[str, Any] = {
         "id": film.id,
         "project_id": film.project_id,
         "title": film.title,
         "brief": brief,
         "status": film.status,
+        "stage": stage,
         "target_duration_s": film.target_duration_s,
         "planned_duration_s": meta.get("planned_duration_s") or film.target_duration_s,
         "measured_duration_s": film.measured_duration_s,
         "aspect": film.aspect,
         "resolution": film.resolution,
+        "output_fps": int(meta.get("output_fps") or 24),
+        "soundtrack_asset_id": meta.get("soundtrack_asset_id"),
+        "origin_client": meta.get("origin_client") or "Semechka UI",
+        "batch_id": meta.get("batch_id"),
         "speed_pref": film.speed_pref,
         "model_policy": film.model_policy,
         "planner_model": film.planner_model,
         "continuity_bible": meta.get("continuity_bible") or {},
         "estimates": meta.get("estimates") or {},
         "validation_history": meta.get("validation_history") or [],
+        "final_probe": meta.get("final_probe"),
         "output_asset_id": film.output_asset_id,
         "error": film.error,
         "counts": counts,
+        "shot_progress": {
+            "completed_shots": completed_shots,
+            "total_shots": len(shot_nodes),
+            "current_shot": active_shot_idx,
+        },
         "created_at": film.created_at,
         "updated_at": film.updated_at,
         "finished_at": film.finished_at,
@@ -293,11 +341,47 @@ def production_out(st, s, film: FilmProduction, *, include_nodes: bool = True) -
     return out
 
 
+def build_manifest(st, s, film: FilmProduction) -> dict[str, Any]:
+    """Build a downloadable structured production & shot manifest for a FilmProduction."""
+    full = production_out(st, s, film, include_nodes=True)
+    nodes = full.get("nodes") or []
+    shots = [n for n in nodes if n["node_type"] == "video_shot"]
+    refs = [n for n in nodes if n["node_type"] == "reference_image"]
+    return {
+        "manifest_version": 2,
+        "exported_at": time.time(),
+        "production": {
+            "id": full["id"],
+            "project_id": full["project_id"],
+            "title": full["title"],
+            "brief": full["brief"],
+            "status": full["status"],
+            "origin_client": full["origin_client"],
+            "planner_model": full["planner_model"],
+            "target_duration_s": full["target_duration_s"],
+            "planned_duration_s": full["planned_duration_s"],
+            "measured_duration_s": full["measured_duration_s"],
+            "aspect": full["aspect"],
+            "resolution": full["resolution"],
+            "output_fps": full["output_fps"],
+            "soundtrack_asset_id": full["soundtrack_asset_id"],
+            "output_asset_id": full["output_asset_id"],
+            "final_probe": full["final_probe"],
+            "created_at": full["created_at"],
+            "finished_at": full["finished_at"],
+        },
+        "continuity_bible": full["continuity_bible"],
+        "references": refs,
+        "shots": shots,
+        "counts": full["counts"],
+    }
+
+
 def recover_on_startup(st) -> int:
     """Resume interrupted films cleanly after a service restart without ever duplicating completed nodes."""
     recovered = 0
     with st.db.session(write=True) as s:
-        # Any CPU node (extract_last_frame or assemble) left running when the server stopped resets to pending
+        # 1. Any CPU node (extract_last_frame or assemble) left running when the server stopped resets to pending
         for n in s.execute(
             select(FilmNode).where(
                 FilmNode.node_type.in_(("extract_last_frame", "assemble")),
@@ -306,7 +390,19 @@ def recover_on_startup(st) -> int:
         ).scalars().all():
             n.status = "pending"
             recovered += 1
-        # Any film left in 'assembling' resumes
+        # 2. Any GPU node left queued/running whose MediaJob disappeared resets cleanly to pending (never touches completed shots!)
+        for n in s.execute(
+            select(FilmNode).where(
+                FilmNode.node_type.in_(("reference_image", "video_shot")),
+                FilmNode.status.in_(("queued", "running")),
+            )
+        ).scalars().all():
+            mj = s.get(MediaJob, n.media_job_id) if n.media_job_id else None
+            if mj is None:
+                n.status = "pending"
+                n.media_job_id = None
+                recovered += 1
+        # 3. Any film left in 'assembling' resumes
         for f in s.execute(select(FilmProduction).where(FilmProduction.status == "assembling")).scalars().all():
             f.status = "running"
             recovered += 1
@@ -440,17 +536,57 @@ async def _exec_extract_last_frame(st, film_id: str, node_id: str) -> None:
         kick(st)
 
 
+def _ffprobe_detailed(path: Path) -> dict[str, Any]:
+    fp = media_lib.ffbin("ffprobe")
+    if not fp:
+        return {}
+    try:
+        r = subprocess.run(
+            [fp, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", f"file:{path}"],
+            capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL, check=True,
+        )
+        d = json.loads(r.stdout)
+        v = next((s for s in d.get("streams", []) if s.get("codec_type") == "video"), None)
+        a = next((s for s in d.get("streams", []) if s.get("codec_type") == "audio"), None)
+        if not v:
+            return {}
+        num, _, den = (v.get("avg_frame_rate") or "0/1").partition("/")
+        fps = round(float(num) / float(den or 1), 3) if float(den or 1) else 0.0
+        return {
+            "width": int(v["width"]),
+            "height": int(v["height"]),
+            "fps": fps,
+            "r_frame_rate": v.get("r_frame_rate"),
+            "avg_frame_rate": v.get("avg_frame_rate"),
+            "nb_frames": int(v["nb_frames"]) if str(v.get("nb_frames", "")).isdigit() else None,
+            "duration": round(float((d.get("format") or {}).get("duration") or v.get("duration") or 0), 4),
+            "vcodec": v.get("codec_name"),
+            "has_audio": a is not None,
+            "acodec": a.get("codec_name") if a else None,
+            "audio_duration": round(float(a.get("duration") or 0), 4) if a and a.get("duration") else None,
+            "size_bytes": path.stat().st_size,
+        }
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 async def _exec_assemble_film(st, film_id: str, node_id: str) -> None:
-    """Sync all completed shots into the linked Video Studio EditorProject timeline and render the final MP4."""
+    """Sync all completed shots into the linked Video Studio EditorProject timeline and render the final MP4
+    at the requested output resolution (768p/1080p/2K), exact output FPS (24/30/48/60), with optional soundtrack
+    and full ffprobe verification."""
     with st.db.session(write=True) as s:
         film = s.get(FilmProduction, film_id)
         node = s.get(FilmNode, node_id)
         if not film or not node:
             return
+        node_params = _dec(st, node.params_enc, {})
+        partial_mode = bool(node_params.get("partial"))
+        film_meta = _dec(st, film.plan_enc, {})
         nodes = list(s.execute(select(FilmNode).where(FilmNode.film_id == film_id).order_by(FilmNode.seq.asc())).scalars())
-        shots = [n for n in nodes if n.node_type == "video_shot"]
+        all_shots = [n for n in nodes if n.node_type == "video_shot"]
+        shots = [n for n in all_shots if n.status == "completed" and n.output_asset_id] if partial_mode else all_shots
         refs = [n for n in nodes if n.node_type == "reference_image" and n.output_asset_id]
-        if not shots or any(sh.status != "completed" or not sh.output_asset_id for sh in shots):
+        if not shots or (not partial_mode and any(sh.status != "completed" or not sh.output_asset_id for sh in shots)):
             node.status, node.error = "failed", "Not all video shots are completed yet."
             film.status, film.error = "failed", node.error
             return
@@ -465,6 +601,12 @@ async def _exec_assemble_film(st, film_id: str, node_id: str) -> None:
         title = film.title
         aspect = film.aspect
         res_tier = film.resolution
+        output_fps = int(film_meta.get("output_fps") or node_params.get("output_fps") or 24)
+        if output_fps not in (24, 30, 48, 60):
+            output_fps = 24
+        soundtrack_id = film_meta.get("soundtrack_asset_id") or node_params.get("soundtrack_asset_id")
+        origin_client = film_meta.get("origin_client") or "Semechka UI"
+        target_dur_s = float(film.target_duration_s or 0.0)
 
         # Load actual MediaAsset rows for every shot so we use MEASURED durations, never assumed ones
         shot_entries: list[tuple[FilmNode, dict, MediaAsset]] = []
@@ -478,19 +620,28 @@ async def _exec_assemble_film(st, film_id: str, node_id: str) -> None:
             s.expunge(a)
             shot_entries.append((sh, _dec(st, sh.params_enc, {}), a))
 
+        soundtrack_asset: MediaAsset | None = None
+        if soundtrack_id:
+            sa = s.get(MediaAsset, soundtrack_id)
+            if sa is not None and sa.user_id == user_id:
+                s.expunge(sa)
+                soundtrack_asset = sa
+
     try:
-        # Build v2 EditorProject document with straight cinematic cuts by default & measured clip durations
+        # Build v2 EditorProject document with straight cinematic cuts by default & exact planned/measured durations
         clips_doc: list[dict[str, Any]] = []
         media_ids: list[str] = list(ref_ids)
         infos: dict[str, dict[str, Any]] = {}
         objs: dict[str, MediaAsset] = {}
 
         for idx, (sh, sh_params, asset) in enumerate(shot_entries):
-            dur = round(max(0.2, float(asset.duration or sh_params.get("duration_s") or 3.0)), 3)
+            measured_d = float(asset.duration or 0.0)
+            planned_d = float(sh_params.get("duration_s") or measured_d or 5.0)
+            dur = round(max(0.2, min(measured_d, planned_d) if measured_d > 0.2 else planned_d), 3)
             tr_in = str(sh_params.get("transition_in") or "cut").lower()
             transition = None
             if idx > 0 and tr_in in ("crossfade", "fadeblack"):
-                transition = {"type": tr_in, "duration": min(0.5, round(dur * 0.25, 2))}
+                transition = {"type": tr_in, "duration": min(0.4, round(dur * 0.25, 2))}
             clips_doc.append({
                 "id": sh.node_key,
                 "asset": asset.id,
@@ -527,16 +678,48 @@ async def _exec_assemble_film(st, film_id: str, node_id: str) -> None:
             }
             objs[asset.id] = asset
 
-        target_h = 1080 if res_tier == "1080p" else 720
+        audio_clips_doc: list[dict[str, Any]] = []
+        if soundtrack_asset is not None:
+            sm = media_lib.meta_of(st, soundtrack_asset)
+            sdur = float(soundtrack_asset.duration or target_dur_s or 60.0)
+            infos[soundtrack_asset.id] = {
+                "kind": soundtrack_asset.kind,
+                "mime": soundtrack_asset.mime,
+                "width": soundtrack_asset.width,
+                "height": soundtrack_asset.height,
+                "duration": sdur,
+                "media": sm.get("media") or {},
+                "name": media_lib.display_name(sm, soundtrack_asset.kind, soundtrack_asset.id),
+            }
+            objs[soundtrack_asset.id] = soundtrack_asset
+            if soundtrack_asset.id not in media_ids:
+                media_ids.append(soundtrack_asset.id)
+            audio_clips_doc.append({
+                "id": "soundtrack_1",
+                "asset": soundtrack_asset.id,
+                "track": 0,
+                "at": 0.0,
+                "start": 0.0,
+                "end": sdur,
+                "volume": 0.28,
+                "mute": False,
+                "fade_in": 1.0,
+                "fade_out": 1.5,
+                "label": "Soundtrack",
+            })
+
+        res_low = (res_tier or "768p").lower()
+        target_h = 1440 if res_low == "2k" else (1080 if res_low == "1080p" else 768)
+        ai_upscaled = res_low in ("1080p", "2k")
         doc = {
             "v": 2,
             "clips": clips_doc,
             "texts": [],
-            "audio_clips": [],
-            "canvas": {"aspect": aspect if aspect in er.ASPECTS else "16:9", "fit": "cover", "fps": 24, "bg": "#000000"},
+            "audio_clips": audio_clips_doc,
+            "canvas": {"aspect": aspect if aspect in er.ASPECTS else "16:9", "fit": "cover", "fps": output_fps, "bg": "#000000"},
             "volume": 1.0,
             "media_ids": media_ids,
-            "export_preset": {"height": target_h, "format": "mp4", "quality": "standard", "fps": 24, "enhance_2k": False},
+            "export_preset": {"height": target_h, "format": "mp4", "quality": "high", "fps": output_fps, "enhance_2k": res_low == "2k"},
         }
 
         # Sync the assembled timeline directly into the linked Video Studio EditorProject
@@ -548,9 +731,9 @@ async def _exec_assemble_film(st, film_id: str, node_id: str) -> None:
                 ep.version += 1
                 ep.updated_at = time.time()
 
-        # Render final MP4 using Video Studio's battle-tested FFmpeg pipeline
+        # Render final MP4 using Video Studio's battle-tested FFmpeg pipeline at exact target FPS & resolution
         ff, _ = media_lib.need_ffmpeg()
-        req = types.SimpleNamespace(height=target_h, format="mp4", quality="standard", fps=24)
+        req = types.SimpleNamespace(height=target_h, format="mp4", quality="high", fps=output_fps)
         plan = er.plan_timeline(doc, infos, req)
         order = list(objs)
         with media_lib.scratch(st, False) as tmp, media_lib.materialise(st, [objs[a] for a in order]) as opened:
@@ -560,10 +743,11 @@ async def _exec_assemble_film(st, film_id: str, node_id: str) -> None:
                 paths[aid] = Path(fh.name)
             out_mp4 = tmp / "film_final.mp4"
             cmd = er.build_command(ff, plan, paths, req, out_mp4, tmp_dir=tmp)
-            code, err = await media_lib.run(cmd, timeout=max(300, int(plan["total"] * 20)))
+            code, err = await media_lib.run(cmd, timeout=max(300, int(plan["total"] * 25)))
             if code != 0 or not out_mp4.exists() or out_mp4.stat().st_size == 0:
                 raise RuntimeError(f"FFmpeg assembly failed: {(err or '')[-300:]}")
             pr = await media_lib.probe(out_mp4, media_lib.Sniffed("video", "video/mp4", "mov,mp4,m4a,3gp,3g2,mj2"), b"")
+            detailed_probe = _ffprobe_detailed(out_mp4)
             thumb = tmp / "thumb.jpg"
             has_thumb = await media_lib.make_thumb(st, pr, out_mp4, thumb)
             asset = await media_lib._store(
@@ -579,16 +763,22 @@ async def _exec_assemble_film(st, film_id: str, node_id: str) -> None:
                 origin="export",
                 extra={
                     "film_id": film_id,
+                    "origin_client": origin_client,
+                    "final_probe": detailed_probe,
                     "edit": {
                         "project": project_id,
                         "clips": len(clips_doc),
                         "size": [pr.width, pr.height],
-                        "fps": 24,
+                        "fps": output_fps,
+                        "fps_method": "rife_v4.26" if output_fps > 24 else "native",
+                        "ai_upscaled": ai_upscaled,
+                        "resolution_label": f"{res_tier} (AI upscaled)" if ai_upscaled else f"{res_tier} (native)",
+                        "partial": partial_mode,
                         "orchestrated_film": True,
                     },
                 },
             )
-            measured_final_dur = round(float(pr.duration or plan["total"]), 3)
+            measured_final_dur = round(float(detailed_probe.get("duration") or pr.duration or plan["total"]), 3)
 
         with st.db.session(write=True) as s:
             film = s.get(FilmProduction, film_id)
@@ -599,17 +789,25 @@ async def _exec_assemble_film(st, film_id: str, node_id: str) -> None:
                 node.finished_at = time.time()
                 node.qc_json = json.dumps({
                     "ok": True,
-                    "width": pr.width,
-                    "height": pr.height,
+                    "width": detailed_probe.get("width") or pr.width,
+                    "height": detailed_probe.get("height") or pr.height,
+                    "fps": detailed_probe.get("fps") or output_fps,
+                    "nb_frames": detailed_probe.get("nb_frames"),
+                    "has_audio": detailed_probe.get("has_audio"),
                     "measured_duration_s": measured_final_dur,
+                    "partial": partial_mode,
                     "flags": [],
                 })
             if film:
-                film.status = "completed"
+                fmeta = _dec(st, film.plan_enc, {})
+                fmeta["final_probe"] = detailed_probe
+                film.plan_enc = _enc(st, fmeta)
+                film.status = "completed" if not partial_mode else "paused"
                 film.output_asset_id = asset["id"]
                 film.measured_duration_s = measured_final_dur
                 film.error = None
-                film.finished_at = time.time()
+                if not partial_mode:
+                    film.finished_at = time.time()
                 film.updated_at = time.time()
     except Exception as exc:  # noqa: BLE001
         log.exception("Film assembly %s failed", film_id)
@@ -689,6 +887,9 @@ def _enqueue_gpu_node(st, s, film: FilmProduction, node: FilmNode, nodes_by_key:
 
     meta = _dec(st, film.plan_enc, {})
     user_refs: dict[str, str] = meta.get("user_references") or {}
+    user_atts: list[dict[str, str]] = list(meta.get("user_attachments") or [])
+    film_output_fps = int(meta.get("output_fps") or 24)
+    origin_client = meta.get("origin_client") or "Semechka UI"
     params = _dec(st, node.params_enc, {})
 
     def _resolve_ref(key: str | None) -> str | None:
@@ -704,14 +905,36 @@ def _enqueue_gpu_node(st, s, film: FilmProduction, node: FilmNode, nodes_by_key:
     kind = "image" if node.node_type == "reference_image" else "video"
     source_id: str | None = None
     ref_asset_ids: list[str] = []
+    media_attachments: list[dict[str, str]] = []
+    is_h3 = "minimax-h3" in (m.real_id or "").lower()
 
     if kind == "video":
         mode = (node.mode or "t2v").lower()
         if mode == "i2v":
             source_id = _resolve_ref(params.get("source_ref"))
-        elif mode in ("r2v", "flf"):
+            if is_h3 and source_id:
+                media_attachments.append({"id": source_id, "role": "first_frame"})
+                # Also pass any user audio reference alongside first_frame on FL2VA!
+                for ua in user_atts:
+                    if ua.get("role") == "audio" and ua.get("id"):
+                        media_attachments.append({"id": ua["id"], "role": "audio"})
+        elif mode == "r2v":
             ref_asset_ids = [aid for rid in (params.get("reference_ids") or []) if (aid := _resolve_ref(rid))]
-            if mode == "flf" and not ref_asset_ids:
+            if is_h3:
+                for aid in ref_asset_ids:
+                    role = next((ua.get("role") for ua in user_atts if ua.get("id") == aid and ua.get("role") in ("subject", "style")), "subject")
+                    media_attachments.append({"id": aid, "role": role})
+                for ua in user_atts:
+                    if ua.get("role") in ("motion", "audio") and ua.get("id"):
+                        media_attachments.append({"id": ua["id"], "role": ua["role"]})
+                ref_asset_ids = []
+        elif mode == "flf":
+            ref_asset_ids = [aid for rid in (params.get("reference_ids") or []) if (aid := _resolve_ref(rid))]
+            if is_h3 and len(ref_asset_ids) >= 2:
+                media_attachments.append({"id": ref_asset_ids[0], "role": "first_frame"})
+                media_attachments.append({"id": ref_asset_ids[1], "role": "last_frame"})
+                ref_asset_ids = []
+            elif not ref_asset_ids:
                 source_id = _resolve_ref(params.get("source_ref"))
     else:
         deps = json.loads(node.depends_on_json or "[]")
@@ -723,17 +946,23 @@ def _enqueue_gpu_node(st, s, film: FilmProduction, node: FilmNode, nodes_by_key:
 
     raw_body: dict[str, Any] = {
         "prompt": str(params.get("prompt") or film.title),
-        "width": int(params.get("width") or (864 if kind == "video" else 1024)),
-        "height": int(params.get("height") or (480 if kind == "video" else 576)),
     }
     if params.get("negative_prompt"):
         raw_body["negative_prompt"] = params["negative_prompt"]
     if kind == "video":
         raw_body["seconds"] = float(params.get("duration_s") or 5.0)
+        raw_body["quality"] = film.resolution if film.resolution in ("768p", "1080p", "2K") else "768p"
+        raw_body["aspect"] = film.aspect if film.aspect in ("16:9", "9:16", "4:3", "1:1") else "16:9"
+        shot_out_fps = int(params.get("output_fps") or film_output_fps or 24)
+        if shot_out_fps in (24, 30, 48, 60):
+            raw_body["output_fps"] = shot_out_fps
         if params.get("fps"):
             raw_body["fps"] = int(params["fps"])
         if params.get("speed") in ("fast", "quality"):
             raw_body["speed"] = params["speed"]
+    else:
+        raw_body["width"] = int(params.get("width") or 1024)
+        raw_body["height"] = int(params.get("height") or 576)
     if ref_asset_ids:
         raw_body["references"] = ref_asset_ids
 
@@ -741,7 +970,9 @@ def _enqueue_gpu_node(st, s, film: FilmProduction, node: FilmNode, nodes_by_key:
     try:
         validated = media_svc.validate_params(kind, m, raw_body, vmax)
     except media_svc.ParamError as exc:
-        # Relax width/height to model defaults if a resolution changed after model update
+        # Relax quality/aspect/width/height to model defaults if a resolution is outside this model's range
+        raw_body.pop("quality", None)
+        raw_body.pop("aspect", None)
         raw_body.pop("width", None)
         raw_body.pop("height", None)
         try:
@@ -763,9 +994,14 @@ def _enqueue_gpu_node(st, s, film: FilmProduction, node: FilmNode, nodes_by_key:
         expires_at=None,
         source_id=source_id,
         references=ref_asset_ids or None,
+        media_attachments=media_attachments or None,
         project_id=film.project_id,
         origin="studio",
-        extra_params={"film_id": film.id, "node_key": node.node_key},
+        extra_params={
+            "film_id": film.id,
+            "node_key": node.node_key,
+            "origin_client": origin_client,
+        },
     )
     node.media_job_id = jid
     node.status = "queued"
@@ -841,12 +1077,15 @@ async def tick_once(st) -> int:
                         dispatched += 1
                         film.updated_at = time.time()
 
-            # 6. Trigger final assembly once all shots are completed
+            # 6. Trigger final assembly once all shots are completed (or partial-output recovery when requested)
             asm = nodes_by_key.get("assemble")
-            if asm and asm in ready_nodes and not active_cpu:
-                t = asyncio.get_running_loop().create_task(_exec_assemble_film(st, film.id, asm.id))
-                bg_tasks.append(t)
-                dispatched += 1
+            if asm and asm.status == "pending" and not active_cpu:
+                asm_params = _dec(st, asm.params_enc, {})
+                any_shot_done = any(n.node_type == "video_shot" and n.status == "completed" and n.output_asset_id for n in nodes)
+                if asm in ready_nodes or (asm_params.get("partial") and any_shot_done):
+                    t = asyncio.get_running_loop().create_task(_exec_assemble_film(st, film.id, asm.id))
+                    bg_tasks.append(t)
+                    dispatched += 1
 
             # 7. If nothing is active, nothing is ready, and some nodes failed -> mark film failed (keeping all completed shots!)
             if not active_gpu and not active_cpu and not ready_nodes:

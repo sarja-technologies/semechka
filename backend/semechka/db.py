@@ -68,7 +68,7 @@ class Database:
             raise
 
     def create_all(self) -> None:
-        from . import models  # noqa: F401  (register tables)
+        from . import models, models_tokens  # noqa: F401  (register tables)
         Base.metadata.create_all(self.engine)
 
     @contextmanager

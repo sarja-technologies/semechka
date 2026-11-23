@@ -324,7 +324,7 @@ async def test_vertical_slice_30s_film_dag_execution_chaining_retry_and_assembly
         # 3) Verify final MP4 bytes are playable & ~29.5s
         mp4_bytes = a.get(f"/api/media/assets/{final['output_asset_id']}/content").content
         w, h, dur, _ = probe(mp4_bytes, tmp_path)
-        assert (w, h) == (1280, 720) and 28.5 <= dur <= 30.5
+        assert h == 768 and 1364 <= w <= 1376 and 28.5 <= dur <= 30.5
 
         # 4) Verify the linked Video Studio EditorProject timeline was automatically synced with all 3 shots!
         ep = a.get(f"/api/editor/projects/{pid}").json()

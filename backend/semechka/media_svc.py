@@ -267,17 +267,33 @@ def validate_params(kind: str, m: Model, body: dict, video_max_s: int) -> dict:
             except video_duration.DurationError as e:
                 raise ParamError(str(e)) from None
             body = {**body, "frames": plan["frames"], "fps": plan["fps"]}
+            out["seconds"] = plan["seconds"]
+            if plan.get("exact_trim"):
+                out["_target_seconds"] = plan["seconds"]
         f_lo, f_hi = (lim.get("frames") or [5, 121])[:2]
-        step = int(lim.get("frame_step") or 4)
         frames = num("frames", f_lo, f_hi)
-        if frames is None or (frames - 1) % step:
-            raise ParamError(f"frames must be 1 more than a multiple of {step} for this model.")
         fps_lo, fps_hi = (lim.get("fps") or [8, 30])[:2]
         fps = num("fps", fps_lo, fps_hi)
+        if frames is None or fps is None:
+            raise ParamError("frames and fps are required for video generation.")
+        try:
+            video_duration.check_frames(frames, fps, lim, dfl, video_max_s)
+        except video_duration.DurationError as e:
+            raise ParamError(str(e)) from None
         out["frames"], out["fps"] = frames, fps
-        if frames / fps > video_max_s + 1e-9:
-            raise ParamError(f"Your organisation limits clips to {video_max_s} seconds ({frames} frames at {fps} fps is "
-                             f"{frames / fps:.1f}).")
+        ofps = body.get("output_fps")
+        if ofps is not None:
+            if isinstance(ofps, bool) or not isinstance(ofps, (int, float)) or int(ofps) != ofps or int(ofps) not in video_duration.OUTPUT_FPS_OPTIONS:
+                raise ParamError(f"output_fps must be one of {', '.join(str(x) for x in video_duration.OUTPUT_FPS_OPTIONS)}.")
+            out["output_fps"] = int(ofps)
+        if out.get("_target_seconds") or (out.get("output_fps") and out["output_fps"] > fps):
+            if res_block is None:
+                res_block = {"v": 1, "quality": None, "aspect": None, "enhance_2k": False, "plan": None, "native": {"w": out["width"], "h": out["height"]}, "stage": "generating"}
+            if out.get("_target_seconds"):
+                res_block["target_seconds"] = float(out["_target_seconds"])
+            if out.get("output_fps"):
+                res_block["output_fps"] = int(out["output_fps"])
+        out.pop("_target_seconds", None)
     out = {k: v for k, v in out.items() if v is not None}
     if res_block:
         out["_res"] = res_block          # never sent to the engine: ``submit`` keeps it with the job (params.res)
@@ -529,12 +545,14 @@ def _queue_tech(j: MediaJob) -> dict:
 
 
 def display_status(st, j: MediaJob, res: dict | None = None) -> str:
-    """Unified queue status: pending | generating | enhancing | completed | failed | cancelled."""
+    """Unified queue status: pending | generating | enhancing | interpolating | encoding | completed | failed | cancelled."""
     if j.status == "queued":
         return "pending"
     if j.status == "running":
         stage = (res or {}).get("stage")
-        if stage in ("enhancing", "finalizing"):
+        if stage == "interpolating":
+            return "interpolating"
+        if stage in ("enhancing", "encoding", "finalizing"):
             return "enhancing"
         return "generating"
     return j.status
@@ -559,12 +577,15 @@ def job_out(st, s, p, j: MediaJob, models: dict | None = None) -> dict:
         params = {**params, "res": res}
         assets = media_post.rank_assets(assets)
     dstatus = display_status(st, j, res)
+    origin_client = params.get("origin_client") or "Semechka UI"
     return {"id": j.id, "kind": j.kind, "status": j.status, "display_status": dstatus, "model_id": j.model_id, "model": m.alias if m else None,
             "prompt": st.vault.decrypt(j.prompt_enc, "media") if j.prompt_enc else "", "params": params,
             "applied": params.get("applied") if isinstance(params.get("applied"), dict) else None,
             "progress": j.progress, "progress_text": j.progress_text, "queue_position": j.queue_position,
             "queue_order": j.queue_order, "dispatched": j.remote_id is not None,
-            "project_id": j.project_id, "origin": j.origin, "retry_of": j.retry_of,
+            "project_id": j.project_id, "origin": j.origin, "origin_client": origin_client,
+            "batch_id": params.get("batch_id"), "depends_on_job_id": params.get("depends_on_job_id"),
+            "priority": params.get("priority", 0), "retry_of": j.retry_of,
             "can_cancel": j.status in ACTIVE,
             "can_retry": j.status in ("failed", "cancelled") and bool(j.save),
             "can_reorder": j.status == "queued" and j.remote_id is None and not j.cancel_requested,
@@ -630,7 +651,7 @@ async def submit(st, user: User, kind: str, m: Model, b: Backend, params: dict, 
     if source_id:
         extra_params = {**(extra_params or {}), "source_id": source_id}
     remote = await ad.media_submit(kind, {**params, "model": real}, job_id, **({"title": f"{origin} {kind}"} if origin else {}))
-    params = {k: v for k, v in params.items() if k not in ("reference_image", "start_image", "extra_references", "mask_image")}
+    params = {k: v for k, v in params.items() if k not in ("reference_image", "start_image", "end_image", "extra_references", "mask_image", "media_attachments")}
     from . import media_queue
     req_enc = media_queue._encode_request(st, params=raw_for_retry, source_id=source_id, references=references, extra_params=extra_params) if save else None
     with st.db.session(write=True) as s:
@@ -683,7 +704,7 @@ async def refresh(st, job_id: str) -> None:
                 return             # pending in Semechka's server-side queue; media_queue.dispatch_once owns dispatch
             from . import media_post
             _r = media_post.get_res(st, j)
-            if _r and _r.get("stage") in ("enhancing", "finalizing"):
+            if _r and _r.get("stage") in ("enhancing", "interpolating", "encoding", "finalizing"):
                 return             # the engine's part is finished; media_post owns the job now
             b = s.get(Backend, j.backend_id)
             if b is None:
@@ -858,7 +879,7 @@ async def cancel(st, job_id: str) -> None:
         b = s.get(Backend, j.backend_id)
         ad = adapter_for(b, st) if b is not None else None
         from . import media_post
-        enhancing = (media_post.get_res(st, j) or {}).get("stage") in ("enhancing", "finalizing")
+        enhancing = (media_post.get_res(st, j) or {}).get("stage") in ("enhancing", "interpolating", "encoding", "finalizing")
     if enhancing:
         return          # the original result is already stored; media_post sees the flag within seconds, stops the enhancement and keeps the original
     if ad is None:

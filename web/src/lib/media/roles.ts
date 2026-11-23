@@ -2,14 +2,14 @@
 // reference pictures), or the single source of a picture/video request. Slots come from what the engine published for the chosen
 // operation, never from a fixed list here; only the per-operation counts that the engine documents in prose are kept in a small table.
 
-export type Slot = { input: string; label: string; kind: 'video' | 'image'; multi: boolean; max: number; min: number; hint?: string;
+export type Slot = { input: string; label: string; kind: 'video' | 'image' | 'audio'; multi: boolean; max: number; min: number; hint?: string;
   /** one or two words for a compact card ("To edit", "Reference") */
   short?: string;
   /** extra files beyond `max` are kept and shown as "not used", with this reason, instead of blocking the message (the ordinary chat; an editing profile blocks) */
   soft?: boolean; softWhy?: string;
   /** the pictures of this slot are named by number in the prompt (<Picture 1> ...): the cards read "Image 1", "Image 2" ... */
   numbered?: string };
-export type Item = { key: string; kind: 'image' | 'video' | 'file'; name: string; role: string | null };
+export type Item = { key: string; kind: 'image' | 'video' | 'audio' | 'file'; name: string; role: string | null };
 
 type Schema = Record<string, any>;
 export type Profile = { id?: string; family?: string; name?: string; inputs_schema?: Schema; operations?: string[]; reference_policy?: Record<string, { min?: number; active_max?: number }> } | null | undefined;

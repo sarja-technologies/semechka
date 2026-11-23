@@ -16,17 +16,17 @@ from __future__ import annotations
 
 import math
 
-QUALITIES = ("768p", "1080p")
+QUALITIES = ("768p", "1080p", "2K")
 DEFAULT_QUALITY = "1080p"
 ASPECTS = {"16:9": ("Landscape", 16 / 9), "9:16": ("Portrait", 9 / 16), "4:3": ("Classic", 4 / 3), "1:1": ("Square", 1.0)}
 DEFAULT_ASPECT = "16:9"
 
 # the sizes the person gets (codec-compatible: every side even)
 TARGETS: dict[tuple[str, str], tuple[int, int]] = {
-    ("16:9", "768p"): (1366, 768), ("16:9", "1080p"): (1920, 1080),
-    ("9:16", "768p"): (768, 1366), ("9:16", "1080p"): (1080, 1920),
-    ("4:3", "768p"): (1024, 768), ("4:3", "1080p"): (1440, 1080),
-    ("1:1", "768p"): (768, 768), ("1:1", "1080p"): (1080, 1080),
+    ("16:9", "768p"): (1366, 768), ("16:9", "1080p"): (1920, 1080), ("16:9", "2K"): (2560, 1440),
+    ("9:16", "768p"): (768, 1366), ("9:16", "1080p"): (1080, 1920), ("9:16", "2K"): (1440, 2560),
+    ("4:3", "768p"): (1024, 768), ("4:3", "1080p"): (1440, 1080), ("4:3", "2K"): (1920, 1440),
+    ("1:1", "768p"): (768, 768), ("1:1", "1080p"): (1080, 1080), ("1:1", "2K"): (1440, 1440),
 }
 TWOK: dict[str, tuple[int, int]] = {"16:9": (2560, 1440), "9:16": (1440, 2560), "4:3": (1920, 1440), "1:1": (1440, 1440)}
 
@@ -173,8 +173,9 @@ def plan(kind: str, caps: dict, quality: str | None, aspect: str | None, enhance
     """The page's and the server's view of one choice. ``ai``: whether an AI upscaler is available for this kind (changes the wording and the method only)."""
     q, a = parse(quality, aspect)
     tgt = target_size(a, q)
-    twok = twok_size(a) if enhance_2k else None
-    out: dict = {"quality": q, "aspect": a, "enhance_2k": bool(enhance_2k), "target": {"w": tgt[0], "h": tgt[1]},
+    # When quality itself is "2K", the primary target IS 2K — no separate secondary enhanced_2k copy is needed.
+    twok = twok_size(a) if (enhance_2k and q != "2K") else None
+    out: dict = {"quality": q, "aspect": a, "enhance_2k": bool(enhance_2k and q != "2K"), "target": {"w": tgt[0], "h": tgt[1]},
                  "twok": {"w": twok[0], "h": twok[1]} if twok else None, "supported": True, "reason": None, "native": None, "scaling": None,
                  "native_output": False, "ai": False, "factor": None, "note": ""}
     if caps["mode"] == "none":
@@ -235,7 +236,7 @@ def finish_plan(kind: str, actual: tuple[int, int], quality: str, aspect: str, e
     """What to do with a finished file of size ``actual``. Steps are listed in order; ``outputs`` are the files that end up in the library.
     ``ai_factor`` is how much the AI pass must enlarge the file (rounded UP to 5 %) so every output is made by shrinking, never by stretching."""
     tgt = target_size(aspect, quality)
-    twok = twok_size(aspect) if enhance_2k else None
+    twok = twok_size(aspect) if (enhance_2k and quality != "2K") else None
     # the file the person asked for
     sc_t, f_t = classify(actual, tgt, kind)
     outputs = [{"variant": "final", "w": tgt[0], "h": tgt[1], "scaling": sc_t, "from": "original"}]
