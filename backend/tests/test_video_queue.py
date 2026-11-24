@@ -153,23 +153,23 @@ def _make_media_app(app, st, owner, monkeypatch, *, fail_prompts: set[str] | Non
 def test_migration_12_upgrade_and_reversible_downgrade(cfg):
     st = AppState.build(cfg)
     with st.db.engine.connect() as c:
-        assert migrations.current_version(c) == 12
+        assert migrations.current_version(c) == migrations.SCHEMA_VERSION
         cols = {col["name"] for col in inspect(c).get_columns("media_jobs")}
         assert {"queue_order", "project_id", "origin", "retry_of", "request_enc"} <= cols
 
-    # Downgrade cleanly from 12 -> 11
+    # Downgrade cleanly from the current schema to 11 (13 -> 12 and 12 -> 11)
     undone = migrations.downgrade(st.db, 11, cfg.data_dir)
-    assert len(undone) == 1 and "12 -> 11" in undone[0]
+    assert len(undone) == 2 and "12 -> 11" in undone[-1]
     with st.db.engine.connect() as c:
         assert migrations.current_version(c) == 11
         cols = {col["name"] for col in inspect(c).get_columns("media_jobs")}
         assert not ({"queue_order", "project_id", "origin", "retry_of", "request_enc"} & cols)
 
-    # Re-upgrade cleanly from 11 -> 12
+    # Re-upgrade cleanly from 11 to the current schema
     ran = migrations.apply(st.db, cfg.data_dir)
-    assert len(ran) == 1 and ran[0].startswith("12:")
+    assert len(ran) == 2 and ran[0].startswith("12:")
     with st.db.engine.connect() as c:
-        assert migrations.current_version(c) == 12
+        assert migrations.current_version(c) == migrations.SCHEMA_VERSION
         cols = {col["name"] for col in inspect(c).get_columns("media_jobs")}
         assert {"queue_order", "project_id", "origin", "retry_of", "request_enc"} <= cols
 
