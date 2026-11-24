@@ -22,9 +22,9 @@ def test_yaob_adapter_registered():
 
 
 def test_extract_components_verifies_mpn_never_bypasses():
-    # Core + encoder loaded, but MPN missing -> NOT ready for yaob-origin
+    # Core + encoder loaded, but MPN missing -> NOT ready for yaob-n119m-c4b
     st = {"core": {"loaded": True}, "encoder": {"loaded": True}, "mpn": {"loaded": True, "origin": False}, "loading": False}
-    c = _extract_components(st, "yaob-origin")
+    c = _extract_components(st, "yaob-n119m-c4b")
     assert c["core"] is True
     assert c["encoder"] is True
     assert c["mpn"] is False
@@ -37,13 +37,13 @@ def test_extract_components_verifies_mpn_never_bypasses():
         "mpn": {"loaded": True, "origin": True, "origin_health": {"ok": True}},
         "loading": False,
     }
-    c_ok = _extract_components(st_ok, "yaob-origin")
+    c_ok = _extract_components(st_ok, "yaob-n119m-c4b")
     assert c_ok["ready"] is True
     assert c_ok["mpn"] is True
 
     # Core unloaded -> not ready
     st_unloaded = {"core": {"loaded": False}, "encoder": {"loaded": False}, "mpn": {"loaded": True, "origin": True}, "loading": False}
-    c_un = _extract_components(st_unloaded, "yaob-origin")
+    c_un = _extract_components(st_unloaded, "yaob-n119m-c4b")
     assert c_un["ready"] is False
 
 
@@ -75,7 +75,7 @@ async def test_ensure_ready_auto_starts_and_loads_from_cold(tmp_path: Path):
     ad._health_ok = AsyncMock(return_value=True)  # type: ignore[method-assign]
 
     with patch("semechka.adapters.yaob_adapter.POLL_SECONDS", 0.01):
-        events = [ev async for ev in ad.ensure_ready("yaob-origin")]
+        events = [ev async for ev in ad.ensure_ready("yaob-n119m-c4b")]
 
     ad._start_backend.assert_awaited_once()
     ad._trigger_load.assert_awaited_once()
@@ -98,52 +98,49 @@ async def test_ensure_ready_refuses_mpn_bypass():
 
     with patch("semechka.adapters.yaob_adapter.POLL_SECONDS", 0.01):
         with pytest.raises(AdapterError) as exc:
-            async for _ in ad.ensure_ready("yaob-origin"):
+            async for _ in ad.ensure_ready("yaob-n119m-c4b"):
                 pass
     assert "MPN" in str(exc.value)
 
 
-def test_select_canonical_release_collapses_variants_and_aliases():
+def test_select_canonical_release_offers_only_the_two_official_products():
     from semechka.adapters import yaob
 
-    # Yaob Origin (:8843) raw /v1/models has 7 entries -> must collapse to 1 canonical release + legacy alias
-    origin_rows = [
-        {"id": "yaob-c4b-n10k", "name": "Yaob Next (N10K-C4B)"},
-        {"id": "yaob-c4b-n10k-core", "name": "Yaob Next (N10K-C4B), core only"},
-        {"id": "yaob-c4b-n10k-retrieval", "name": "Yaob Next (N10K-C4B), ordinary retrieval"},
-        {"id": "yaob-origin", "name": "Yaob Origin N119M", "yaob": {"display_name": "Yaob Origin N119M", "legacy_ids": ["yaob-c4b-mpn14b"]}},
-        {"id": "yaob-origin-core", "name": "Yaob Origin N119M, core only", "yaob": {"display_name": "Yaob Origin N119M"}},
-        {"id": "yaob-origin-rag", "name": "Yaob Origin N119M, ordinary retrieval", "yaob": {"display_name": "Yaob Origin N119M"}},
-        {"id": "yaob-c4b-mpn14b", "name": "Yaob Origin N119M", "legacy_of": "yaob-origin", "yaob": {"display_name": "Yaob Origin N119M"}},
-    ]
-    chosen, legacy = yaob.select_canonical_release(origin_rows)
-    assert chosen is not None and chosen["id"] == "yaob-origin"
-    assert legacy == ["yaob-c4b-mpn14b"]
-
-    # Yaob Next (:8842) raw /v1/models has 3 entries -> must collapse to yaob-c4b-n10k
-    next_rows = [
-        {"id": "yaob-c4b-n10k", "name": "Yaob Next (N10K-C4B)"},
-        {"id": "yaob-c4b-n10k-core", "name": "Yaob Next (N10K-C4B), core only"},
-        {"id": "yaob-c4b-n10k-retrieval", "name": "Yaob Next (N10K-C4B), ordinary retrieval"},
-    ]
-    chosen_n, legacy_n = yaob.select_canonical_release(next_rows, status={"model": "yaob-c4b-n10k"})
-    assert chosen_n is not None and chosen_n["id"] == "yaob-c4b-n10k"
-    assert legacy_n == []
-
-    # Yaob N10K (:8841) raw /v1/models has 2 entries -> must collapse to yaob-n10k
-    n10k_rows = [
+    # N119M-C4B server: its own official id, a hidden legacy alias, internal variants, and the retired N10K id
+    rows_n119 = [
+        {"id": "yaob-n119m-c4b", "name": "Yaob N119M-C4B", "yaob": {"display_name": "Yaob N119M-C4B"}},
+        {"id": "yaob-origin", "name": "Yaob Origin N119M", "yaob": {"display_name": "Yaob Origin N119M"}},
+        {"id": "yaob-origin-core", "name": "Yaob Origin N119M, core only"},
+        {"id": "yaob-origin-rag", "name": "Yaob Origin N119M, ordinary retrieval"},
         {"id": "yaob-n10k", "name": "Yaob N10K"},
-        {"id": "yaob-n10k-retrieval", "name": "Yaob N10K (retrieval only)"},
     ]
-    chosen_k, legacy_k = yaob.select_canonical_release(n10k_rows)
-    assert chosen_k is not None and chosen_k["id"] == "yaob-n10k"
-    assert legacy_k == []
+    chosen, legacy = yaob.select_canonical_release(rows_n119, primary_model="yaob-n119m-c4b")
+    assert chosen is not None and chosen["id"] == "yaob-n119m-c4b"
+    assert yaob.official_id(chosen["id"]) == "yaob-n119m-c4b"
+    assert "yaob-origin" in legacy and "yaob-c4b-mpn14b" in legacy and "yaob-n119m-c4b" not in legacy
+
+    # N10K-C4B server (8842): the old runtime id is still accepted, the retired N10K id never is
+    rows_n10 = [
+        {"id": "yaob-c4b-n10k", "name": "Yaob Next (N10K-C4B)"},
+        {"id": "yaob-c4b-n10k-core", "name": "Yaob Next (N10K-C4B), core only"},
+        {"id": "yaob-c4b-n10k-retrieval", "name": "Yaob Next (N10K-C4B), ordinary retrieval"},
+    ]
+    chosen_n, legacy_n = yaob.select_canonical_release(rows_n10, primary_model="yaob-n10k-c4b", status={"model": "yaob-c4b-n10k"})
+    assert chosen_n is not None and chosen_n["id"] == "yaob-c4b-n10k"
+    assert yaob.official_id(chosen_n["id"]) == "yaob-n10k-c4b" and "yaob-c4b-n10k-core" not in legacy_n
+
+    # the retired original N10K and its variants: nothing is offered, not even by status
+    retired = [{"id": "yaob-n10k", "name": "Yaob N10K"}, {"id": "yaob-n10k-retrieval", "name": "Yaob N10K (retrieval only)"}]
+    assert yaob.select_canonical_release(retired, status={"model": "yaob-n10k"}) == (None, [])
+    assert yaob.official_id("yaob-n10k") is None and yaob.RETIRED_IDS == {"yaob-n10k": "yaob-n10k-c4b"}
+    # exact matching: the new id is a superstring of the retired one and must not be confused with it
+    assert yaob.official_id("yaob-n10k-c4b") == "yaob-n10k-c4b" and yaob.official_id("yaob-n10k-c4b-retrieval") is None
 
     assert yaob.is_internal_variant("yaob-origin-core", "Yaob Origin N119M, core only")
     assert yaob.is_internal_variant("yaob-origin-rag", "Yaob Origin N119M, ordinary retrieval")
     assert yaob.is_internal_variant("yaob-n10k-retrieval", "Yaob N10K (retrieval only)")
-    assert not yaob.is_internal_variant("yaob-origin", "Yaob Origin N119M")
-    assert not yaob.is_internal_variant("yaob-c4b-n10k", "Yaob Next (N10K-C4B)")
+    assert not yaob.is_internal_variant("yaob-n119m-c4b", "Yaob N119M-C4B")
+    assert not yaob.is_internal_variant("yaob-n10k-c4b", "Yaob N10K-C4B")
 
 
 def test_reconcile_yaob_catalogue_deduplicates_and_preserves_history(owner, app):
@@ -152,13 +149,13 @@ def test_reconcile_yaob_catalogue_deduplicates_and_preserves_history(owner, app)
 
     st = app.state.sem
     with st.db.session() as s:
-        b = Backend(name="Yaob Origin Test", adapter="yaob", base_url="http://127.0.0.1:18843/v1", enabled=True, options={})
+        b = Backend(name="Yaob N119M-C4B Test", adapter="yaob", base_url="http://127.0.0.1:18843/v1", enabled=True, options={})
         s.add(b)
         s.flush()
-        canon = Model(backend_id=b.id, real_id="yaob-c4b-mpn14b", alias="Yaob Origin N119M", enabled=True, available=True, capabilities=["chat"], meta={"yaob": True})
+        canon = Model(backend_id=b.id, real_id="yaob-n119m-c4b", alias="Yaob N119M-C4B", enabled=True, available=True, capabilities=["chat"], meta={"yaob": True})
         dup = Model(backend_id=b.id, real_id="yaob-origin", alias="yaob-origin", enabled=False, available=True, capabilities=["chat"], meta={"yaob": True})
-        core = Model(backend_id=b.id, real_id="yaob-origin-core", alias="Yaob Origin N119M, core only", enabled=False, available=True, capabilities=["chat"], meta={"yaob": True})
-        rag = Model(backend_id=b.id, real_id="yaob-origin-rag", alias="Yaob Origin N119M, ordinary retrieval", enabled=False, available=True, capabilities=["chat"], meta={"yaob": True})
+        core = Model(backend_id=b.id, real_id="yaob-origin-core", alias="Yaob N119M-C4B, core only", enabled=False, available=True, capabilities=["chat"], meta={"yaob": True})
+        rag = Model(backend_id=b.id, real_id="yaob-origin-rag", alias="Yaob N119M-C4B, ordinary retrieval", enabled=False, available=True, capabilities=["chat"], meta={"yaob": True})
         s.add_all([canon, dup, core, rag])
         s.flush()
         cid_canon, cid_dup, cid_core, cid_rag = canon.id, dup.id, core.id, rag.id
@@ -184,20 +181,20 @@ def test_reconcile_yaob_catalogue_deduplicates_and_preserves_history(owner, app)
         msgs = list(s.query(Message).filter(Message.conversation_id == conv.id).all())
         assert [m.model_id for m in msgs] == [cid_canon]
         # Legacy aliases and merged PKs still resolve silently to canonical
-        assert services.resolve_model(s, "yaob-origin").id == cid_canon
+        assert services.resolve_model(s, "yaob-n119m-c4b").id == cid_canon
         assert services.resolve_model(s, cid_dup).id == cid_canon
         assert services.resolve_model(s, cid_rag).id == cid_canon
 
     # Catalog and /api/chat/models expose ONLY the single canonical Yaob entry, and NEVER auto_prepare
     cat = owner.get("/api/models/catalog?operation=text").json()
     yaob_cat = [m for m in cat["models"] + cat["unusable"] if "yaob" in m["alias"].lower()]
-    assert [m["alias"] for m in yaob_cat] == ["Yaob Origin N119M"]
+    assert [m["alias"] for m in yaob_cat] == ["Yaob N119M-C4B"]
     assert all("auto_prepare" not in m for m in yaob_cat)
     # Eager /prepare endpoint must not exist (true lazy loading: load only on actual inference)
     prep_resp = owner.post(f"/api/models/{cid_canon}/prepare")
     assert prep_resp.status_code in (404, 405)
     chat_m = [m for m in owner.get("/api/chat/models").json() if "yaob" in m["alias"].lower()]
-    assert [m["alias"] for m in chat_m] == ["Yaob Origin N119M"]
+    assert [m["alias"] for m in chat_m] == ["Yaob N119M-C4B"]
 
 
 @pytest.mark.asyncio
@@ -206,7 +203,7 @@ async def test_readiness_is_strictly_readonly_and_does_not_load():
     ad._fetch_status = AsyncMock(return_value={"core": {"loaded": False}, "encoder": {"loaded": False}, "mpn": {"loaded": True, "origin": True}, "loading": False})  # type: ignore[method-assign]
     ad._start_backend = AsyncMock()  # type: ignore[method-assign]
     ad._trigger_load = AsyncMock()  # type: ignore[method-assign]
-    r = await ad.readiness("yaob-origin")
+    r = await ad.readiness("yaob-n119m-c4b")
     assert r["ready"] is False
     assert r["state"] == "idle"
     ad._start_backend.assert_not_awaited()
@@ -236,7 +233,7 @@ async def test_concurrent_ensure_ready_deduplicates_load():
     ad._health_ok = AsyncMock(side_effect=lambda *a, **kw: loaded["ready"])  # type: ignore[method-assign]
 
     async def run_one():
-        return [ev async for ev in ad.ensure_ready("yaob-origin")]
+        return [ev async for ev in ad.ensure_ready("yaob-n119m-c4b")]
 
     with patch("semechka.adapters.yaob_adapter.POLL_SECONDS", 0.01):
         ev1, ev2 = await asyncio.gather(run_one(), run_one())

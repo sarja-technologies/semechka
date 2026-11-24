@@ -1,4 +1,4 @@
-"""A double of a Yaob Origin server (contract `yaob-origin/1`, docs/YAOB_ORIGIN.md): /v1/models with the runtime
+"""A double of the Yaob N119M-C4B server (contract `yaob-origin/1`, docs/YAOB.md): /v1/models with the runtime
 name and identity record, /api/identity, and a chat stream that sends exactly the `yaob` status, sources and provenance
 chunks Semechka consumes. Tests read back every request body (REQUESTS) and can replace the stream (SCRIPT).
 
@@ -39,14 +39,14 @@ def designation(n: int) -> str:
 
 def identity() -> dict:
     n = NODES["n"]
-    return {"system": "Yaob", "display_name": f"Yaob Origin {designation(n)}",
+    return {"system": "Yaob", "display_name": f"Yaob {designation(n)}-C4B",
             "core": {"name": "Qwen3.5-4B", "repo": "Qwen/Qwen3.5-4B", "revision": "851bf6e8", "quantization": "Q8_0",
                      "parameters": 4659865088, "kind": "neural cognitive core"},
             "mpn": {"name": "Yaob Origin", "designation": designation(n), "nodes": n, "relationships": 1693590449,
                     "counted_at": "2026-11-14T10:00:00Z", "count_source": "mpn14b /api/status metrics.nodes.validated",
                     "kind": "Modular Persistent Network (node network, not neural parameters)"},
             "capabilities": ["mpn", "procedures", "web_search", "vision"], "runtime": "Semechka",
-            "legacy_ids": ["yaob-c4b-mpn14b"]}
+            "legacy_ids": ["yaob-origin", "yaob-c4b-mpn14b"]}
 
 
 def reset():
@@ -65,13 +65,13 @@ def api_identity():
 def models():
     ident = identity()
     rows = []
-    for mid, name in (("yaob-origin", ident["display_name"]), ("yaob-c4b-mpn14b", ident["display_name"])):
-        rows.append({"id": mid, "object": "model", "name": name, "owned_by": "fylume", "yaob": ident})
+    # the runtime lists its official id only; the legacy ids are hidden aliases that Semechka maps itself
+    rows.append({"id": "yaob-n119m-c4b", "object": "model", "name": ident["display_name"], "owned_by": "fylume", "yaob": ident})
     return {"object": "list", "data": rows}
 
 
 def _chunk(delta=None, finish=None, yaob=None) -> dict:
-    c = {"id": "chatcmpl-1", "object": "chat.completion.chunk", "model": "yaob-origin",
+    c = {"id": "chatcmpl-1", "object": "chat.completion.chunk", "model": "yaob-n119m-c4b",
          "choices": [] if delta is None and finish is None else [{"index": 0, "delta": delta or {}, "finish_reason": finish}]}
     if yaob is not None:
         c["yaob"] = yaob

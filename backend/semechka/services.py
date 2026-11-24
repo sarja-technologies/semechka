@@ -110,6 +110,9 @@ def resolve_model(s, model_ref: str | None) -> Model | None:
     if m is not None:
         return m
     # Fallback for historical API clients or bookmarks referencing retired duplicate IDs or canonical/legacy real_ids.
+    from .adapters import yaob
+    if model_ref in yaob.RETIRED_IDS:  # the retired Yaob N10K continues as its successor
+        model_ref = yaob.RETIRED_IDS[model_ref]
     candidates = list(s.execute(select(Model)).scalars())
     matched: list[Model] = []
     for cand in candidates:

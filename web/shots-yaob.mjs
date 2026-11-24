@@ -1,13 +1,13 @@
-// Browser check of the Yaob Origin web search UI against a dev instance (vite on 5173 -> semechka on 8780 -> the
-// fake Yaob server backend/tests/fake_yaob.py). Writes screenshots to docs/evidence/yaob-origin/.
-//   node shots-yaob-origin.mjs [base] [password]
+// Browser check of the Yaob N119M-C4B web search UI against a dev instance (vite on 5173 -> semechka on 8780 -> the
+// fake Yaob server backend/tests/fake_yaob.py). Writes screenshots to docs/evidence/yaob/.
+//   node shots-yaob.mjs [base] [password]
 import { chromium } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 
 const BASE = process.argv[2] ?? 'http://127.0.0.1:5173';
 const PW = process.argv[3] ?? 'dev passphrase 2026 yaob';
-const OUT = path.resolve('../docs/evidence/yaob-origin');
+const OUT = path.resolve('../docs/evidence/yaob');
 mkdirSync(OUT, { recursive: true });
 /** @type {string[]} */
 const problems = [];
@@ -36,8 +36,8 @@ for (const theme of ['light', 'dark']) {
     await page.getByRole('option', { name: /Small Assistant/ }).click();
     check(await page.getByTestId('web-search').count() === 0, `${tag}/${theme}: no web search control for a model without the capability`);
     await trig.click();
-    await page.getByRole('option', { name: /Yaob Origin N119M/ }).click();
-    check((await trig.innerText()).includes('Yaob Origin N119M'), `${tag}/${theme}: picker label is the runtime name`);
+    await page.getByRole('option', { name: /Yaob N119M-C4B/ }).click();
+    check((await trig.innerText()).includes('Yaob N119M-C4B'), `${tag}/${theme}: picker label is the runtime name`);
     const ws = page.getByTestId('web-search');
     check(await ws.isVisible(), `${tag}/${theme}: web search control shown for Yaob Origin`);
     check((await ws.getAttribute('aria-label')) === 'Web search: Auto', `${tag}/${theme}: control shows its value (Auto)`);

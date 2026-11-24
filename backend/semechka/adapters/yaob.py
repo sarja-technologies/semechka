@@ -1,4 +1,4 @@
-"""Yaob systems behind the OpenAI-compatible adapter (contract `yaob-origin/1`, see docs/YAOB_ORIGIN.md).
+"""Yaob systems behind the OpenAI-compatible adapter (contract `yaob-origin/1`, see docs/YAOB.md).
 
 A Yaob server adds two things to the ordinary OpenAI surface, and clients that ignore them keep working:
 
@@ -40,56 +40,74 @@ def is_internal_variant(real_id: str | None, name: str | None = None, meta: dict
     return any(tok in nm for tok in _INTERNAL_NAME_MARKERS)
 
 
+# ---- official products (contract of 2026-11-24) -----------------------------------------------------------------
+# Only these two releases are Yaob products. Their API ids are the slugs of the HF repos and the runtime `model` field.
+OFFICIAL_RELEASES: dict[str, str] = {"yaob-n10k-c4b": "Yaob N10K-C4B", "yaob-n119m-c4b": "Yaob N119M-C4B"}
+
+# Hidden compatibility aliases: accepted when a runtime or a stored row still uses them, never displayed or listed.
+LEGACY_IDS: dict[str, str] = {
+    "yaob-next-c4b-n10k": "yaob-n10k-c4b", "yaob-c4b-n10k": "yaob-n10k-c4b", "yaob-next-n10k-c4b": "yaob-n10k-c4b",
+    "yaob-next-c4b-n119m": "yaob-n119m-c4b", "yaob-origin": "yaob-n119m-c4b", "yaob-c4b-mpn14b": "yaob-n119m-c4b",
+    "yaob-mpn14b": "yaob-n119m-c4b",
+}
+
+# The retired original Yaob N10K (id `yaob-n10k`, NOT the same id as `yaob-n10k-c4b`). It is never discovered; the
+# 2026-11-24 migration moves the history of its conversations to the successor product and removes its row.
+RETIRED_IDS: dict[str, str] = {"yaob-n10k": "yaob-n10k-c4b"}
+
+# Display names that earlier releases stored for these rows. A row still showing one of them is renamed.
+LEGACY_DISPLAY_NAMES = frozenset({
+    "Yaob Next (N10K-C4B)", "Yaob Next N10K-C4B", "Yaob Next C4B-N10K", "Yaob Next (C4B-N10K)", "Yaob Next (N10K-C4B)",
+    "Yaob Next N119M-C4B", "Yaob Next C4B-N119M", "Yaob Origin N119M", "Yaob N10K",
+})
+
+
+def official_id(mid) -> str | None:
+    """The official product id for a runtime id or a hidden legacy alias, or None when it is not a Yaob product."""
+    if not isinstance(mid, str):
+        return None
+    if mid in OFFICIAL_RELEASES:
+        return mid
+    return LEGACY_IDS.get(mid)
+
+
+def official_display(canonical: str | None) -> str | None:
+    return OFFICIAL_RELEASES.get(canonical or "")
+
+
+def legacy_ids_for(canonical: str) -> list[str]:
+    return sorted(k for k, v in LEGACY_IDS.items() if v == canonical)
+
+
 def select_canonical_release(rows: list[dict], *, status: dict | None = None,
                              primary_model: str | None = None) -> tuple[dict | None, list[str]]:
-    """Collapse a Yaob backend's `/v1/models` list into ONE canonical standalone release plus its legacy aliases.
+    """Choose the ONE official release a Yaob runtime serves, from its `/v1/models` list.
 
-    Filters out internal testing variants (`-core`, `-retrieval`, `-rag`), merges `legacy_of` aliases into their
-    canonical release, and chooses the single primary release served by this Yaob instance.
+    Only the two official products (and their hidden legacy aliases) qualify; every other entry, including internal
+    variants (`-core`, `-retrieval`, `-rag`) and the retired `yaob-n10k`, is ignored. The release is the one the
+    backend was configured for (`primary_model`), else the one the runtime status names, else the first with an identity
+    record. Returns (the runtime's row, the hidden legacy ids that refer to the same product).
     """
-    candidates = [m for m in rows if isinstance(m, dict) and isinstance(m.get("id"), str)
-                  and not is_internal_variant(m.get("id"), m.get("name"))]
-    if not candidates:
+    cands = []
+    for m in rows or []:
+        if isinstance(m, dict) and isinstance(m.get("id"), str):
+            canon = official_id(m["id"])
+            if canon:
+                cands.append((m, canon))
+    if not cands:
         return None, []
-
-    by_id = {m["id"]: m for m in candidates}
-    aliases_for: dict[str, list[str]] = {}
-    primaries: list[dict] = []
-    for m in candidates:
-        mid = m["id"]
-        lof = m.get("legacy_of")
-        if isinstance(lof, str) and lof in by_id and lof != mid:
-            aliases_for.setdefault(lof, []).append(mid)
-            continue
-        primaries.append(m)
-        yaob_rec = m.get("yaob") if isinstance(m.get("yaob"), dict) else {}
-        for lid in yaob_rec.get("legacy_ids") or []:
-            if isinstance(lid, str) and lid != mid:
-                aliases_for.setdefault(mid, []).append(lid)
-
-    if not primaries:
-        primaries = candidates
-
-    chosen: dict | None = None
-    if primary_model:
-        for p in primaries:
-            if p["id"] == primary_model or primary_model in aliases_for.get(p["id"], []):
-                chosen = p
-                break
-    if chosen is None:
-        # Prefer the entry with an explicit runtime `yaob` identity record (e.g. `yaob-origin` on an Origin server,
-        # rather than the inherited N10K fallback id `yaob-c4b-n10k`).
-        with_identity = [p for p in primaries if isinstance(p.get("yaob"), dict)]
-        if with_identity:
-            chosen = with_identity[0]
-    if chosen is None and isinstance(status, dict) and isinstance(status.get("model"), str):
-        st_mid = status["model"]
-        chosen = next((p for p in primaries if p["id"] == st_mid or st_mid in aliases_for.get(p["id"], [])), None)
-    if chosen is None:
-        chosen = primaries[0]
-
-    legacy_ids = sorted(set(x for x in aliases_for.get(chosen["id"], []) if x != chosen["id"]))
-    return chosen, legacy_ids
+    want = official_id(primary_model) if primary_model else None
+    if want is None and isinstance(status, dict):
+        want = official_id(status.get("model"))
+    if want is None:
+        want = cands[0][1]
+    own = [m for m, c in cands if c == want]
+    if not own:
+        return None, []
+    own.sort(key=lambda m: (m["id"] != want, not isinstance(m.get("yaob"), dict)))
+    chosen = own[0]
+    legacy = sorted((set(m["id"] for m in own) | set(legacy_ids_for(want))) - {want})
+    return chosen, legacy
 
 _CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069]")
 _DATE = re.compile(r"^\d{4}(-\d{2}(-\d{2})?)?([T ][0-9:.]+(Z|[+-]\d{2}:?\d{2})?)?$")
@@ -184,7 +202,7 @@ def core_label(meta: dict | None) -> str | None:
 
 
 def network_label(meta: dict | None) -> str | None:
-    """The node network with its designation, e.g. "Yaob Origin N119M". Never a parameter count."""
+    """The node network with its designation, e.g. "N119M". Never a parameter count."""
     mpn = ((meta or {}).get("identity") or {}).get("mpn") or {}
     if not mpn.get("name"):
         return None

@@ -1,6 +1,24 @@
-# Yaob Origin in Semechka (0.12.4, 0.12.5)
+# Yaob in Semechka
 
-Yaob Origin is Fylume's hybrid system: a Qwen3.5-4B neural core plus the "Yaob Origin" Modular Persistent Network
+## Official products (2026-11-24)
+
+Semechka offers exactly two Yaob models, and only while the runtime serves them (the runtime's `/v1/models` decides):
+
+| Display name | API id | Runtime |
+| --- | --- | --- |
+| `Yaob N10K-C4B` | `yaob-n10k-c4b` | `yaob-next.service`, port 8842 |
+| `Yaob N119M-C4B` | `yaob-n119m-c4b` | `yaob-mpn14b.service`, port 8843 |
+
+Older ids are accepted as hidden aliases (`yaob.LEGACY_IDS`) and are never listed or displayed. The retired original
+N10K (`yaob-n10k`) is not offered anywhere; migration 13 moves the history of its conversations to `yaob-n10k-c4b`.
+The sections below describe the release that introduced the Yaob integration (0.12.4, 0.12.5); the ids they mention
+are the ones that release used.
+
+---
+
+## Integration history: 0.12.4 and 0.12.5
+
+Yaob Origin is Fylume's hybrid system: a Qwen3.5-4B neural core plus the "Yaob N119M-C4B" Modular Persistent Network
 (node network, designation N119M at 119,176,878 nodes). This release lets Semechka show it under the name the server
 reports at run time, offer its live web search in the chat, and keep the documents a reply cites. The interface
 contract is `yaob-origin/1` (Yaob repository, `docs/origin/CONTRACT.md`, sections 1 to 5). Every other model and
@@ -42,7 +60,7 @@ has `"web_search": true`; the person's choice is the account preference `PATCH /
 - **Inline markers**: `[n]` becomes a small link to source n only when source n exists; any other marker, and
   anything in code or an existing link, is left as text. Built with DOM nodes, http(s) only.
 - **Names**: the picker label is the model's alias, which follows the runtime display name (see sync above).
-  With technical visibility the picker's detailed view says "Core: Qwen3.5-4B · Network: Yaob Origin N119M", and the
+  With technical visibility the picker's detailed view says "Core: Qwen3.5-4B · Network: Yaob N119M-C4B", and the
   technical drawer lists Core and Network as separate rows. Node counts are never shown as parameters.
 - The source list and inline links follow the existing "Source and tool indicators" setting (`ui.tool_indicators`).
 - Exports (Markdown and JSON) carry the cited sources.
@@ -52,8 +70,8 @@ has `"web_search": true`; the person's choice is the account preference `PATCH /
 - Backend: `backend/tests/test_yaob_origin.py` (17 tests) against `backend/tests/fake_yaob.py`, a double that sends
   exactly the contract's chunks (also runnable on its own: `cd backend && ../.venv/bin/python -m tests.fake_yaob --port 8899`).
 - Web: `web/src/lib/chat/web.test.ts` (`pnpm test`).
-- Browser: `web/shots-yaob-origin.mjs` and `web/shots-yaob-details.mjs` against a dev instance; screenshots in
-  `docs/evidence/yaob-origin/` (1440 x 900 and 390 x 844, light and dark).
+- Browser: `web/shots-yaob.mjs` and `web/shots-yaob-details.mjs` against a dev instance; screenshots in
+  `docs/evidence/yaob/` (1440 x 900 and 390 x 844, light and dark).
 
 Development setup used for the evidence:
 

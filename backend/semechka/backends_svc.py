@@ -42,8 +42,16 @@ async def sync_models(session_factory, st, backend_id: str) -> dict:
         if b is None:
             raise AdapterError("Unknown backend.", status=404)
         ad = adapter_for(b, st)
-    found = await ad.discover()
-    health = await ad.health()
+    try:
+        found = await ad.discover()
+        health = await ad.health()
+    except AdapterError:
+        if b.adapter == "yaob":  # the runtime is not reachable or serves no official release: nothing is offered
+            with session_factory() as s:
+                for m in s.execute(select(Model).where(Model.backend_id == backend_id)).scalars():
+                    m.available = False
+                s.commit()
+        raise
     with session_factory() as s:
         b = s.get(Backend, backend_id)
         b.options = {**(b.options or {}), "version": health.get("version"), "last_seen": time.time()}
@@ -74,17 +82,22 @@ async def sync_models(session_factory, st, backend_id: str) -> dict:
                             capabilities=d.capabilities, meta=meta, enabled=False))
                 added += 1
             else:
-                seen.add(m.real_id)
+                old_rid = m.real_id
+                if b.adapter == "yaob" and m.real_id != d.real_id and d.real_id not in existing:
+                    m.real_id = d.real_id  # the runtime now serves this product under its official id
+                seen.update({old_rid, m.real_id})
                 # Preserve merged_ids and peer alias ids for seamless historical resolution.
                 old_meta = m.meta or {}
                 if old_meta.get("merged_ids"):
                     meta["merged_ids"] = list(dict.fromkeys(old_meta["merged_ids"]))
-                if b.adapter == "yaob" and m.real_id != d.real_id:
-                    meta["legacy_ids"] = sorted(set([*(meta.get("legacy_ids") or []), d.real_id, m.real_id]) - {m.real_id})
+                if b.adapter == "yaob" and old_rid != d.real_id:
+                    meta["legacy_ids"] = sorted(set([*(meta.get("legacy_ids") or []), d.real_id, old_rid]) - {d.real_id})
                 # An alias that still equals the runtime name reported last time follows the new one (a node network
                 # that grew from N119M to N120M); an alias an administrator typed is left alone.
                 before = old_meta.get("display_name") if old_meta.get("identity") else None
                 if runtime_name and before and m.alias == before and runtime_name != before:
+                    m.alias = runtime_name
+                if runtime_name and b.adapter == "yaob" and m.alias in yaob.LEGACY_DISPLAY_NAMES:
                     m.alias = runtime_name
                 # Replaced, not merged: a value the backend stopped reporting must not linger. A hand-registered
                 # model the backend now lists becomes an ordinary discovered one.

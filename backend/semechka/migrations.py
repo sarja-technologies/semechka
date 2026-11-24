@@ -514,6 +514,215 @@ def _down_12(conn: Connection, _c: Ctx) -> None:
         drop_column_if_present(conn, "media_jobs", col)
 
 
+# ---- 13: official Yaob product names (2026-11-24) ----------------------------------------------------------------
+# Renames the Yaob rows to their official ids (yaob-n10k-c4b, yaob-n119m-c4b) and moves the history of the retired
+# original N10K (`yaob-n10k`) to its successor. Every row it changes is recorded in one snapshot (setting
+# `yaob.migration13`), so `down` restores the exact previous state. Old ids stay readable through yaob.LEGACY_IDS.
+_YAOB13_KEY = "yaob.migration13"
+
+
+def _rowsd(conn: Connection, sql: str, params: dict | None = None) -> list[dict]:
+    return [dict(r) for r in conn.execute(text(sql), params or {}).mappings().all()]
+
+
+def _jobj(v):
+    return json.loads(v) if isinstance(v, str) else dict(v or {})
+
+
+def _insert_row(conn: Connection, table: str, row: dict) -> None:
+    cols = list(row)
+    conn.execute(text(f'INSERT INTO "{table}" ({", ".join(chr(34) + c + chr(34) for c in cols)}) '
+                      f'VALUES ({", ".join(":" + c for c in cols)})'), row)
+
+
+def _model_id_tables(conn: Connection) -> list[tuple[str, list[str]]]:
+    insp = inspect(conn)
+    out = []
+    for t in insp.get_table_names():
+        if "model_id" in {c["name"] for c in insp.get_columns(t)}:
+            out.append((t, list(insp.get_pk_constraint(t).get("constrained_columns") or [])))
+    return out
+
+
+def _remap_model_refs(conn: Connection, snap: dict, old: str, new: str) -> None:
+    """Point every `model_id` reference from `old` to `new`. Rows that would collide with an existing `new` row are
+    deleted (recorded in full); everything else is updated in place (recorded by key)."""
+    for t, pk in _model_id_tables(conn):
+        if not pk:
+            continue
+        for row in _rowsd(conn, f'select * from "{t}" where model_id=:o', {"o": old}):
+            key = {c: row[c] for c in pk}
+            if "model_id" in pk:
+                clash = dict(key, model_id=new)
+                where = " and ".join(f'"{c}"=:{c}' for c in clash)
+                if conn.execute(text(f'select 1 from "{t}" where {where}'), clash).fetchone():
+                    conn.execute(text(f'delete from "{t}" where {" and ".join(f"{chr(34)}{c}{chr(34)}=:{c}" for c in pk)}'), key)
+                    snap["refs"].append({"op": "row", "t": t, "row": row})
+                    continue
+            where = " and ".join(f'"{c}"=:{c}' for c in key)
+            conn.execute(text(f'update "{t}" set model_id=:n where {where}'), {**key, "n": new})
+            snap["refs"].append({"op": "upd", "t": t, "key": key, "old": old, "new": new})
+
+
+def _up_13(conn: Connection, _c: Ctx) -> None:
+    from .adapters import yaob
+
+    snap = _setting(conn, _YAOB13_KEY) or {"backends": [], "options": {}, "models": [], "grants": [], "refs": [],
+                                             "settings": [], "prefs": [], "messages": []}
+    yaob_backends = _rowsd(conn, "select * from backends where adapter='yaob'")
+    if not yaob_backends:
+        return  # no Yaob runtime was ever configured here: nothing to rename
+    for b in yaob_backends:
+        snap["options"].setdefault(b["id"], b["options"] if isinstance(b["options"], str) else json.dumps(b["options"]))
+
+    # 1. Rename legacy rows in place (or merge into an official row already on the same backend).
+    for m in _rowsd(conn, "select m.* from models m join backends b on b.id=m.backend_id where b.adapter='yaob' "
+                          "order by m.id"):
+        canon = yaob.official_id(m["real_id"])
+        if canon is None or m["real_id"] == canon:
+            continue
+        dup = conn.execute(text("select id from models where backend_id=:b and real_id=:r"),
+                           {"b": m["backend_id"], "r": canon}).fetchone()
+        if dup:
+            _retire_model_row(conn, snap, m, dup[0])
+            continue
+        meta = _jobj(m["meta"])
+        snap["models"].append({"op": "rename", "id": m["id"], "real_id": m["real_id"], "alias": m["alias"],
+                               "meta": m["meta"] if isinstance(m["meta"], str) else json.dumps(m["meta"])})
+        legacy = set(meta.get("legacy_ids") or []) | {m["real_id"]}
+        legacy |= set(yaob.legacy_ids_for(canon))
+        legacy.discard(canon)
+        meta.update({"canonical_id": canon, "display_name": yaob.official_display(canon),
+                     "legacy_ids": sorted(legacy)})
+        alias = yaob.official_display(canon) if m["alias"] in yaob.LEGACY_DISPLAY_NAMES else m["alias"]
+        conn.execute(text("update models set real_id=:r, alias=:a, meta=:j where id=:i"),
+                     {"r": canon, "a": alias, "j": json.dumps(meta), "i": m["id"]})
+
+    # 2. Backend options: the configured primary model becomes the official id.
+    for b in _rowsd(conn, "select * from backends where adapter='yaob'"):
+        opts = _jobj(b["options"])
+        pm = yaob.official_id(opts.get("primary_model"))
+        if pm and pm != opts.get("primary_model"):
+            opts["primary_model"] = pm
+            conn.execute(text("update backends set options=:o where id=:i"), {"o": json.dumps(opts), "i": b["id"]})
+
+    # 3. The retired original N10K (exactly `yaob-n10k`) is removed; its history continues on yaob-n10k-c4b.
+    for r in _rowsd(conn, "select * from models where real_id=:r", {"r": "yaob-n10k"}):
+        succ = conn.execute(text("select m.id from models m join backends b on b.id=m.backend_id "
+                                 "where b.adapter='yaob' and m.real_id='yaob-n10k-c4b' "
+                                 "order by m.enabled desc, m.available desc limit 1")).fetchone()
+        if succ is None:  # nothing to move the history to yet: keep the row, hidden and unavailable
+            snap["models"].append({"op": "hide", "id": r["id"], "hidden": r["hidden"], "enabled": r["enabled"],
+                                   "available": r["available"]})
+            conn.execute(text("update models set hidden=1, enabled=0, available=0 where id=:i"), {"i": r["id"]})
+            continue
+        _retire_model_row(conn, snap, r, succ[0], retire_backend_if_empty=True)
+
+    _rewrite_message_stats(conn, snap)
+    _put_setting(conn, _YAOB13_KEY, snap)
+
+
+def _retire_model_row(conn: Connection, snap: dict, m: dict, target: str, retire_backend_if_empty: bool = False) -> None:
+    """Move every reference from model row `m` to row `target`, then delete `m` (with its grants), keeping full copies."""
+    from .adapters import yaob
+
+    for g in _rowsd(conn, "select * from model_grants where model_id=:i", {"i": m["id"]}):
+        snap["grants"].append(g)
+    conn.execute(text("delete from model_grants where model_id=:i"), {"i": m["id"]})
+    _remap_model_refs(conn, snap, m["id"], target)
+    # Conversations, settings and favourites that name the row by its id.
+    for sv in _rowsd(conn, "select key, scope_type, scope_id, value from setting_values where key like 'models.default.%'"):
+        val = sv["value"]
+        obj = _jobj(val) if isinstance(val, str) else dict(val or {})
+        if obj.get("v") == m["id"]:
+            snap["settings"].append({"key": sv["key"], "scope_type": sv["scope_type"], "scope_id": sv["scope_id"],
+                                     "value": val if isinstance(val, str) else json.dumps(val)})
+            conn.execute(text("update setting_values set value=:v where key=:k and scope_type=:t and scope_id=:i"),
+                         {"v": json.dumps({**obj, "v": target}), "k": sv["key"], "t": sv["scope_type"], "i": sv["scope_id"]})
+    for u in _rowsd(conn, "select id, prefs from users"):
+        prefs = _jobj(u["prefs"])
+        favs = prefs.get("favourite_models")
+        if isinstance(favs, list) and m["id"] in favs:
+            snap["prefs"].append({"id": u["id"], "prefs": u["prefs"] if isinstance(u["prefs"], str) else json.dumps(u["prefs"])})
+            prefs["favourite_models"] = list(dict.fromkeys(target if x == m["id"] else x for x in favs))
+            conn.execute(text("update users set prefs=:p where id=:i"), {"p": json.dumps(prefs), "i": u["id"]})
+    snap["models"].append({"op": "row", "row": {k: (v if not isinstance(v, bytes) else v.decode()) for k, v in m.items()}})
+    conn.execute(text("delete from models where id=:i"), {"i": m["id"]})
+    if retire_backend_if_empty:
+        bid = m["backend_id"]
+        left = conn.execute(text("select count(*) from models where backend_id=:b"), {"b": bid}).scalar()
+        if not left:
+            brow = _rowsd(conn, "select * from backends where id=:b", {"b": bid})[0]
+            snap["backends"].append(brow)
+            base = (brow["base_url"] or "").rstrip("/")
+            base = base[:-3] if base.endswith("/v1") else base
+            for other in _rowsd(conn, "select id, options from backends where adapter='yaob' and id!=:b", {"b": bid}):
+                opts = _jobj(other["options"])
+                peers = opts.get("peer_yaob_urls")
+                if isinstance(peers, list) and base in [p.rstrip("/") for p in peers]:
+                    opts["peer_yaob_urls"] = [p for p in peers if p.rstrip("/") != base]
+                    conn.execute(text("update backends set options=:o where id=:i"), {"o": json.dumps(opts), "i": other["id"]})
+            conn.execute(text("delete from backends where id=:b"), {"b": bid})
+
+
+def _rewrite_message_stats(conn: Connection, snap: dict) -> None:
+    """Message statistics name the runtime id that answered (`model_real_id`): the official id now; the old one is kept."""
+    from .adapters import yaob
+
+    for msg in _rowsd(conn, "select id, stats from messages where stats like '%model_real_id%'"):
+        st = _jobj(msg["stats"])
+        old = st.get("model_real_id")
+        new_rid = yaob.official_id(old) or yaob.RETIRED_IDS.get(old)
+        if new_rid and new_rid != old:
+            snap["messages"].append({"id": msg["id"], "stats": msg["stats"] if isinstance(msg["stats"], str) else json.dumps(msg["stats"])})
+            st["model_real_id"] = new_rid
+            conn.execute(text("update messages set stats=:s where id=:i"), {"s": json.dumps(st), "i": msg["id"]})
+
+
+def _down_13(conn: Connection, _c: Ctx) -> None:
+    snap = _setting(conn, _YAOB13_KEY)
+    if not snap:
+        return
+    for rec in snap["messages"]:
+        conn.execute(text("update messages set stats=:s where id=:i"), {"s": rec["stats"], "i": rec["id"]})
+    for rec in snap["settings"]:
+        conn.execute(text("update setting_values set value=:v where key=:k and scope_type=:t and scope_id=:i"),
+                     {"v": rec["value"], "k": rec["key"], "t": rec["scope_type"], "i": rec["scope_id"]})
+    for rec in snap["prefs"]:
+        conn.execute(text("update users set prefs=:p where id=:i"), {"p": rec["prefs"], "i": rec["id"]})
+    for b in snap["backends"]:
+        if not conn.execute(text("select 1 from backends where id=:i"), {"i": b["id"]}).fetchone():
+            _insert_row(conn, "backends", b)
+    for bid, opts in snap["options"].items():
+        if conn.execute(text("select 1 from backends where id=:i"), {"i": bid}).fetchone():
+            conn.execute(text("update backends set options=:o where id=:i"), {"o": opts, "i": bid})
+    for rec in snap["models"]:
+        if rec["op"] == "row":
+            if not conn.execute(text("select 1 from models where id=:i"), {"i": rec["row"]["id"]}).fetchone():
+                _insert_row(conn, "models", rec["row"])
+        elif rec["op"] == "rename":
+            conn.execute(text("update models set real_id=:r, alias=:a, meta=:j where id=:i"),
+                         {"r": rec["real_id"], "a": rec["alias"], "j": rec["meta"], "i": rec["id"]})
+        elif rec["op"] == "hide":
+            conn.execute(text("update models set hidden=:h, enabled=:e, available=:v where id=:i"),
+                         {"h": rec["hidden"], "e": rec["enabled"], "v": rec["available"], "i": rec["id"]})
+    for g in snap["grants"]:
+        if not conn.execute(text("select 1 from model_grants where id=:i"), {"i": g["id"]}).fetchone():
+            _insert_row(conn, "model_grants", g)
+    for ref in reversed(snap["refs"]):
+        if ref["op"] == "row":
+            row, t = ref["row"], ref["t"]
+            pk = inspect(conn).get_pk_constraint(t).get("constrained_columns") or []
+            if not conn.execute(text(f'select 1 from "{t}" where ' + " and ".join(f'"{c}"=:{c}' for c in pk)),
+                                {c: row[c] for c in pk}).fetchone():
+                _insert_row(conn, t, row)
+        else:
+            where = " and ".join(f'"{c}"=:{c}' for c in ref["key"])
+            conn.execute(text(f'update "{ref["t"]}" set model_id=:o where {where} and model_id=:n'),
+                         {**ref["key"], "o": ref["old"], "n": ref["new"]})
+    conn.execute(text("delete from setting_values where key=:k"), {"k": _YAOB13_KEY})
+
+
 # version -> step. Version 1 is the 0.1.0/0.2.0 schema and needs no step.
 MIGRATIONS: dict[int, Step] = {
     2: Step("0.3.0: pinned conversations, folders, message kinds, attachments, media in conversations", _up_2, _down_2),
@@ -530,6 +739,7 @@ MIGRATIONS: dict[int, Step] = {
     10: Step("0.5.0: cloud agents, durable run steps and agent memory", _up_10, _down_10),
     11: Step("0.6.0: Work Mode (sessions, timeline, artifacts, skills; Work agent kind, run-to-session link)", _up_11, _down_11),
     12: Step("0.15.0: shared server-side media queue (ordering, project association, origin, retry lineage, persisted dispatch payload)", _up_12, _down_12),
+    13: Step("0.20.1: official Yaob product ids (Yaob N10K-C4B, Yaob N119M-C4B); the retired Yaob N10K history moves to its successor", _up_13, _down_13),
 }
 
 SCHEMA_VERSION = max([1, *MIGRATIONS])

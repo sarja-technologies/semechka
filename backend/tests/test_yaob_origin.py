@@ -26,13 +26,13 @@ def yaob_url():
 def origin(owner, yaob_url):
     """The owner's install with a Yaob Origin backend added, synced, and its legacy id enabled for owners."""
     fake_yaob.reset()
-    b = owner.post("/api/admin/backends", json={"name": "Yaob C4B + MPN-14B 0.2.1", "adapter": "openai_compat",
+    b = owner.post("/api/admin/backends", json={"name": "Yaob N119M-C4B (test)", "adapter": "openai_compat",
                                                 "base_url": yaob_url, "external": False})
     assert b.status_code == 200, b.text
     bid = b.json()["id"]
     assert owner.post(f"/api/admin/backends/{bid}/sync").status_code == 200
     rows = owner.get("/api/admin/models", params={"backend": bid}).json()["items"]
-    m = next(r for r in rows if r["real_id"] == "yaob-c4b-mpn14b")
+    m = next(r for r in rows if r["real_id"] == "yaob-n119m-c4b")
     assert owner.patch(f"/api/admin/models/{m['id']}", json={"enabled": True}).status_code == 200
     owner.put(f"/api/admin/models/{m['id']}/grants", json={"grants": [{"subject_type": "role", "subject_id": "owner", "effect": "allow"}]})
     owner.backend_id, owner.yaob_model = bid, m["id"]
@@ -83,9 +83,9 @@ def test_status_and_provenance_are_checked():
 
 
 def test_identity_keeps_core_parameters_and_network_nodes_apart():
-    meta = yaob.discovered_meta({"id": "yaob-origin", "name": "Yaob Origin N119M", "yaob": fake_yaob.identity()})
+    meta = yaob.discovered_meta({"id": "yaob-n119m-c4b", "name": "Yaob N119M-C4B", "yaob": fake_yaob.identity()})
     ident = meta["identity"]
-    assert meta["display_name"] == "Yaob Origin N119M" and meta["capabilities"] == ["mpn", "procedures", "web_search", "vision"]
+    assert meta["display_name"] == "Yaob N119M-C4B" and meta["capabilities"] == ["mpn", "procedures", "web_search", "vision"]
     assert ident["core"]["parameters"] == 4659865088 and ident["mpn"]["nodes"] == 119176878
     assert "parameters" not in ident["mpn"] and "nodes" not in ident["core"]
     assert yaob.core_label(meta) == "Qwen3.5-4B" and yaob.network_label(meta) == "Yaob Origin N119M"
@@ -98,8 +98,8 @@ def test_identity_keeps_core_parameters_and_network_nodes_apart():
 # ---- adapter against a real HTTP stream ------------------------------------------------------------------------
 async def test_adapter_discovers_runtime_identity(yaob_url):
     found = {d.real_id: d for d in await OpenAICompatAdapter(yaob_url).discover()}
-    d = found["yaob-c4b-mpn14b"]
-    assert d.meta["display_name"] == "Yaob Origin N119M" and d.meta["owned_by"] == "fylume"
+    d = found["yaob-n119m-c4b"]
+    assert d.meta["display_name"] == "Yaob N119M-C4B" and d.meta["owned_by"] == "fylume"
     assert "web_search" in d.meta["capabilities"] and d.meta["identity"]["mpn"]["designation"] == "N119M"
     assert d.capabilities == ["chat"]  # access decisions are untouched by the identity record
 
@@ -107,7 +107,7 @@ async def test_adapter_discovers_runtime_identity(yaob_url):
 async def test_adapter_streams_status_sources_and_provenance(yaob_url):
     fake_yaob.reset()
     ad = OpenAICompatAdapter(yaob_url)
-    evs = [e async for e in ad.chat_stream("yaob-origin", [{"role": "user", "content": "latest news"}], {"web_search": "on"})]
+    evs = [e async for e in ad.chat_stream("yaob-n119m-c4b", [{"role": "user", "content": "latest news"}], {"web_search": "on"})]
     assert fake_yaob.REQUESTS[-1]["web_search"] == "on"
     kinds = [e["type"] for e in evs]
     assert kinds[:3] == ["status", "status", "sources"] and kinds[-1] == "done"
@@ -130,7 +130,7 @@ async def test_adapter_ignores_malformed_yaob_chunks(yaob_url):
         {"choices": [], "yaob": {"provenance": {"id": 5}}},
         {"choices": [{"delta": {"content": "still here"}}]},
         {"choices": [{"delta": {}, "finish_reason": "stop"}]}])
-    evs = [e async for e in OpenAICompatAdapter(yaob_url).chat_stream("yaob-origin", [{"role": "user", "content": "x"}], {})]
+    evs = [e async for e in OpenAICompatAdapter(yaob_url).chat_stream("yaob-n119m-c4b", [{"role": "user", "content": "x"}], {})]
     assert "web_search" not in fake_yaob.REQUESTS[-1]  # not set by the caller: not sent
     assert evs == [{"type": "sources", "sources": []}, {"type": "delta", "content": "still here", "reasoning": ""},
                    {"type": "done", "finish_reason": "stop", "usage": None, "timings": None}]
@@ -143,7 +143,7 @@ async def test_reply_speed_comes_from_the_server_timing(yaob_url):
         {"choices": [{"delta": {"content": "Spain won 1-0."}}]},
         {"choices": [{"delta": {}, "finish_reason": "stop"}], "yaob": {"timing": {"ttft_ms": 15280.0, "tokens_per_s": 14.8}}},
         {"choices": [], "usage": {"prompt_tokens": 3318, "completion_tokens": 83}}])
-    evs = [e async for e in OpenAICompatAdapter(yaob_url).chat_stream("yaob-origin", [{"role": "user", "content": "x"}], {})]
+    evs = [e async for e in OpenAICompatAdapter(yaob_url).chat_stream("yaob-n119m-c4b", [{"role": "user", "content": "x"}], {})]
     assert evs[-1]["timings"] == {"predicted_per_second": 14.8}
     assert yaob.generation_speed({"timing": {"tokens_per_s": True}}) is None and yaob.generation_speed({"timing": "x"}) is None
 
@@ -167,16 +167,16 @@ def test_picker_label_comes_from_the_runtime_name_and_follows_it(origin, st):
         s.get(Model, origin.yaob_model).alias = s.get(Model, origin.yaob_model).meta["display_name"]
     cat = origin.get("/api/models/catalog", params={"operation": "text"}).json()
     row = next(m for m in cat["models"] if m["id"] == origin.yaob_model)
-    assert row["label"] == "Yaob Origin N119M" and row["web_search"] is True
+    assert row["label"] == "Yaob N119M-C4B" and row["web_search"] is True
     assert row["details"]["core"] == "Qwen3.5-4B" and row["details"]["network"] == "Yaob Origin N119M"
     assert "parameters" not in row["details"]  # 119 M nodes are not parameters, and no combined size is invented
     plain = next(m for m in cat["models"] if m["id"] == origin.plain_model)
     assert "web_search" not in plain and "core" not in plain["details"] and "network" not in plain["details"]
-    # the node network grows: an alias that was the runtime name follows it ...
+    # the generic OpenAI-compatible adapter keeps the runtime's own name: an alias that was the runtime name follows it ...
     fake_yaob.NODES["n"] = 120_400_000
     assert origin.post(f"/api/admin/backends/{origin.backend_id}/sync").status_code == 200
     with st.db.session() as s:
-        assert s.get(Model, origin.yaob_model).alias == "Yaob Origin N120M"
+        assert s.get(Model, origin.yaob_model).alias == "Yaob N120M-C4B"
     # ... while a name an administrator chose is kept
     origin.patch(f"/api/admin/catalog/models/{origin.yaob_model}", json={"alias": "Our research assistant"})
     fake_yaob.NODES["n"] = 121_000_000
@@ -185,11 +185,11 @@ def test_picker_label_comes_from_the_runtime_name_and_follows_it(origin, st):
         assert s.get(Model, origin.yaob_model).alias == "Our research assistant"
 
 
-def test_a_new_row_never_repeats_a_name_already_shown(origin, st):
-    """The fake lists yaob-origin first, so it takes the runtime name; the legacy row added next keeps its identifier."""
+def test_the_runtime_lists_one_official_row_under_its_official_name(origin, st):
+    """The fake lists yaob-n119m-c4b only: one row, named with the product name, and the legacy ids are not rows."""
     with st.db.session() as s:
         rows = {m.real_id: m.alias for m in s.execute(select(Model).where(Model.backend_id == origin.backend_id)).scalars()}
-    assert rows == {"yaob-origin": "Yaob Origin N119M", "yaob-c4b-mpn14b": "yaob-c4b-mpn14b"}
+    assert rows == {"yaob-n119m-c4b": "Yaob N119M-C4B"}
 
 
 # ---- chat: mode gating, events, persistence ------------------------------------------------------------------------

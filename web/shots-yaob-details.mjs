@@ -2,7 +2,7 @@
 import { chromium } from '@playwright/test';
 import path from 'node:path';
 const BASE = process.argv[2] ?? 'http://127.0.0.1:5173', PW = process.argv[3] ?? 'dev passphrase 2026 yaob';
-const OUT = path.resolve('../docs/evidence/yaob-origin');
+const OUT = path.resolve('../docs/evidence/yaob');
 const browser = await chromium.launch({ channel: 'chrome', headless: true });
 const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
 const page = await ctx.newPage();
@@ -12,7 +12,7 @@ await ctx.request.patch(`${BASE}/api/me`, { data: { theme: 'light', show_tech: t
 await page.goto(`${BASE}/chat`);
 await page.locator('#msg').waitFor();
 await page.locator('.mc .trigger').first().click();
-const opt = page.getByRole('option', { name: /^Yaob Origin N119M/ }).first();
+const opt = page.getByRole('option', { name: /^Yaob N119M-C4B/ }).first();
 await opt.waitFor();
 const t = await opt.innerText();
 console.log('picker row:', t.replace(/\s+/g, ' '));

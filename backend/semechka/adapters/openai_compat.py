@@ -65,7 +65,7 @@ class OpenAICompatAdapter(Adapter):
             if m.get("max_model_len"):  # vLLM
                 meta["context"] = int(m["max_model_len"])
             meta["owned_by"] = m.get("owned_by") or None
-            # Yaob systems (docs/YAOB_ORIGIN.md): the runtime display name and identity record. Absent elsewhere.
+            # Yaob systems (docs/YAOB.md): the runtime display name and identity record. Absent elsewhere.
             meta.update(yaob.discovered_meta(m))
             meta = {k: v for k, v in meta.items() if v is not None}
             out.append(DiscoveredModel(real_id=m["id"], capabilities=["chat"], meta=meta,

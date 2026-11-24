@@ -1,7 +1,7 @@
 """Reusable standalone Yaob model adapter (cognitive core + Modular Persistent Network).
 
-Every Yaob release (Yaob Origin N119M, Yaob Next N10K-C4B, Yaob N10K, and future releases) is treated as a complete,
-independently selectable AI model in Semechka:
+Every official Yaob release (Yaob N119M-C4B, Yaob N10K-C4B; see yaob.OFFICIAL_RELEASES) is treated as a complete,
+independently selectable AI model in Semechka. A runtime serving anything else, or nothing, offers no model:
 
   * resolves the Yaob release manifest (when configured) and live backend `/status` + `/v1/models`
   * checks backend health and automatically starts the managed systemd user service if stopped/crashed
@@ -115,11 +115,11 @@ def _requires_mpn(model: str | None) -> bool:
 def _requires_origin_mpn(model: str | None) -> bool:
     if not model:
         return False
-    return model in ("yaob-origin", "yaob-c4b-mpn14b", "yaob-origin-rag")
+    return yaob.official_id(model) == "yaob-n119m-c4b"
 
 
 def _extract_components(st: dict | None, model: str | None = None) -> dict:
-    """Normalise component readiness across Yaob Origin, Yaob Next, and MPN Studio runtimes."""
+    """Normalise component readiness across the official Yaob runtimes (N10K-C4B and N119M-C4B)."""
     if not isinstance(st, dict):
         return {"backend": False, "core": False, "encoder": False, "mpn": False,
                 "loading": False, "ready": False, "error": None}
@@ -498,12 +498,10 @@ class YaobAdapter(Adapter):
         chosen, legacy_ids = yaob.select_canonical_release(rows, status=st, primary_model=self.options.get("primary_model"))
         if chosen is None:
             return []
-        canonical_id = chosen["id"]
-        # If an operator configured an explicit primary_model id (e.g. legacy id yaob-c4b-mpn14b kept for existing rows),
-        # keep it as real_id and record the peer canonical id in legacy_ids so nothing duplicates.
-        pref = self.options.get("primary_model")
-        real_id = pref if isinstance(pref, str) and pref in (canonical_id, *legacy_ids) else canonical_id
-        all_aliases = sorted(set(x for x in (canonical_id, *legacy_ids) if x != real_id))
+        # The stored id is always the official API id; the runtime's own id (or a legacy alias) is kept as an alias.
+        canonical_id = yaob.official_id(chosen["id"])
+        real_id = canonical_id
+        all_aliases = sorted(set(x for x in (chosen["id"], *legacy_ids) if x != real_id))
 
         m = chosen
         meta: dict = {"yaob": True, "runtime": "yaob", "canonical_id": canonical_id}
@@ -527,8 +525,7 @@ class YaobAdapter(Adapter):
         if st and st.get("version"):
             meta["yaob_version"] = st["version"]
         meta.update(yaob.discovered_meta(m))
-        if not meta.get("display_name") and isinstance(m.get("name"), str):
-            meta["display_name"] = m["name"]
+        meta["display_name"] = yaob.official_display(canonical_id)  # the product name, whatever the runtime calls itself
         caps = ["chat"]
         if "vision" in (meta.get("capabilities") or []):
             caps.append("vision")
