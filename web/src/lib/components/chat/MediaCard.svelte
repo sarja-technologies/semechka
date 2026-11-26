@@ -6,6 +6,8 @@
   import { toast } from '$lib/toast.svelte';
   import Icon from '$lib/components/Icon.svelte';
   import { openViewer } from '$lib/media/viewer.svelte';
+  import { app } from '$lib/session.svelte';
+  import ImageUpscale from '$lib/components/media/ImageUpscale.svelte';
   import { STAGES, howMade, stageOf, variantsOf, type Variant } from '$lib/media/resolution';
 
   let { job: initial, kind, onchange, onuse, large = false }: { job: any; kind: 'image' | 'video'; onchange?: (job: any) => void; onuse?: (asset: any) => void; large?: boolean } = $props();
@@ -58,14 +60,18 @@
       stepStr, p.guidance != null ? `guidance ${p.guidance}` : null, a.seed != null && a.seed >= 0 ? `seed ${a.seed}` : p.seed != null && p.seed >= 0 ? `seed ${p.seed}` : null].filter(Boolean).join(' · ');
   }
   // a job made with a quality choice: the file asked for, the optional 2K copy and the original, one shown at a time
-  const vs = $derived(variantsOf(job?.assets));
+  // quality variants (a 2K copy, the original beside the final file) exist only for videos; a picture is the file the model made
+  const vs = $derived(variantsOf(kind === 'video' ? job?.assets : []));
   const choices = $derived(vs.tagged ? ([vs.final && { id: 'final', a: vs.final }, vs.twok && { id: 'enhanced_2k', a: vs.twok }, vs.original && vs.original !== vs.final && { id: 'original', a: vs.original }].filter(Boolean) as { id: Variant; a: any }[]) : []);
   let picked = $state<Variant>('final');
+  // making a finished picture larger is its own action, offered where the person can use it (Imajutsu's upscale routes) and only for a saved picture
+  const canUpscale = $derived(kind === 'image' && !!app.me?.ui?.operations?.imajutsu?.enabled);
+  let upscaling = $state<string | null>(null);
   const shown = $derived(vs.tagged ? [choices.find((c) => c.id === picked)?.a ?? vs.final].filter(Boolean) : (job?.assets ?? []));
   const stage = $derived(stageOf(job));
   const enhancing = $derived(active && (stage === 'enhancing' || stage === 'interpolating' || stage === 'encoding' || stage === 'finalizing'));
   const wants = $derived(
-    !!job?.params?.res &&
+    kind === 'video' && !!job?.params?.res &&
       (job.params.res.enhance_2k ||
         (job.params.res.output_fps && job.params.res.output_fps > 24) ||
         (job.params.res.plan?.scaling && !['exact', 'trim', 'fit'].includes(job.params.res.plan.scaling)))
@@ -136,10 +142,12 @@
           <span class="acts">
             <a class="btn ghost sm" href={dl(a)} download><Icon name="download" size={14} /> Download</a>
             {#if onuse && a.saved}<button class="btn ghost sm" onclick={() => onuse?.(a)}><Icon name="edit" size={14} /> Use as source</button>{/if}
+            {#if canUpscale && a.saved && a.width && a.height}<button class="btn ghost sm" aria-expanded={upscaling === a.id} onclick={() => (upscaling = upscaling === a.id ? null : a.id)} data-testid="image-upscale-open"><Icon name="zoomin" size={14} /> Upscale</button>{/if}
           </span>
           {#if !a.saved && a.expires_at}<span class="tiny muted">Not saved: available for about {mins(a.expires_at)} more minute{mins(a.expires_at) === 1 ? '' : 's'}. Download it to keep it.</span>{/if}
         </figcaption>
       </figure>
+      {#if upscaling === a.id}<ImageUpscale asset={a} onclose={() => (upscaling = null)} />{/if}
     {/each}
   </div>
 {/if}

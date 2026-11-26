@@ -218,6 +218,7 @@ class UpscaleIn(BaseModel):
     height: int
     name: str | None = Field(default=None, max_length=120)
     engine: str = Field(default="lanczos", max_length=20)   # lanczos (no AI) | seedvr2 | esrgan (AI, on the Spark's GPU)
+    sharpen: bool = False                                    # plain scaling only: add a light unsharp mask. Off unless the person asks for it
 
 
 class KeepOutsideIn(BaseModel):
@@ -259,7 +260,7 @@ async def upscale_engines(ctx: Ctx = Depends(current)):
     from .. import opensfield_upscale as osf
     caps = await osf.capabilities()
     out = [{"id": "lanczos", "label": plan_mod.UPSCALE_ENGINES["lanczos"], "ai": False, "ready": True, "reason": None,
-            "note": "Scaled with Lanczos and a light sharpening. No new detail is added: this is not AI.", "max_pixels": plan_mod.MAX_OUT_PIXELS, "max_edge": plan_mod.MAX_OUT}]
+            "note": "Scaled with Lanczos. No new detail is added: this is not AI. Sharpening is a separate switch and is off unless you turn it on.", "max_pixels": plan_mod.MAX_OUT_PIXELS, "max_edge": plan_mod.MAX_OUT}]
     for e in ("seedvr2", "esrgan"):
         i = osf.engine_info(caps, e)
         ready = bool(i and i.get("ready") and caps.get("reachable"))
@@ -272,10 +273,10 @@ async def upscale_engines(ctx: Ctx = Depends(current)):
 
 @router.post("/assets/{aid}/upscale")
 async def upscale(aid: str, body: UpscaleIn, ctx: Ctx = Depends(current)):
-    """Scale a picture (Lanczos and a light unsharp mask) to a size of the same shape. Labelled 'Scaled, no new detail'; never AI. Also scales down."""
+    """Scale a picture (Lanczos; a light unsharp mask only when ``sharpen`` is set) to a size of the same shape. Labelled 'Scaled, no new detail'; never AI. Also scales down."""
     _gated(ctx)
     try:
-        t, info = await svc.start_upscale(ctx.st, ctx.s, ctx.user, aid, body.width, body.height, body.name, body.engine)
+        t, info = await svc.start_upscale(ctx.st, ctx.s, ctx.user, aid, body.width, body.height, body.name, body.engine, body.sharpen)
     except MediaError as e:
         raise _fail(e) from e
     return {"task": t.id, "task_status": media_lib.task_out(t), **info}

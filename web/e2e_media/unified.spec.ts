@@ -15,13 +15,6 @@ test.use({ storageState: path.join(TMP, 'auth', 'owner.json'), actionTimeout: 15
 test.describe.configure({ mode: 'serial' });
 const shot = async (page: Page, name: string) => { await page.waitForTimeout(350); mkdirSync(SCREENS, { recursive: true }); return page.screenshot({ path: path.join(SCREENS, `unified-${name}.png`) }); };
 const msg = (page: Page) => page.getByLabel('Message', { exact: true });
-async function noEnhance(page: Page) {
-  const set = page.getByRole('button', { name: 'Settings', exact: true });
-  if (await page.locator('#media-settings').count() === 0) await set.click();
-  const e = page.getByLabel('Enhance to 2K');
-  if (await e.isChecked()) await e.uncheck();
-  await set.click();
-}
 
 test.beforeEach(async ({ page }) => {
   await resetEngine(page);
@@ -64,7 +57,6 @@ test('2 a picture and a video are made from the same composer and land in the sa
   await expect(page.locator('article').filter({ hasText: 'hello' }).first()).toBeVisible();
   await page.getByRole('radio', { name: 'Picture' }).click();
   await msg(page).fill('a harbour at dusk');
-  await noEnhance(page);   // a combined run leaves Enhance to 2K on for this person (the engine double has no upscaler); this test is about the composer
   await page.getByRole('button', { name: /^Make picture/ }).click();
   await expect(page.locator('.mcard img').first()).toBeVisible({ timeout: 60_000 });
   await page.getByRole('radio', { name: 'Video' }).click();

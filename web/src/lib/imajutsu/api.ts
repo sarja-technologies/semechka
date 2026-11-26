@@ -28,7 +28,8 @@ export const inspectJob = (job: string): Promise<any> => get(`/api/studio/jobs/$
 export const mediaJob = (job: string): Promise<any> => get(`/api/media/jobs/${job}`);
 export const cancelJob = (job: string) => post(`/api/media/jobs/${job}/cancel`);
 export const adjustApply = (asset: string, recipe: Recipe): Promise<{ task: string }> => post(`/api/imajutsu/assets/${asset}/adjust`, { recipe });
-export const upscale = (asset: string, width: number, height: number, engine: UpscaleEngineId = 'lanczos'): Promise<{ task: string; [k: string]: any }> => post(`/api/imajutsu/assets/${asset}/upscale`, { width, height, engine });
+/** Make a larger copy of a picture (a separate action the person starts). ``sharpen`` adds a light unsharp mask to plain scaling and is off unless asked for. */
+export const upscale = (asset: string, width: number, height: number, engine: UpscaleEngineId = 'lanczos', sharpen = false): Promise<{ task: string; [k: string]: any }> => post(`/api/imajutsu/assets/${asset}/upscale`, { width, height, engine, ...(sharpen ? { sharpen: true } : {}) });
 export type UpscaleEngineId = 'lanczos' | 'seedvr2' | 'esrgan';
 export type UpscaleEngine = { id: UpscaleEngineId; label: string; ai: boolean; ready: boolean; reason: string | null; note: string | null; max_pixels: number; max_edge: number; max_scale?: number; max_source_pixels?: number };
 /** The upscale methods and whether each can run right now (the AI ones run on the Spark's GPU). */

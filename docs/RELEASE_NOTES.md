@@ -1,5 +1,18 @@
 # Release notes
 
+## 0.21.0 (Pictures and videos are separate pipelines)
+
+No schema change. Full description: `docs/IMAGES_PIPELINE.md`.
+
+- **Images no longer carry video machinery.** The Images screen, the chat composer's Picture mode, the editor's image generator and Imajutsu used the video resolution pipeline: a Quality tier
+  (default 1080p), an "Enhance to 2K" copy and automatic AI/Lanczos enlargement of the finished picture. All of that is gone for pictures. A picture is stored exactly as the engine returned it.
+- **Separate code, not hidden controls.** `MediaStudio` was split into `ImageStudio` and `VideoStudio`; the server has a picture request (`media_image`, `POST /api/media/image-jobs`) that refuses video
+  settings and post-processing fields by name; `media_post` takes only video jobs. Videos behave as before.
+- **Only what the model supports.** Sizes (and the shapes they make) and settings (negative prompt, steps, guidance, scheduler, speed, seed) come from what the engine published for the chosen model.
+- **Upscaling is a separate, manual action** on a finished picture (Upscale on the result, or Imajutsu's Upscale). Plain scaling no longer adds a hidden sharpening step; sharpening is its own switch.
+- Imajutsu's Generate no longer starts on "1080p, 16:9": it starts on the model's own size; saved projects that carried the old choice still open (the choice is dropped).
+- Work Mode's `generate_image` no longer takes `quality`/`aspect`/`enhance_2k`; films, the queue and the chat route use the same picture validator.
+
 ## 0.14.0 (OpenJutsu Studio: Generation History, prompt composer, iPhone Photo as a model; a separate Video Editor)
 
 No schema change (11): one new table (`editor_projects`) is created by `create_all`; rolling back is reinstalling the previous wheel (the table is simply unused).

@@ -4,10 +4,6 @@
   import Icon from '$lib/components/Icon.svelte';
   import PanelCard from './PanelCard.svelte';
   import { ASPECTS, QUALITY, fmtDims, fmtMb, fmtSecs } from '$lib/imajutsu/spec';
-  import ResolutionPicker from '$lib/components/media/ResolutionPicker.svelte';
-  import { untrack } from 'svelte';
-  import { get } from '$lib/api';
-  import { defaultRes, type ResSpec, type ResState } from '$lib/media/resolution';
   import type { Imajutsu } from '$lib/imajutsu/store.svelte';
   let { s, n = 0 }: { s: Imajutsu; n?: number } = $props();
   const sp = $derived(s.spec), p = $derived(s.plan), key = $derived(s.key), src = $derived(s.source);
@@ -18,33 +14,6 @@
   const custom = $derived(sp.aspect.id === 'custom');
   const up = $derived(key === 'upscale');
   const factors = $derived(up ? (src?.width && src?.height ? [2, 3, 4].map((k) => ({ k, w: src.width! * k, h: src.height! * k })) : []) : nat ? [1, 1.5, 2, 3].map((k) => ({ k, w: Math.round(nat.width * k), h: Math.round(nat.height * k) })) : []);
-
-  // Quality + Aspect ratio (+ Enhance to 2K): the same two lists as on every other screen, for the modes that make a picture from words. The server's plan says what is
-  // made and how; the shape chips and the pixel boxes below are only for the modes that follow a picture, or for someone who chooses "another size".
-  const finMode = $derived((key === 'generate' || key === 'advanced') && (key === 'generate' || !p || p.engine_mode === 'txt2img'));
-  const useFin = $derived(finMode && !!sp.finish);
-  let opts = $state<any>(null);
-  $effect(() => { if (finMode && !opts) get('/api/media/options?kind=image').then((o) => (opts = o)).catch(() => {}); });
-  const resSpec = $derived<ResSpec | null>(opts?.resolution ?? null);
-  const modelRes = $derived(opts?.models?.find((m: any) => m.id === p?.model?.id)?.resolution ?? null);
-  let rs = $state<ResState>(defaultRes(null));
-  // the saved choice flows into the lists (only when IT changes: a project opened, a mode switched) and what the person picks flows back into the spec (only when THEY pick)
-  $effect(() => {
-    const f = sp.finish;
-    if (f) untrack(() => { if (f.quality !== rs.quality || f.aspect !== rs.aspect || !!f.enhance_2k !== rs.enhance2k) rs = { quality: f.quality, aspect: f.aspect, enhance2k: !!f.enhance_2k }; });
-  });
-  $effect(() => {
-    if (!useFin) return;
-    const q = rs.quality, a = rs.aspect, z = rs.enhance2k;
-    untrack(() => {
-      const f = sp.finish;
-      if (f && f.quality === q && f.aspect === a && !!f.enhance_2k === z) return;
-      s.edit((x) => { x.finish = { quality: q, aspect: a, enhance_2k: z }; x.aspect = a === '4:3' ? { id: 'custom', w: 4, h: 3 } : { id: a, w: ASPECTS.find((e) => e.id === a)?.w ?? null, h: ASPECTS.find((e) => e.id === a)?.h ?? null }; x.size = { native: null, output: null }; });
-    });
-  });
-  const finHow = (m?: string) => (m === 'up_ai' ? 'AI upscale' : m === 'up_plain' ? 'resized, no new detail' : m === 'down' ? 'scaled down' : m ? 'native, nothing scaled' : '');
-  function otherSize() { s.edit((x) => { x.finish = null; }); }
-  function backToQuality() { s.edit((x) => { x.finish = { quality: '1080p', aspect: '16:9', enhance_2k: false }; x.aspect = { id: '16:9', w: 16, h: 9 }; x.size = { native: null, output: null }; }); }
 
   function pick(id: string, w: number | null, h: number | null) {
     s.edit((x) => {
@@ -72,20 +41,14 @@
   const heading = $derived(up ? 'Make it this big' : key === 'outpaint' ? 'Size of the new picture' : 'Shape and size');
 </script>
 
-<PanelCard id="size" title={heading} {n} hint={useFin ? 'Pick the size you want. The picture is made at the model’s own size and brought to it; the note says how.' : up ? 'Scaling, not a model: it adds size but no new detail.' : key === 'outpaint' ? 'Pick a bigger shape than your picture; the model fills the added area.' : 'Pick a shape. The model makes it at its own best size; anything bigger is scaled up afterwards.'}>
-  {#if useFin && resSpec}
-    <ResolutionPicker spec={resSpec} res={modelRes} bind:value={rs} id="ij-res" />
-    <p class="st-note"><button type="button" class="linkish" onclick={otherSize} data-testid="other-size">Choose another shape or size</button></p>
-  {:else if finMode && !sp.finish}
-    <p class="st-note"><button type="button" class="linkish" onclick={backToQuality} data-testid="use-quality">Use Quality and Aspect ratio instead</button></p>
-  {/if}
-  {#if !up && !useFin}
+<PanelCard id="size" title={heading} {n} hint={up ? 'Scaling, not a model: it adds size but no new detail.' : key === 'outpaint' ? 'Pick a bigger shape than your picture; the model fills the added area.' : 'Pick a shape. The model makes it at its own best size; anything bigger is scaled up afterwards.'}>
+  {#if !up}
     <div class="st-seg" role="radiogroup" aria-label="Shape" data-testid="aspects">
       {#each chips as c (c.id)}<button type="button" role="radio" aria-checked={sp.aspect.id === c.id} data-aspect={c.id} onclick={() => pick(c.id, c.w, c.h)}>{c.label}</button>{/each}
     </div>
   {/if}
 
-  {#if (custom || up) && !useFin}
+  {#if custom || up}
     <div class="st-row" data-testid="custom-size">
       <label class="st-field"><span>Width (px)</span><input class="input w" type="number" inputmode="numeric" min="64" max="8192" value={sp.size.output?.width ?? ''} onchange={(e) => setDim('w', Number(e.currentTarget.value))} data-testid="size-w" /></label>
       <label class="st-field"><span>Height (px)</span><input class="input w" type="number" inputmode="numeric" min="64" max="8192" value={sp.size.output?.height ?? ''} onchange={(e) => setDim('h', Number(e.currentTarget.value))} data-testid="size-h" /></label>
@@ -93,7 +56,7 @@
     </div>
   {/if}
 
-  {#if factors.length && !(custom && !up) && !useFin}
+  {#if factors.length && !(custom && !up)}
     <div class="st-sec" style="padding:0;border:0">
       <h3 id="out-h">{up ? 'How much bigger' : 'Output size'}</h3>
       <div class="st-seg" role="radiogroup" aria-labelledby="out-h" data-testid="scales">
@@ -135,11 +98,10 @@
     {:else}
       <ol class="pipe">
         {#if !up}<li data-testid="pipe-native" class="proc"><span class="k"><i>1</i>Model makes</span><strong>{fmtDims(nat)}</strong><span class="sub">its native size</span></li>{/if}
-        <li data-testid="pipe-output"><span class="k"><i>{up ? 1 : 2}</i>You get</span><strong>{fmtDims(out)}</strong><span class="sub">{useFin ? finHow(out?.method) : sc === 'upscale' ? (p?.scaling?.ai ? 'AI upscale: new detail is drawn' : 'scaled up, no new detail') : sc === 'downscale' ? 'scaled down' : sc === 'none' ? 'as made' : ''}</span></li>
+        <li data-testid="pipe-output"><span class="k"><i>{up ? 1 : 2}</i>You get</span><strong>{fmtDims(out)}</strong><span class="sub">{sc === 'upscale' ? (p?.scaling?.ai ? 'AI upscale: new detail is drawn' : 'scaled up, no new detail') : sc === 'downscale' ? 'scaled down' : sc === 'none' ? 'as made' : ''}</span></li>
       </ol>
       {#if nat?.why && !up}<p class="st-note" data-testid="pipe-why"><Icon name="info" size={13} /> {nat.why}</p>{/if}
-      {#if out?.note}<p class="st-note" class:warn={!useFin && sc === 'upscale'} data-testid="pipe-output-note">{out.note}</p>{/if}
-      {#if useFin && out?.twok}<p class="st-note" data-testid="pipe-2k">The 2K copy is {out.twok.w}×{out.twok.h}, enlarged from the model’s result in one AI pass.</p>{/if}
+      {#if out?.note}<p class="st-note" class:warn={sc === 'upscale'} data-testid="pipe-output-note">{out.note}</p>{/if}
       {#if p.outpaint}<p class="st-note" data-testid="pipe-outpaint">New canvas {fmtDims(p.outpaint.canvas)}: {p.outpaint.pad.left}px added on the left, {p.outpaint.pad.right} right, {p.outpaint.pad.top} top, {p.outpaint.pad.bottom} bottom.</p>{/if}
       <p class="st-note" data-testid="pipe-estimate">
         {#if mem && known(mem.basis) && mem.peak_mb}Memory needed: about {fmtMb(mem.peak_mb)} ({mem.basis === 'measured' ? 'measured on this machine' : 'extrapolated from measured runs'}).{/if}
@@ -166,6 +128,4 @@
   .k i { font-style: normal; width: 16px; height: 16px; border-radius: 50%; display: grid; place-items: center; font-size: 10px; font-weight: 600; border: 1px solid var(--border-strong); color: var(--fg-2); flex: none; }
   strong { font-size: 14px; font-variant-numeric: tabular-nums; } .sub { font-size: 11.5px; color: var(--fg-muted); min-height: 1em; }
   .st-note :global(svg) { vertical-align: -2px; }
-  /* phone: the two lists and the checkbox are 44 px targets (the shared picker's own styles are tuned for the wider screens) */
-  .linkish { all: unset; cursor: pointer; text-decoration: underline; color: var(--fg-2); } @media (pointer: coarse), (max-width: 560px) { .linkish { min-height: 44px; display: inline-flex; align-items: center; } } .linkish:focus-visible { outline: 2px solid var(--m-ring); outline-offset: 2px; }
 </style>

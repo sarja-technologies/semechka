@@ -1,5 +1,6 @@
-"""Imajutsu with Quality + Aspect ratio (+ Enhance to 2K): the text-to-picture modes use the shared planner and the shared finishing pipeline (media_res / media_post);
-every other mode follows its source picture and gets nothing. Real server, database, vault, disk and ffmpeg; only the engine is a double."""
+"""Imajutsu pictures are the size the model made: the Quality + Aspect ratio + Enhance to 2K choice (the VIDEO pipeline's resolution stage) was removed from picture
+generation. An older project that still carries a ``finish`` keeps opening, the choice is ignored, and no job gets a resolution plan, a stage, a second copy or an AI pass.
+Real server, database, vault, disk and ffmpeg; only the engine is a double."""
 import json
 import subprocess
 import tempfile
@@ -36,58 +37,41 @@ def dims(data: bytes) -> tuple[int, int]:
     return v["width"], v["height"]
 
 
-def run(im, finish, mode="generate", **spec):
+def run(im, finish=None, mode="generate", **spec):
     raise_concurrency(im)
-    p = mkproject(im, mode, {"prompt": "a red bicycle on a quiet street", "finish": finish, **spec})
+    p = mkproject(im, mode, {"prompt": "a red bicycle on a quiet street", **({"finish": finish} if finish else {}), **spec})
     d = generate(im, p["id"])
     return d, finish_jobs(im, d["jobs"])
 
 
-def variants(job):
-    return {a["params"]["res"]["variant"]: a for a in job["assets"] if (a.get("params") or {}).get("res")}
-
-
-@pytest.mark.parametrize("aspect,want", [("16:9", (1920, 1080)), ("1:1", (1080, 1080)), ("4:3", (1440, 1080)), ("9:16", (1080, 1920))])
-def test_generate_1080p_is_exactly_the_asked_size_and_the_original_is_kept(im, aspect, want):
-    d, done = run(im, {"quality": "1080p", "aspect": aspect})
+@pytest.mark.parametrize("aspect", ["16:9", "1:1", "9:16"])
+def test_generate_stores_the_models_own_file_at_its_own_size(im, aspect, osfake):
+    d, done = run(im, aspect={"id": aspect, "w": int(aspect.split(":")[0]), "h": int(aspect.split(":")[1])})
     sub = last_submission()["simple"]
-    assert sub["width"] % 16 == 0 and sub["height"] % 16 == 0 and abs(sub["width"] / sub["height"] / (want[0] / want[1]) - 1) <= 0.04      # the model was asked for its own native size
-    assert d["plan"]["output"]["width"] == want[0] and d["plan"]["finish"]["plan"]["supported"]
     j = done[0]
-    assert j["status"] == "completed" and j["params"]["res"]["quality"] == "1080p" and j["params"]["res"]["aspect"] == aspect
-    assert j["params"]["res"]["post"]["state"] in ("done", "none") and j["stage"] == "complete"
-    v = variants(j)
-    assert dims(content(im, v["final"]["id"])) == want
-    if (sub["width"], sub["height"]) != want:
-        assert dims(content(im, v["original"]["id"])) == (sub["width"], sub["height"])           # the model's own result is kept as it came out
-    assert j["assets"][0]["params"]["res"]["variant"] == "final"
+    assert j["status"] == "completed" and "res" not in (j["params"] or {}) and not j.get("stage")
+    assert "finish" not in d["plan"] and (d["plan"]["output"]["width"], d["plan"]["output"]["height"]) == (sub["width"], sub["height"])
+    assert len(j["assets"]) == 1 and (j["assets"][0]["width"], j["assets"][0]["height"]) == (sub["width"], sub["height"])
+    assert dims(content(im, j["assets"][0]["id"])) == (sub["width"], sub["height"])
+    assert osfake.jobs == {}                                                                  # no AI pass, ever, unless the person starts Upscale
 
 
-def test_enhance_to_2k_makes_a_second_file_from_one_ai_pass(im, osfake):
+def test_an_older_finish_choice_is_ignored_not_applied(im, osfake):
     d, done = run(im, {"quality": "1080p", "aspect": "16:9", "enhance_2k": True})
-    v = variants(done[0])
-    assert dims(content(im, v["final"]["id"])) == (1920, 1080) and dims(content(im, v["enhanced_2k"]["id"])) == (2560, 1440)
-    assert v["enhanced_2k"]["params"]["res"]["method"] == "seedvr2" and len(osfake.jobs) == 1 and (osfake.jobs[next(iter(osfake.jobs))]["width"], osfake.jobs[next(iter(osfake.jobs))]["height"]) == ("2560", "1440")
-
-
-def test_without_the_ai_upscaler_the_2k_copy_is_not_invented_and_the_size_is_made_by_resizing(im):
-    d, done = run(im, {"quality": "1080p", "aspect": "16:9", "enhance_2k": True})
+    sub = last_submission()["simple"]
     j = done[0]
-    v = variants(j)
-    assert "enhanced_2k" not in v and dims(content(im, v["final"]["id"])) == (1920, 1080) and v["final"]["params"]["res"]["method"] != "seedvr2"
-    assert j["params"]["res"]["post"]["warnings"] and "AI enhancement failed" in j["params"]["res"]["post"]["warnings"][0]
+    assert "res" not in (j["params"] or {}) and len(j["assets"]) == 1 and not j.get("stage")
+    assert (j["assets"][0]["width"], j["assets"][0]["height"]) == (sub["width"], sub["height"]) and osfake.jobs == {}
 
 
-def test_every_variation_of_a_batch_is_brought_to_size(im):
-    d, done = run(im, {"quality": "768p", "aspect": "1:1"}, count=2)
-    assert len(done) == 2 and all(dims(content(im, variants(j)["final"]["id"])) == (768, 768) for j in done)
+def test_every_variation_of_a_batch_is_stored_as_made(im):
+    d, done = run(im, count=2)
+    assert len(done) == 2 and all(len(j["assets"]) == 1 and "res" not in (j["params"] or {}) for j in done)
 
 
-def test_the_finish_choice_comes_back_with_the_saved_project(im):
+def test_the_saved_project_no_longer_carries_a_finish_choice(im):
     p = mkproject(im, "generate", {"prompt": "x", "finish": {"quality": "768p", "aspect": "4:3", "enhance_2k": True}})
-    assert p["spec"]["finish"] == {"quality": "768p", "aspect": "4:3", "enhance_2k": True}
-    bad = im.put(f"/api/imajutsu/projects/{p['id']}", json={"spec": {"mode": "generate", "finish": {"quality": "720p", "aspect": "16:9"}}})
-    assert bad.status_code == 422
+    assert p["spec"]["finish"] is None
 
 
 def test_other_modes_and_iphone_photo_get_no_resolution_block(im):
@@ -103,13 +87,7 @@ def test_other_modes_and_iphone_photo_get_no_resolution_block(im):
     assert "res" not in (je["params"] or {}) and "finish" not in de["plan"]
 
 
-def test_the_plan_endpoint_carries_the_finish_choice(im):
-    p = mkproject(im, "generate", {"prompt": "x", "finish": {"quality": "1080p", "aspect": "16:9"}})
+def test_the_plan_endpoint_has_no_finish_block(im):
+    p = mkproject(im, "generate", {"prompt": "x"})
     r = im.post(f"/api/imajutsu/projects/{p['id']}/plan", json={})
-    assert r.status_code == 200 and r.json()["plan"]["finish"]["quality"] == "1080p"
-
-
-def test_the_plan_describes_the_asked_file_not_the_2k_copy(im):
-    p = mkproject(im, "generate", {"prompt": "x", "finish": {"quality": "768p", "aspect": "9:16", "enhance_2k": True}})
-    out = im.post(f"/api/imajutsu/projects/{p['id']}/plan", json={}).json()["plan"]["output"]
-    assert (out["width"], out["height"]) == (768, 1366) and out["method"] in ("fit", "trim", "exact") and out["native_output"] and out["twok"] == {"w": 1440, "h": 2560}
+    assert r.status_code == 200 and "finish" not in r.json()["plan"] and not r.json()["plan"]["output"].get("twok")

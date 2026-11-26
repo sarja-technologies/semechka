@@ -6,7 +6,8 @@
   import { onMount } from 'svelte';
   import { app } from '$lib/session.svelte';
   import ExpBack from '$lib/components/ExpBack.svelte';
-  import MediaStudio from '$lib/components/media/MediaStudio.svelte';
+  import ImageStudio from '$lib/components/media/ImageStudio.svelte';
+  import VideoStudio from '$lib/components/media/VideoStudio.svelte';
   import ReplaceStudio from '$lib/components/studio/ReplaceStudio.svelte';
   import { History } from '$lib/history/store.svelte';
   import type { HistoryRow } from '$lib/history/types';
@@ -68,9 +69,9 @@
   {:else}
     <div id="os-panel" role="tabpanel" aria-labelledby={mode ? `os-tab-${mode}` : undefined}>
       {#if mode === 'picture'}
-        <MediaStudio kind="image" {history} {reuseRow} onreused={() => (reuseRow = null)} onkind={reuseOther} />
+        <ImageStudio {history} {reuseRow} onreused={() => (reuseRow = null)} onkind={reuseOther} />
       {:else if mode === 'video'}
-        <MediaStudio kind="video" {history} {reuseRow} onreused={() => (reuseRow = null)} onkind={reuseOther} />
+        <VideoStudio {history} {reuseRow} onreused={() => (reuseRow = null)} onkind={reuseOther} />
       {:else if mode === 'replace'}
         <ReplaceStudio />
       {/if}

@@ -311,7 +311,7 @@ def retry(st, s, principal, user: User, orig: MediaJob) -> str:
     # Re-validate against current model/org limits (e.g., if max seconds changed since original submission).
     reval_body = dict(raw_params)
     res_prev = reval_body.pop("_res", None)
-    if isinstance(res_prev, dict) and res_prev.get("quality") and res_prev.get("aspect"):
+    if orig.kind == "video" and isinstance(res_prev, dict) and res_prev.get("quality") and res_prev.get("aspect"):   # a picture has no quality tier to carry over
         reval_body.setdefault("quality", res_prev["quality"])
         reval_body.setdefault("aspect", res_prev["aspect"])
         reval_body.setdefault("enhance_2k", bool(res_prev.get("enhance_2k")))

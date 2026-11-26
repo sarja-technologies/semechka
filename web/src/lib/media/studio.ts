@@ -1,4 +1,5 @@
-// Pure logic and the few server calls behind the Images and Videos screens (and the advanced versions of both under Experimental).
+// Pure logic and the few server calls behind the Images and Videos screens (and the advanced versions of both under Experimental). Picture-only logic
+// (sizes, settings) is lib/media/image.ts; video-only logic is lib/media/videoSettings.ts.
 // Everything shown comes from what the server published for the chosen model (/api/media/options); nothing is guessed from a model name.
 import { get, post, patch } from '$lib/api';
 import type { DurationSpec } from './duration';
@@ -14,25 +15,6 @@ export type MediaModel = {
   duration?: DurationSpec & { default: number };
   profile?: any; description?: string | null; loaded?: boolean | null; resolution?: ModelRes; ref_cap?: number;
 };
-
-export type Choice = { v: string; label: string };
-
-/** Shapes offered for a picture model (a side range and a multiple), or the listed resolutions of a video model. */
-export function sizeChoices(kind: Kind, m: MediaModel | undefined): Choice[] {
-  if (!m) return [];
-  const lim = m.limits ?? {};
-  if (kind === 'video') return (lim.resolutions ?? []).map(([w, h]) => ({ v: `${w}x${h}`, label: `${w} × ${h}` }));
-  const mult = lim.multiple || 8, lo = lim.min_side || 256, hi = lim.max_side || 1024, s0 = m.defaults?.width || 512;
-  const fit = (n: number) => Math.min(hi, Math.max(lo, Math.round(n / mult) * mult));
-  const shapes: [string, number, number][] = [['Square', 1, 1], ['Landscape', 4, 3], ['Portrait', 3, 4], ['Wide', 16, 9], ['Tall', 9, 16]];
-  const out: Choice[] = [];
-  for (const [name, a, b] of shapes) {
-    const long = fit(s0 * Math.sqrt(Math.max(a, b) / Math.min(a, b))), short = fit((long * Math.min(a, b)) / Math.max(a, b));
-    const [w, h] = a >= b ? [long, short] : [short, long];
-    if (!out.some((o) => o.v === `${w}x${h}`)) out.push({ v: `${w}x${h}`, label: `${name} (${w} × ${h})` });
-  }
-  return out;
-}
 
 /** What the chosen model needs and accepts as a starting picture. */
 export function referenceRules(kind: Kind, m: MediaModel | undefined) {
@@ -59,18 +41,6 @@ export function blockReason(a: { kind: Kind; model?: MediaModel; prompt: string;
   if (a.kind === 'video' && a.noDuration) return `${name} cannot make a clip within your limits.`;
   if (a.secondsOver) return 'That length is longer than your organisation allows.';
   return '';
-}
-
-/** The media settings of a request (the same keys the chat composer sends). Frame counts and frame rates are never asked of the person here. */
-export function mediaParams(a: { kind: Kind; size: string; seed: string; negative: string; steps: string; guidance?: string; seconds: number | null; fps: number | null; model?: MediaModel; editParams: boolean }): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  if (a.size) { const [w, h] = a.size.split('x').map(Number); if (w > 0 && h > 0) { out.width = w; out.height = h; } }
-  if (a.seed.trim() !== '' && Number.isInteger(Number(a.seed)) && Number(a.seed) >= 0) out.seed = Number(a.seed);
-  if (a.negative.trim() && a.model?.negative_prompt) out.negative_prompt = a.negative.trim();
-  if (a.steps && a.editParams && Number(a.steps) > 0) out.steps = Number(a.steps);
-  if (a.guidance && a.model?.limits?.guidance && Number(a.guidance) > 0) out.guidance = Number(a.guidance);   // only where the engine publishes a guidance range
-  if (a.kind === 'video' && a.seconds) { out.seconds = a.seconds; if (a.fps && a.model?.duration?.fps_configurable) out.fps = a.fps; }
-  return out;
 }
 
 // ---- generation ---------------------------------------------------------------------------------------------------------

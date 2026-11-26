@@ -263,7 +263,7 @@ async def begin(st, job_id: str, kind: str, user_id: str, save: bool, primary, d
         j = s.get(MediaJob, job_id)
         res = get_res(st, j) if j else None
         backend_id = j.backend_id if j else None
-        if not res or kind not in ("image", "video"):
+        if not res or kind != "video":      # pictures never enter this stage: the engine's file is the picture (see media_image)
             return False
         ai = ai_for(st, s, kind, backend_id)
     needs_fps = bool(kind == "video" and res.get("output_fps") and int(res["output_fps"]) > 24)
@@ -305,7 +305,11 @@ async def resume_pending(st) -> None:
         with st.db.session() as s:
             j = s.get(MediaJob, jid)
             res = get_res(st, j) if j else None
+            legacy_picture = bool(j and j.kind != "video")
         if not res or res.get("stage") not in POST_STAGES:
+            continue
+        if legacy_picture:     # a picture job started by an older release was mid-way through a resolution stage: it ends here with the engine's own picture
+            await _give_up(st, jid, "The server was updated while this picture was being enlarged. The picture the model made is kept as it is.")
             continue
         attempts = int((res.get("post") or {}).get("attempts") or 0)
         if attempts >= MAX_ATTEMPTS:
@@ -478,10 +482,7 @@ async def _run(st, job_id: str) -> None:
             if fp["use_ai"]:
                 _set_stage(st, job_id, "enhancing", progress=0.0, text="Enhancing resolution", post={"state": "running", "multiplier": fp["ai_multiplier"], "method": "seedvr2"})
                 try:
-                    if kind == "video":
-                        enhanced = await _enhance_video(st, job_id, backend_id, work_path, tmp, fp["ai_multiplier"], ai)
-                    else:
-                        enhanced = await _enhance_image(st, job_id, work_path, tmp, fp)
+                    enhanced = await _enhance_video(st, job_id, backend_id, work_path, tmp, fp["ai_multiplier"], ai)
                     method = "seedvr2"
                 except _Cancelled:
                     await _finish_cancelled(st, job_id, ref, save)
@@ -701,33 +702,6 @@ async def _interpolate_video(st, job_id: str, backend_id: str, src: Path, tmp: P
     finally:
         for o in out or []:
             await media_svc._discard(ad, o)
-
-
-async def _enhance_image(st, job_id: str, src: Path, tmp: Path, fp: dict) -> Path:
-    from . import opensfield_upscale as ou
-    top = fp["twok"] or fp["target"]
-    caps = await ou.capabilities()
-    eng = ou.engine_info(caps, "seedvr2")
-    if not caps.get("configured") or not caps.get("reachable") or not eng or not eng.get("ready"):
-        log.info("picture upscaler unavailable: %s", caps.get("reason"))
-        raise _EnhanceFailed("AI upscaling is not available on this server right now.")
-    data = src.read_bytes()
-    big = top["w"] * top["h"] > 24_000_000
-    fmt = "JPEG" if (src.suffix.lower() in (".jpg", ".jpeg") or big) else "PNG"
-    last = {"p": 0.0}
-
-    def prog(p: float, _ph: str) -> None:
-        last["p"] = p
-        _set_stage(st, job_id, "enhancing", progress=min(0.97, p), text=f"Enhancing resolution {int(min(0.97, p) * 100)}%", post={"progress": p})
-    try:
-        body, _res = await ou.upscale(data, src.name, "seedvr2", top["w"], top["h"], fmt, on_progress=prog, cancelled=lambda: cancel_requested(st, job_id))
-    except asyncio.CancelledError:
-        raise _Cancelled from None
-    except ou.UpscaleUnavailable as e:
-        raise _EnhanceFailed(str(e)) from e
-    dest = tmp / ("enhanced.jpg" if fmt == "JPEG" else "enhanced.png")
-    dest.write_bytes(body)
-    return dest
 
 
 async def _store_output(st, job_id: str, user_id: str, model_id: str, kind: str, save: bool, path: Path, got: dict, o: dict, how: str, res: dict, ref: str, *, fps_method: str | None = None, output_fps: float | None = None) -> str:

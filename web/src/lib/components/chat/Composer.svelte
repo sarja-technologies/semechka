@@ -18,8 +18,8 @@
   import MediaAssetPicker from '$lib/components/media/MediaAssetPicker.svelte';
   import AttachMenu from '$lib/components/media/AttachMenu.svelte';
   import PresetOptions from './PresetOptions.svelte';
-  import ResolutionPicker from '$lib/components/media/ResolutionPicker.svelte';
-  import { defaultRes, nearestAspect, planFor, resParams, type ResState } from '$lib/media/resolution';
+  import { defaultRes, nearestAspect } from '$lib/media/resolution';
+  import { emptyChoice, imageParams, sizeKey, sizeLabel, startSize, withoutForeign } from '$lib/media/image';
   import { buildVideoParams, compactVideoSummary, loadVideoSettings, reconcileForModel, saveVideoSettings, validateVideoSettings, type VideoSettingsState } from '$lib/media/videoSettings';
   import { previewPromptOverrides } from '$lib/media/promptOverride';
   import { classifyVideoRoute, defaultVideoRole, rolesForKind, type VideoRole } from '$lib/media/videoAttachments';
@@ -158,32 +158,21 @@
     return Object.entries(sch).find(([, x]) => x.type === 'string' && uses(x) && (x.max_length ?? 500) <= 1000)?.[0] ?? null;
   });
   const textSpec = $derived<any>(textField ? prof?.inputs_schema?.[textField] : null);
-  /** Picture models give a side range and a multiple, so offer common shapes. */
+  /** The sizes the chosen model really makes (a picture is stored exactly as the model returns it: no tier, no scaling). Videos list their resolutions. */
   const sizes = $derived.by<{ v: string; label: string }[]>(() => {
-    const lim = mopt?.limits ?? {};
-    if (op === 'video') return (lim.resolutions ?? []).map(([w, h]: number[]) => ({ v: `${w}x${h}`, label: `${w} × ${h}` }));
-    const mult = lim.multiple || 8, lo = lim.min_side || 256, hi = lim.max_side || 1024, s0 = mopt?.defaults?.width || 512;
-    const fit = (n: number) => Math.min(hi, Math.max(lo, Math.round(n / mult) * mult));
-    const shapes: [string, number, number][] = [['Square', 1, 1], ['Landscape', 4, 3], ['Portrait', 3, 4], ['Wide', 16, 9], ['Tall', 9, 16]];
-    const out: { v: string; label: string }[] = [];
-    for (const [name, a, b] of shapes) {
-      const long = fit(s0 * Math.sqrt(Math.max(a, b) / Math.min(a, b))), short = fit((long * Math.min(a, b)) / Math.max(a, b));
-      const [w, h] = a >= b ? [long, short] : [short, long];
-      if (!out.some((o) => o.v === `${w}x${h}`)) out.push({ v: `${w}x${h}`, label: `${name} (${w} × ${h})` });
-    }
-    return out;
+    if (op === 'video') return ((mopt?.limits ?? {}).resolutions ?? []).map(([w, h]: number[]) => ({ v: `${w}x${h}`, label: `${w} × ${h}` }));
+    return (mopt?.image?.sizes?.sizes ?? []).map((z: any) => ({ v: sizeKey(z), label: `${z.name ? z.name + ' · ' : ''}${sizeLabel(z)}${z.tier === 'large' ? ' (larger)' : ''}` }));
   });
+  const imgOpt = $derived<any>(op === 'image' ? mopt?.image ?? null : null);
   const rng = (k: string): [number | undefined, number | undefined] => { const r = mopt?.limits?.[k]; return Array.isArray(r) ? [r[0], r[1]] : [undefined, undefined]; };
   let lastImgM = '';
   $effect(() => {
     if (op !== 'image' || !mopt || mopt.id === lastImgM) return;
     lastImgM = mopt.id; const d = mopt.defaults ?? {};
-    mp = { size: d.width && d.height ? `${d.width}x${d.height}` : '', seed: '', negative: '', steps: d.steps ? String(d.steps) : '' };
+    mp = { size: startSize(mopt.image?.sizes), seed: '', negative: '', steps: d.steps && mopt.image?.controls?.steps ? String(d.steps) : '' };
   });
-  // quality + aspect ratio (+ 2K) for pictures; iPhone Photo keeps its own 9:16 sizes
-  let rs = $state<ResState>(defaultRes(null)), rsSet = false;
-  const resSpec = $derived<any>(op !== 'text' ? mediaOpts[op]?.resolution ?? null : null);
-  $effect(() => { if (op === 'image' && resSpec && !rsSet) { rsSet = true; rs = defaultRes(resSpec); } });
+  // quality + aspect ratio (+ 2K) belong to VIDEO only; a picture has the sizes its model makes and nothing after the model
+  const resSpec = $derived<any>(op === 'video' ? mediaOpts.video?.resolution ?? null : null);
   const vmax = $derived(mediaOpts.video?.video_max_seconds ?? null);
   // Model-aware video settings persisted across normal navigation (per user, in sessionStorage)
   let vs = $state<VideoSettingsState>(loadVideoSettings(app.me.user.id, null));
@@ -204,24 +193,20 @@
   const vidProblem = $derived(op === 'video' && !prof && mopt ? validateVideoSettings(vs, mopt, resSpec, { maxSeconds: vmax, editParams: !!ui.composer.edit_params, durationRaw: vsDurRaw }) : '');
   function mediaParams(): Record<string, unknown> {
     if (op === 'video') return buildVideoParams(vs, mopt, resSpec, { maxSeconds: vmax, editParams: !!ui.composer.edit_params });
-    const out: Record<string, unknown> = {};
     // iPhone Photo is always 9:16: its own size list (the server checks the shape and the model's limits again)
-    const size = presetOn ? preset.size : useRes ? '' : mp.size;
-    if (useRes) Object.assign(out, resParams(rs));
-    if (size) { const [w, h] = size.split('x').map(Number); out.width = w; out.height = h; }
-    if (String(mp.seed).trim() !== '' && Number.isInteger(Number(mp.seed))) out.seed = Number(mp.seed);
-    if (mp.negative.trim() && mopt?.negative_prompt && !presetOn) out.negative_prompt = mp.negative.trim();
-    if (mp.steps && ui.composer.edit_params && !presetOn) out.steps = Number(mp.steps);
-    return out;
+    if (presetOn) {
+      const out: Record<string, unknown> = {};
+      if (preset.size) { const [w, h] = preset.size.split('x').map(Number); out.width = w; out.height = h; }
+      if (String(mp.seed).trim() !== '' && Number.isInteger(Number(mp.seed))) out.seed = Number(mp.seed);
+      return out;
+    }
+    return withoutForeign(imageParams({ ...emptyChoice(), size: mp.size, seed: String(mp.seed), negative: mp.negative, steps: String(mp.steps ?? '') }, imgOpt, { editParams: !!ui.composer.edit_params }));
   }
   // ---- the iPhone Photo option of the picture operation (state first: the slots below depend on it)
   let presetInfo = $state<PresetInfo | null>(null);
   let preset = $state<{ on: boolean; scenes: string[]; size: string; back: string }>({ on: false, scenes: [], size: '', back: '' });
   const presetOn = $derived(preset.on && op === 'image' && !prof && !!presetInfo);
-  const useRes = $derived(!!resSpec && !!mopt?.resolution && !presetOn && !prof);
-  const rplan = $derived(op === 'image' && useRes ? planFor(mopt?.resolution, rs) : undefined);
-  // an attached picture sets the starting shape to its own (until the person chooses another): nothing is trimmed or extended by surprise
-  let aspectTouched = false;
+  // an attached first frame sets the video's starting shape to its own (until the person chooses another): nothing is trimmed or extended by surprise
   const srcAsset = $derived(tray.ready.find((i) => i.kind === 'image')?.asset);
   // (reference pictures are not the shape of the video: only a first frame, or the picture to change, sets it)
   $effect(() => {
@@ -237,9 +222,6 @@
       }
       return;
     }
-    if (aspectTouched) return;
-    if (a) rs.aspect = a;
-    else if (refMode && resSpec) rs.aspect = defaultRes(resSpec).aspect;     // a picture that stopped being the first frame no longer decides the shape
   });
   const needSource = $derived(op !== 'text' && !presetOn && mopt && mopt.modes?.length && !mopt.modes.some((x: string) => (op === 'image' ? x === 'txt2img' : x === 't2v' || x === 'ti2v')));
   const cannotUseSource = $derived(op !== 'text' && !presetOn && hasImage && mopt && mopt.modes?.length && !mopt.modes.some((x: string) => (op === 'image' ? x === 'edit' || x === 'img2img' : x === 'i2v' || x === 'ti2v')));
@@ -409,7 +391,7 @@
   const textTooLong = $derived(!!textSpec?.max_length && text.length > textSpec.max_length);
   const poError = $derived(poLive?.errors?.[0] ?? '');
   const blocked = $derived(!modelId || tray.busy || tray.failed || tooLong || textTooLong || (op !== 'text' && (prof ? (!!pproblem || !!verdict.problems.length || (promptRequired && !text.trim()))
-    : (!text.trim() || (needSource && !hasImage) || presetNoText || (op === 'video' ? (!!vidProblem || !!poError) : (!!rplan && !rplan.supported)) || !!verdict.problems.length))));
+    : (!text.trim() || (needSource && !hasImage) || presetNoText || (op === 'video' && (!!vidProblem || !!poError)) || !!verdict.problems.length))));
   const canSend = $derived(!busy && !blocked && (!!text.trim() || (op === 'text' && usedItems.length > 0) || (!!prof && usedItems.some((i) => i.kind === 'video'))));
   /** What the message carries, in the shape the thread sends. */
   const asAttachment = (i: (typeof tray.items)[number]): Attachment => i.legacy ?? { id: i.asset!.id, name: i.name, kind: i.kind === 'video' ? 'video' : i.kind === 'audio' ? 'audio' : 'image', mime: i.asset!.mime, size: i.asset!.size,
@@ -625,16 +607,14 @@
       {:else}
         {#if presetOn && presetInfo}
           <PresetOptions info={presetInfo} modelId={modelId} sizes={sizeChoices} bind:size={preset.size} bind:scenes={preset.scenes} onpick={(id) => (chosen.image = id)} disabled={busy} />
-        {:else if useRes && resSpec}
-          <div class="fld wide"><ResolutionPicker spec={resSpec} res={mopt.resolution} bind:value={rs} id="cmp-res" disabled={busy} onuser={(w) => { if (w === 'aspect') aspectTouched = true; }} /></div>
         {:else if sizes.length}
           <label class="fld"><span>Size</span><select class="input" bind:value={mp.size}>{#each sizes as s}<option value={s.v}>{s.label}</option>{/each}</select></label>
         {/if}
-        {#if ui.composer.edit_params && !presetOn}
+        {#if ui.composer.edit_params && !presetOn && imgOpt?.controls?.steps}
           <label class="fld"><span>Steps</span><input class="input" type="number" min={rng('steps')[0] ?? 1} max={rng('steps')[1]} bind:value={mp.steps} /></label>
         {/if}
         <label class="fld"><span>Seed</span><input class="input" inputmode="numeric" placeholder="Random" bind:value={mp.seed} /></label>
-        {#if mopt.negative_prompt && !presetOn}<label class="fld wide"><span>Leave out</span><input class="input" placeholder="Things the result should not contain" bind:value={mp.negative} /></label>{/if}
+        {#if imgOpt?.controls?.negative_prompt && !presetOn}<label class="fld wide"><span>Leave out</span><input class="input" placeholder="Things the result should not contain" bind:value={mp.negative} /></label>{/if}
       {/if}
       {#if mediaErr}<span class="err">{mediaErr}</span>{/if}
     </div>

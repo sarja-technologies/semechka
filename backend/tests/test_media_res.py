@@ -190,19 +190,16 @@ def test_768p_h3_portrait_and_4_3_video(real, st):
     assert (f["width"], f["height"]) == (1024, 768)
 
 
-def test_a_square_image_and_a_4_3_image(real, st):
+def test_a_picture_has_no_quality_tier_it_is_the_size_the_model_made(real, st):
+    """Quality tiers, aspect crops and 2K copies belong to the video pipeline: a picture asks for a size the model makes and is stored as the engine returned it."""
     z = mid(real, "image", "z-image-turbo")
-    sq = run_job(real, st, {"kind": "image", "model_id": z, "prompt": "a red bicycle", "quality": "1080p", "aspect": "1:1"})
-    assert sq["status"] == "completed"
-    a = variants(sq)
-    final = a.get("final") or sq["assets"][0]
-    p = probe(asset_bytes(st, final["id"]), ".png")
-    assert (p["w"], p["h"]) == (1080, 1080)
-    c43 = run_job(real, st, {"kind": "image", "model_id": z, "prompt": "a red bicycle", "quality": "1080p", "aspect": "4:3"})
-    f = variants(c43)["final"]
-    p = probe(asset_bytes(st, f["id"]), ".png")
-    assert (p["w"], p["h"]) == (1440, 1080)
-    assert f["params"]["res"]["scaling"] in ("trim", "fit", "exact")                                    # native: only a sliver is trimmed
+    r = real.post("/api/media/jobs", json={"kind": "image", "model_id": z, "prompt": "a red bicycle", "quality": "1080p", "aspect": "1:1"})
+    assert r.status_code == 422 and "quality" in r.text
+    for w, h in ((1024, 1024), (1360, 1024)):
+        job = run_job(real, st, {"kind": "image", "model_id": z, "prompt": "a red bicycle", "width": w, "height": h})
+        assert job["status"] == "completed" and len(job["assets"]) == 1 and "res" not in (job["params"] or {})
+        p = probe(asset_bytes(st, job["assets"][0]["id"]), ".png")
+        assert (p["w"], p["h"]) == (w, h)
 
 
 def test_if_the_ai_pass_fails_the_size_is_still_made_by_resizing_the_2k_is_skipped_and_the_original_is_kept(real, st):

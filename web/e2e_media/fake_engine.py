@@ -97,6 +97,7 @@ def _png(w: int, h: int) -> bytes:
 WIDE_RESULT = _clip(1376, 768, True)       # what 'Fake Wide' makes: its own size, with sound (like H3)
 UPSCALED = _clip(2560, 1440, False)         # what the SeedVR2 profile returns: bigger, silent (like ComfyUI's output)
 HOLD = {"upscale": False}
+RETURNED: dict = {}      # engine job id -> sha256 of the picture file the engine returned (the engine's own copy is deleted once Semechka has fetched it)
 _advance = fs._advance
 
 
@@ -111,6 +112,7 @@ def _hold_upscale(j):
     sm = j.get("simple") or {}
     if before != "completed" and j["status"] == "completed" and j["kind"] == "image" and sm.get("width") and sm.get("height") and j["id"] not in fs.STATE["runs"]:
         fs.STATE["files"][f"f_{j['id']}"] = _png(int(sm["width"]), int(sm["height"]))
+        RETURNED[j["id"]] = hashlib.sha256(fs.STATE["files"][f"f_{j['id']}"]).hexdigest()
     if before != "completed" and j["status"] == "completed" and j["kind"] == "video":
         fid = f"f_{j['id']}"
         if any(x["job"] == j["id"] and x["profile"] == "opensfield-video-upscale" for x in fs.STATE["profile_submissions"]):
@@ -161,6 +163,9 @@ def state():
             "uploads": {k: {"size": len(v), "sha256": hashlib.sha256(v).hexdigest(), "name": (fs.STATE["upload_meta"].get(k) or {}).get("name"),
                             "mime": (fs.STATE["upload_meta"].get(k) or {}).get("mime")} for k, v in fs.STATE["uploads"].items()},
             "control": {k: fs.STATE[k] for k in fs._CTRL_KEYS}, "estimates": fs.STATE["estimates"],
+            # the plain (not scripted) picture jobs: exactly what the engine was asked for, and the hash of the file it returned (the picture pipeline stores that file as it is)
+            "plain_images": [{"job": jid, "status": j["status"], "simple": j.get("simple") or {}, "file_sha256": RETURNED.get(jid)}
+                             for jid, j in fs.STATE["jobs"].items() if j.get("kind") == "image" and jid not in fs.STATE["runs"]],
             "image_submissions": fs.STATE["image_submissions"], "model_estimates": fs.STATE["model_estimates"], "video_submissions": [x for x in fs.STATE["submissions"] if x.get("kind") == "video"]}
 
 
@@ -171,6 +176,7 @@ def reset():
     fs.use_imajutsu()
     fs.STATE["profiles"] = profiles
     HOLD["upscale"] = False
+    RETURNED.clear()
     defaults()
     return {"ok": True}
 

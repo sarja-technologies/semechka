@@ -326,11 +326,6 @@ export class Imajutsu {
       s.preset = key === 'iphone_photo' ? { id: 'iphone_photo', scenes: s.preset.scenes, finish: false } : { id: null, scenes: [], finish: false };
       s.outpaint = { ...s.outpaint, target: null, pad: null };
       if (key === 'upscale') s.upscale = { ...s.upscale, refine: false };
-      // a picture made from words starts on the shared choice (1080p, 16:9); someone who chose "another size" before keeps it
-      if (key === 'generate' || key === 'advanced') {
-        if (s.finish === undefined || (s.finish === null && fresh)) s.finish = { quality: '1080p', aspect: '16:9', enhance_2k: false };
-        if (s.finish) s.aspect = s.finish.aspect === '4:3' ? { id: 'custom', w: 4, h: 3 } : { id: s.finish.aspect, w: Number(s.finish.aspect.split(':')[0]), h: Number(s.finish.aspect.split(':')[1]) };
-      }
     }
     this.stage = 'picture';
   }

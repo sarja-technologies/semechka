@@ -156,10 +156,13 @@ def pad_canvas(rgb: np.ndarray, left: int, top: int, right: int, bottom: int, fi
     return canvas, mask
 
 
-def lanczos_unsharp(src: Path, demuxer: str, orientation: int, w: int, h: int, fmt: str) -> bytes:
-    """The Upscale mode: Lanczos resize and a light unsharp mask, straight from the stored file. Not a model: no detail is invented."""
-    chain = ",".join(x for x in (media_lib._EXIF_FILTER.get(orientation, ""), f"scale={int(w)}:{int(h)}:flags=lanczos",
-                                 "unsharp=luma_msize_x=5:luma_msize_y=5:luma_amount=0.35:chroma_msize_x=3:chroma_msize_y=3:chroma_amount=0.0") if x)
+def lanczos_unsharp(src: Path, demuxer: str, orientation: int, w: int, h: int, fmt: str, sharpen: bool = False) -> bytes:
+    """The plain Scale: a Lanczos resize straight from the stored file. Not a model: no detail is invented. The light unsharp mask is added ONLY when
+    ``sharpen`` is True (the person switched it on); by default nothing but the resize happens."""
+    parts = [media_lib._EXIF_FILTER.get(orientation, ""), f"scale={int(w)}:{int(h)}:flags=lanczos"]
+    if sharpen:
+        parts.append("unsharp=luma_msize_x=5:luma_msize_y=5:luma_amount=0.35:chroma_msize_x=3:chroma_msize_y=3:chroma_amount=0.0")
+    chain = ",".join(x for x in parts if x)
     codec = ["-c:v", "png", "-compression_level", "6"] if fmt == "png" else ["-c:v", "mjpeg", "-q:v", "2", "-pix_fmt", "yuvj420p"]
     return run_ff([*_NOAUTO, "-f", demuxer, "-i", f"file:{src}", "-vf", chain, "-frames:v", "1", "-map_metadata", "-1", *codec, "-f", "image2pipe", "pipe:1"])
 

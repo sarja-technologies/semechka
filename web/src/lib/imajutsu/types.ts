@@ -53,8 +53,6 @@ export type Spec = {
   model: string | null;
   advanced: { steps?: number; guidance?: number; scheduler?: string; denoise?: number };
   adjustments: Recipe;
-  /** Quality + Aspect ratio (+ Enhance to 2K) for the modes that make a picture from words; null = the older shape/size controls */
-  finish?: { quality: string; aspect: string; enhance_2k: boolean } | null;
 };
 
 /** One thing done on the selection canvas. Coordinates are pixels of the SOURCE picture, so the saved mask matches it exactly. */

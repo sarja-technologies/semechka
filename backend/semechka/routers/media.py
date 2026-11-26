@@ -5,7 +5,7 @@ import json
 import re
 import time
 import uuid
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from starlette.datastructures import UploadFile as StarUploadFile
@@ -14,12 +14,13 @@ from sqlalchemy import select
 
 from .. import imajutsu_presets as presets
 from .. import imajutsu_svc as isvc
-from .. import media_lib, media_post, media_queue, media_res, media_svc, prompt_override, services, tokens_svc, video_attachments, video_duration
+from .. import media_image, media_lib, media_post, media_queue, media_res, media_svc, prompt_override, services, tokens_svc, video_attachments, video_duration
 from ..adapters import AdapterError
 from ..backends_svc import adapter_for
 from ..deps import Ctx, audit_ctx, current
 from ..media_models import MediaAsset, MediaJob
 from ..models import Backend, Model
+from .media_image import ImageJobIn, create_image_job
 
 router = APIRouter(prefix="/api/media")
 
@@ -70,8 +71,9 @@ def options(kind: str, ctx: Ctx = Depends(current)):
     models = []
     for m, b in services.accessible_models(ctx.s, ctx.principal, ctx.st, kind):
         info = media_svc.media_info(m)
-        ai = media_post.ai_for(ctx.st, ctx.s, kind, b.id)
-        resolution = None if media_svc.profile_info(m) else media_res.options_table(kind, media_svc.caps_for(kind, m), ai=ai["available"], ai_name=ai["name"])
+        ai = media_post.ai_for(ctx.st, ctx.s, kind, b.id) if kind == "video" else {"available": False, "name": ""}
+        # quality tiers, 2K and AI enlarging are the VIDEO pipeline's; a picture model publishes the sizes it really makes and the settings it supports instead
+        resolution = None if (kind == "image" or media_svc.profile_info(m)) else media_res.options_table(kind, media_svc.caps_for(kind, m), ai=ai["available"], ai_name=ai["name"])
         models.append({"resolution": resolution, "id": m.id, "alias": m.alias, "display_name": display_name(m), "pinned": m.pinned, "external": services.is_external(m, b),
                        "description": (m.meta or {}).get("description"), "negative_prompt": bool(info.get("negative_prompt")),
                        "modes": info.get("modes") or [], "audio": bool(info.get("audio")),
@@ -89,9 +91,10 @@ def options(kind: str, ctx: Ctx = Depends(current)):
                        "defaults": media_svc.option_defaults(kind, m, size, vmax),
                        **({"duration": media_svc.duration_spec(m, vmax)} if kind == "video" and media_svc.has_duration(m) else {}),
                        "loaded": (m.meta or {}).get("loaded"),
-                       "profile": media_svc.profile_info(m)})
+                       "profile": media_svc.profile_info(m),
+                       **({"image": media_image.options(info, size)} if kind == "image" and not media_svc.profile_info(m) else {})})
     ephemeral = bool(_val(ctx, "privacy.ephemeral_allowed") and ctx.principal.can("chat.ephemeral"))
-    return {"kind": kind, "resolution": media_res.public_spec(), "models": models, "ephemeral": ephemeral, "retention_days": _val(ctx, "privacy.chat_retention_days"),
+    return {"kind": kind, "resolution": media_res.public_spec() if kind == "video" else None, "models": models, "ephemeral": ephemeral, "retention_days": _val(ctx, "privacy.chat_retention_days"),
             "prompt_max": media_svc.PROMPT_MAX, "video_max_seconds": vmax if kind == "video" else None,
             "caps": {"concurrent": _val(ctx, "media.max_concurrent_jobs"),
                      "max_queued": max(_val(ctx, "media.max_queued_jobs"), _val(ctx, "media.max_concurrent_jobs")),
@@ -135,7 +138,8 @@ async def parse_prompt_overrides_route(body: PromptOverrideIn, ctx: Ctx = Depend
 
 
 class JobIn(BaseModel):
-    kind: Literal["image", "video"]
+    """A request for a VIDEO. A picture request is ``ImageJobIn`` (routers/media_image.py): it has none of the length, frame-rate, quality or 2K fields below."""
+    kind: Literal["video"]
     model_id: str
     prompt: str = Field(max_length=media_svc.PROMPT_MAX + 1000)
     negative_prompt: str | None = None
@@ -155,9 +159,7 @@ class JobIn(BaseModel):
     output_fps: Literal[24, 30, 48, 60] | None = None  # automatic RIFE motion-compensated output FPS for video
     prompt_override: bool = False                      # when True, explicitly stated technical settings in the prompt override manual controls
     save: bool = True
-    preset: Literal["iphone_photo"] | None = None  # image only: the shared preset (prompt builder, 9:16, routed wording); see preset_params
-    scenes: list[str] = Field(default_factory=list, max_length=12)
-    source_id: str | None = None  # single starting picture (I2V) or picture to edit (image), owned ma_/at_ id
+    source_id: str | None = None  # single starting picture (I2V), owned ma_/at_ id
     # video: library pictures (ma_ ids) used as REFERENCES, in order: the model sees them as <Picture 1> .. <Picture N>. Models that cannot take that many refuse; none is dropped.
     references: list[str] = Field(default_factory=list, max_length=12)
     # video: unified role-assigned attachments (first_frame, last_frame, subject, style, motion, audio)
@@ -331,7 +333,11 @@ def _size(fo) -> int:
 
 
 @router.post("/jobs")
-async def create_job(body: JobIn, ctx: Ctx = Depends(current)):
+async def create_job(body: Annotated[ImageJobIn | JobIn, Field(discriminator="kind")], ctx: Ctx = Depends(current)):
+    """Make a picture (``kind: "image"``: the picture pipeline, routers/media_image.py) or a video (``kind: "video"``: this function). They share access, quota
+    and storage rules and nothing else."""
+    if isinstance(body, ImageJobIn):
+        return await create_image_job(body, ctx)
     ctx.need_scope("media:write")
     _gate(ctx, body.kind)
     s, st, p = ctx.s, ctx.st, ctx.principal
@@ -358,7 +364,7 @@ async def create_job(body: JobIn, ctx: Ctx = Depends(current)):
     save = admit_job(ctx, body.save, body.kind, queued=body.enqueue)
     req = body.model_dump()
     prompt_override_meta: dict | None = None
-    if body.kind == "video" and body.prompt_override:
+    if body.prompt_override:
         info = media_svc.media_info(m)
         po = await prompt_override.parse_prompt_overrides(
             st, s, body.prompt,
@@ -377,11 +383,6 @@ async def create_job(body: JobIn, ctx: Ctx = Depends(current)):
                     req["height"] = None
             prompt_override_meta = {"applied": po["overrides"], "source": po["source"], **({"llm_model": po["llm_model"]} if po.get("llm_model") else {})}
 
-    preset_meta: dict | None = None
-    if body.preset:
-        req, _meta = await preset_params(ctx, body.kind, m, body.prompt, req, body.scenes)
-        preset_meta = {"id": _meta["id"], "label": _meta["label"], "scenes": _meta["scenes"], "prompt": body.prompt}   # kept with the job, so History shows iPhone Photo (not just the model under it)
-
     from .. import chat_svc
     modes = media_svc.media_info(m).get("modes") or []
     src: tuple[dict, bytes] | None = None
@@ -390,8 +391,6 @@ async def create_job(body: JobIn, ctx: Ctx = Depends(current)):
     resolved_atts: list[dict] = []
     att_route: dict | None = None
     if body.media_attachments:
-        if body.kind != "video":
-            raise HTTPException(422, {"code": "invalid", "message": "media_attachments with roles are supported for video generation."})
         try:
             resolved_atts, att_route = video_attachments.validate_attachments(
                 st, s, ctx.user.id, m, [a.model_dump() for a in body.media_attachments]
@@ -403,26 +402,21 @@ async def create_job(body: JobIn, ctx: Ctx = Depends(current)):
     elif source_id and ref_ids:
         raise HTTPException(422, {"code": "invalid", "message": "Send either a starting picture (source_id) or reference pictures (references), not both."})
     elif source_id:
-        if modes and body.kind == "video" and not any(x in modes for x in ("i2v", "ti2v")):
+        if modes and not any(x in modes for x in ("i2v", "ti2v")):
             raise HTTPException(422, {"code": "unsupported", "message": f"{m.alias} cannot animate a starting picture."})
-        if modes and body.kind == "image" and not any(x in modes for x in ("edit", "img2img")):
-            raise HTTPException(422, {"code": "unsupported", "message": f"{m.alias} cannot edit a starting picture."})
         got = chat_svc.load_source(st, s, ctx.user.id, source_id) if source_id.startswith(("ma_", "at_")) else None
         if got is None or got[0]["kind"] != "image":
             raise HTTPException(422, {"code": "asset_missing", "message": "The starting picture is not a picture in your library."})
         src = got
     elif not ref_ids:
-        if modes and body.kind == "video" and not any(x in modes for x in ("t2v", "ti2v")):
+        if modes and not any(x in modes for x in ("t2v", "ti2v")):
             raise HTTPException(422, {"code": "unsupported", "message": f"{m.alias} needs a starting picture."})
-        if modes and body.kind == "image" and not any(x in modes for x in ("txt2img",)):
-            raise HTTPException(422, {"code": "unsupported", "message": f"{m.alias} edits pictures. Attach a starting picture."})
 
     refs: list[tuple[dict, bytes]] = []
     if ref_ids:
-        cap = media_svc.video_ref_cap(m) if body.kind == "video" else 0
+        cap = media_svc.video_ref_cap(m)
         if cap < 1:
-            raise HTTPException(422, {"code": "unsupported", "message": f"{m.alias} cannot use reference pictures." if body.kind == "video"
-                                      else "Reference pictures for a video are the only kind sent here."})
+            raise HTTPException(422, {"code": "unsupported", "message": f"{m.alias} cannot use reference pictures."})
         if len(ref_ids) > cap:
             raise HTTPException(422, {"code": "too_many_pictures", "message": f"{m.alias} takes at most {cap} reference pictures; {len(ref_ids)} were sent. Remove {len(ref_ids) - cap}."})
         for rid in ref_ids:
@@ -435,7 +429,6 @@ async def create_job(body: JobIn, ctx: Ctx = Depends(current)):
     params = check_params(ctx, body.kind, m, req)
     expires = time.time() + days * 86400 if days and days > 0 else None
     extra = {
-        **({"preset": preset_meta} if preset_meta else {}),
         **({"prompt_overrides": prompt_override_meta} if prompt_override_meta else {}),
         **({"h3_route": att_route} if att_route else {}),
         "origin_client": tokens_svc.client_display_name(ctx),
@@ -479,7 +472,7 @@ async def create_job(body: JobIn, ctx: Ctx = Depends(current)):
             if params.get("_res"):
                 sdata, smime, fit = await media_post.fit_source(st, sdata, smime, params["_res"]["aspect"], params["_res"].get("native"))
                 params["_res"]["source_fit"] = fit
-            params["reference_image" if body.kind == "image" else "start_image"] = await ad.media_upload(sdata, smime, "source." + smime.split("/")[-1])
+            params["start_image"] = await ad.media_upload(sdata, smime, "source." + smime.split("/")[-1])
         if refs:
             ad = adapter_for(b, st)
             params["extra_references"] = [await ad.media_upload(d[1], d[0]["mime"], f"reference-{n + 1}." + d[0]["mime"].split("/")[-1]) for n, d in enumerate(refs)]
@@ -535,8 +528,26 @@ async def create_batch_jobs(body: BatchJobsIn, ctx: Ctx = Depends(current)):
         elif body.ordered and idx > 0 and created_ids:
             dep_id = created_ids[-1]
 
+        if body.kind == "image":
+            # a batch of pictures: the picture pipeline's own request. Length, quality tiers and the other video settings are refused, never dropped.
+            carried = {"seconds": item.seconds if item.seconds is not None else body.seconds, "output_fps": item.output_fps if item.output_fps is not None else body.output_fps,
+                       "quality": item.quality if item.quality is not None else body.quality, "aspect": item.aspect if item.aspect is not None else body.aspect,
+                       "prompt_override": item.prompt_override if item.prompt_override is not None else body.prompt_override,
+                       "media_attachments": item.media_attachments if item.media_attachments is not None else body.media_attachments}
+            try:
+                media_image.reject_foreign_fields(carried)
+            except media_image.ImageParamError as e:
+                raise HTTPException(422, {"code": "not_for_pictures", "message": f"Item {idx}: {e}"}) from None
+            sub = ImageJobIn(
+                model_id=item.model_id or body.model_id, prompt=item.prompt, speed=item.speed if item.speed is not None else body.speed, seed=item.seed,
+                source_id=item.source_id, project_id=body.project_id, origin=body.origin or ("mcp" if ctx.token is not None else "experiments"),
+                enqueue=True, idempotency_key=ikey, priority=item.priority or 0, batch_id=batch_id, depends_on_job_id=dep_id)
+            res_job = await create_image_job(sub, ctx)
+            created_ids.append(res_job["id"])
+            jobs_out.append(res_job)
+            continue
         sub = JobIn(
-            kind=body.kind,
+            kind="video",
             model_id=item.model_id or body.model_id,
             prompt=item.prompt,
             seconds=item.seconds if item.seconds is not None else body.seconds,

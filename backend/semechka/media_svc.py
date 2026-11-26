@@ -23,7 +23,7 @@ from typing import Any
 
 from sqlalchemy import func, select
 
-from . import adapters, media_res, media_store, services, video_duration
+from . import adapters, media_image, media_res, media_store, services, video_duration
 from .adapters import AdapterError
 from .backends_svc import adapter_for
 from .media_models import MediaAsset, MediaJob
@@ -134,6 +134,17 @@ class ParamError(ValueError):
 
 
 def validate_params(kind: str, m: Model, body: dict, video_max_s: int) -> dict:
+    """Check one request against the model's limits. Pictures and videos have separate pipelines: a picture request is validated by ``media_image`` (no
+    length, no frame rate, no quality tier or 2K copy, no post-processing: it is refused if it carries one), a video request below."""
+    if kind == "image":
+        try:
+            return media_image.validate_params(m.alias, media_info(m), body)
+        except media_image.ImageParamError as e:
+            raise ParamError(str(e)) from None
+    return _validate_video_params(kind, m, body, video_max_s)
+
+
+def _validate_video_params(kind: str, m: Model, body: dict, video_max_s: int) -> dict:
     info = media_info(m)
     lim, dfl = info.get("limits") or {}, info.get("defaults") or {}
 
@@ -159,7 +170,7 @@ def validate_params(kind: str, m: Model, body: dict, video_max_s: int) -> dict:
         ew, eh = body.get("width"), body.get("height")
         if ew is None and eh is None:
             body = {**body, "width": res_block["native"]["w"], "height": res_block["native"]["h"]}
-        elif kind == "video":
+        else:
             if isinstance(ew, bool) or isinstance(eh, bool) or not isinstance(ew, int) or not isinstance(eh, int):
                 raise ParamError("width and height must be whole numbers.")
             res_list = [tuple(r) for r in (lim.get("resolutions") or [])]
@@ -168,8 +179,6 @@ def validate_params(kind: str, m: Model, body: dict, video_max_s: int) -> dict:
             if media_res._near(ew, eh, res_block["aspect"]) > media_res.ASPECT_TOL:
                 raise ParamError(f"{ew}×{eh} does not match the {res_block['aspect']} aspect ratio.")
             res_block = {**res_block, "native": {"w": ew, "h": eh}}
-        else:
-            body = {**body, "width": res_block["native"]["w"], "height": res_block["native"]["h"]}
     prompt = str(body.get("prompt") or "").strip()
     if not prompt:
         raise ParamError("Write a prompt first.")
@@ -242,58 +251,45 @@ def validate_params(kind: str, m: Model, body: dict, video_max_s: int) -> dict:
 
     g_lo, g_hi = (lim.get("guidance") or [0, 20])[:2]
     out["guidance"] = num("guidance", g_lo, g_hi, integer=False)
-    mult = int(lim.get("multiple") or 8)
-    if kind == "image":
-        lo, hi = int(lim.get("min_side") or 256), int(lim.get("max_side") or 1024)
-        for k in ("width", "height"):
-            out[k] = num(k, lo, hi)
-            if out[k] is None or out[k] % mult:
-                raise ParamError(f"{k} must be a multiple of {mult} for this model.")
-        sched = body.get("scheduler")
-        if sched:
-            if sched not in (info.get("schedulers") or []):
-                raise ParamError("This model does not offer that scheduler.")
-            out["scheduler"] = sched
-    else:
-        res = [tuple(r) for r in (lim.get("resolutions") or [])]
-        w, h = pick("width", dfl.get("width")), pick("height", dfl.get("height"))
-        if res and (w, h) not in res:
-            raise ParamError("Pick one of the resolutions this model supports.")
-        out["width"], out["height"] = int(w), int(h)
-        if body.get("seconds") is not None and body.get("frames") is None:
-            # a length in SECONDS: the nearest frame count this model accepts, at its own frame rate (frames/fps win when both are sent: older clients keep working)
-            try:
-                plan = video_duration.to_frames(body["seconds"], lim, dfl, video_max_s, fps=body.get("fps"))
-            except video_duration.DurationError as e:
-                raise ParamError(str(e)) from None
-            body = {**body, "frames": plan["frames"], "fps": plan["fps"]}
-            out["seconds"] = plan["seconds"]
-            if plan.get("exact_trim"):
-                out["_target_seconds"] = plan["seconds"]
-        f_lo, f_hi = (lim.get("frames") or [5, 121])[:2]
-        frames = num("frames", f_lo, f_hi)
-        fps_lo, fps_hi = (lim.get("fps") or [8, 30])[:2]
-        fps = num("fps", fps_lo, fps_hi)
-        if frames is None or fps is None:
-            raise ParamError("frames and fps are required for video generation.")
+    res = [tuple(r) for r in (lim.get("resolutions") or [])]
+    w, h = pick("width", dfl.get("width")), pick("height", dfl.get("height"))
+    if res and (w, h) not in res:
+        raise ParamError("Pick one of the resolutions this model supports.")
+    out["width"], out["height"] = int(w), int(h)
+    if body.get("seconds") is not None and body.get("frames") is None:
+        # a length in SECONDS: the nearest frame count this model accepts, at its own frame rate (frames/fps win when both are sent: older clients keep working)
         try:
-            video_duration.check_frames(frames, fps, lim, dfl, video_max_s)
+            plan = video_duration.to_frames(body["seconds"], lim, dfl, video_max_s, fps=body.get("fps"))
         except video_duration.DurationError as e:
             raise ParamError(str(e)) from None
-        out["frames"], out["fps"] = frames, fps
-        ofps = body.get("output_fps")
-        if ofps is not None:
-            if isinstance(ofps, bool) or not isinstance(ofps, (int, float)) or int(ofps) != ofps or int(ofps) not in video_duration.OUTPUT_FPS_OPTIONS:
-                raise ParamError(f"output_fps must be one of {', '.join(str(x) for x in video_duration.OUTPUT_FPS_OPTIONS)}.")
-            out["output_fps"] = int(ofps)
-        if out.get("_target_seconds") or (out.get("output_fps") and out["output_fps"] > fps):
-            if res_block is None:
-                res_block = {"v": 1, "quality": None, "aspect": None, "enhance_2k": False, "plan": None, "native": {"w": out["width"], "h": out["height"]}, "stage": "generating"}
-            if out.get("_target_seconds"):
-                res_block["target_seconds"] = float(out["_target_seconds"])
-            if out.get("output_fps"):
-                res_block["output_fps"] = int(out["output_fps"])
-        out.pop("_target_seconds", None)
+        body = {**body, "frames": plan["frames"], "fps": plan["fps"]}
+        out["seconds"] = plan["seconds"]
+        if plan.get("exact_trim"):
+            out["_target_seconds"] = plan["seconds"]
+    f_lo, f_hi = (lim.get("frames") or [5, 121])[:2]
+    frames = num("frames", f_lo, f_hi)
+    fps_lo, fps_hi = (lim.get("fps") or [8, 30])[:2]
+    fps = num("fps", fps_lo, fps_hi)
+    if frames is None or fps is None:
+        raise ParamError("frames and fps are required for video generation.")
+    try:
+        video_duration.check_frames(frames, fps, lim, dfl, video_max_s)
+    except video_duration.DurationError as e:
+        raise ParamError(str(e)) from None
+    out["frames"], out["fps"] = frames, fps
+    ofps = body.get("output_fps")
+    if ofps is not None:
+        if isinstance(ofps, bool) or not isinstance(ofps, (int, float)) or int(ofps) != ofps or int(ofps) not in video_duration.OUTPUT_FPS_OPTIONS:
+            raise ParamError(f"output_fps must be one of {', '.join(str(x) for x in video_duration.OUTPUT_FPS_OPTIONS)}.")
+        out["output_fps"] = int(ofps)
+    if out.get("_target_seconds") or (out.get("output_fps") and out["output_fps"] > fps):
+        if res_block is None:
+            res_block = {"v": 1, "quality": None, "aspect": None, "enhance_2k": False, "plan": None, "native": {"w": out["width"], "h": out["height"]}, "stage": "generating"}
+        if out.get("_target_seconds"):
+            res_block["target_seconds"] = float(out["_target_seconds"])
+        if out.get("output_fps"):
+            res_block["output_fps"] = int(out["output_fps"])
+    out.pop("_target_seconds", None)
     out = {k: v for k, v in out.items() if v is not None}
     if res_block:
         out["_res"] = res_block          # never sent to the engine: ``submit`` keeps it with the job (params.res)

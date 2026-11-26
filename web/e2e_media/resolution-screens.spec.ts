@@ -1,12 +1,10 @@
-// Quality + Aspect ratio + Enhance to 2K on the Images and Videos screens, the conversation studio's composer and the result card, in real Chrome against the real Semechka server,
+// Quality + Aspect ratio + Enhance to 2K on the VIDEOS screen, the conversation studio's composer (video mode) and the video result card (pictures have none of this: see image-pipeline.spec.ts), in real Chrome against the real Semechka server,
 // the real database and disk, real ffmpeg (the pipeline in backend/semechka/media_post.py runs for real) and the engine double (fake_engine.py: a widescreen video model and a SeedVR2 profile).
 //   MEDIA_E2E_ENGINE_PORT=8891 MEDIA_E2E_APP_PORT=8892 MEDIA_E2E_TMP=.e2e-resscr-tmp npx playwright test -c playwright.media.config.ts resolution-screens
 import { test, expect, type Page } from '@playwright/test';
 import path from 'node:path';
 import { MP, TMP } from '../playwright.media.config';
-import { fixtures, shot } from './helpers';
-
-const F = fixtures();
+import { shot } from './helpers';
 
 test.use({ storageState: path.join(TMP, 'auth', 'owner.json') });
 test.describe.configure({ mode: 'serial' });
@@ -31,36 +29,6 @@ async function noOverflow(page: Page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
 }
 
-test('1 Images: Quality 1080p and Aspect ratio 16:9 are the defaults, 2K is off, and the sentence under them says honestly what is made and changes with every choice', async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto('/image');
-  await model(page, /Fake Turbo/);                                              // makes 768 px at most: 1080p is an enlargement and must say so
-  const q = res(page).getByTestId('res-quality'), a = res(page).getByTestId('res-aspect');
-  await expect(q).toHaveValue('1080p');
-  await expect(a).toHaveValue('16:9');
-  await expect(res(page).getByTestId('res-2k')).not.toBeChecked();
-  expect(await q.locator('option').allTextContents()).toEqual(['768p', '1080p']);
-  expect(await a.locator('option').allTextContents()).toEqual(['16:9 · Landscape', '9:16 · Portrait', '4:3 · Classic', '1:1 · Square']);
-  await expect(note(page)).toContainText('1920×1080');
-  await expect(note(page)).toContainText('AI upscaling');
-  await expect(note(page)).not.toContainText('natively');
-  const first = await note(page).textContent();
-  await a.selectOption('1:1');
-  await q.selectOption('768p');
-  await expect(note(page)).toContainText('Made natively at 768×768');            // a size this model makes as it is
-  await a.selectOption('4:3');
-  await q.selectOption('1080p');
-  await expect(note(page)).toContainText('1440×1080');
-  await expect(note(page)).not.toContainText('natively');
-  await res(page).getByTestId('res-2k').check();
-  await expect(note(page)).toContainText('2K');
-  await expect(note(page)).toContainText('1920×1440');
-  expect(await note(page).textContent()).not.toBe(first);
-  await res(page).getByTestId('res-2k').uncheck();
-  await a.selectOption('16:9');
-  await both(page, 'rs-1-image', async () => { await noOverflow(page); });
-});
-
 test('2 a shape the model cannot make is greyed out with the reason, and Generate says so instead of sending something else', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/video');
@@ -84,21 +52,6 @@ test('2 a shape the model cannot make is greyed out with the reason, and Generat
   await model(page, /Fake Wide/);                                                // every shape is there again
   for (const v of ['16:9', '9:16', '4:3', '1:1']) await expect(a.locator(`option[value="${v}"]`)).toBeEnabled();
   await expect(page.getByTestId('generate')).toBeEnabled();
-});
-
-test('3 the request carries quality, aspect and enhance_2k and no raw width or height', async ({ page }) => {
-  await page.goto('/image');
-  await model(page, /FLUX\.2 klein/);
-  await page.getByLabel('What should the picture show?').fill('a lighthouse at dusk');
-  await res(page).getByTestId('res-aspect').selectOption('9:16');
-  await res(page).getByTestId('res-2k').check();
-  const req = page.waitForRequest((r) => r.url().endsWith('/api/media/jobs') && r.method() === 'POST');
-  await page.getByTestId('generate').click();
-  const body = (await req).postDataJSON();
-  expect(body).toMatchObject({ kind: 'image', quality: '1080p', aspect: '9:16', enhance_2k: true });
-  expect(body).not.toHaveProperty('width');
-  expect(body).not.toHaveProperty('height');
-  await expect(result(page).locator('figure.res').first()).toBeVisible({ timeout: 90_000 });
 });
 
 test('4 a finished video: the file asked for first, a 2K copy and the original, each with its real size, how it was made and a download', async ({ page }) => {
@@ -146,23 +99,7 @@ test('4 a finished video: the file asked for first, a 2K copy and the original, 
   await shot(page, 'rs-4-video-variants-390');
 });
 
-test('5 pictures: AI upscaling that is not set up is said plainly, the size asked for is still made by resizing and labelled so', async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto('/image');
-  await model(page, /Fake Turbo/);
-  await page.getByLabel('What should the picture show?').fill('a red bicycle');
-  await page.getByTestId('generate').click();
-  const card = result(page).locator('.mcard');
-  await expect(card.locator('figure.res').first()).toBeVisible({ timeout: 90_000 });
-  const radios = card.getByRole('radiogroup', { name: 'Which file' }).getByRole('radio');
-  await expect(radios).toHaveCount(2, { timeout: 60_000 });
-  expect(await radios.allTextContents()).toEqual(['1080p · 1920×1080', 'Original · 768×432']);
-  await expect(card.getByTestId('how-made')).toContainText('resized (no new detail)');     // never called AI when it was not
-  await expect(card.locator('.warnline')).toContainText('AI enhancement failed');
-  await both(page, 'rs-5-image-result', async () => { await noOverflow(page); });
-});
-
-test('6 the conversation studio composer: the same picker in the picture and video settings, 44 px targets on a phone, Generate off with the reason on a shape the model lacks', async ({ page }) => {
+test('6 the conversation studio composer: the picker in the video settings (none for pictures), 44 px targets on a phone, Generate off with the reason on a shape the model lacks', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/chat?new=' + Date.now());
   await page.getByRole('radio', { name: 'Video' }).click();
@@ -174,7 +111,7 @@ test('6 the conversation studio composer: the same picker in the picture and vid
   await shot(page, 'rs-6-composer-1440');
   await page.getByRole('radio', { name: 'Picture' }).click();
   await model(page, /FLUX\.2 klein/);
-  await expect(res(page)).toBeVisible();
+  await expect(res(page)).toHaveCount(0);                                        // pictures have no quality tier: the sizes are the model's own
   await page.getByRole('radio', { name: 'Video' }).click();
   await model(page, /Fake Narrow/);
   await expect(res(page).locator('option[value="16:9"]')).toBeDisabled();
@@ -200,16 +137,3 @@ test('7 dark theme: the picker and the result card read the same', async ({ page
   await shot(page, 'rs-7-dark-result-1440');
 });
 
-test('8 a picture to edit sets the starting shape to its own, until the person chooses another: nothing is trimmed or extended by surprise', async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto('/image');
-  await model(page, /FLUX\.2 klein/);
-  const a = res(page).getByTestId('res-aspect');
-  await expect(a).toHaveValue('16:9');
-  await page.locator('input[type=file]').setInputFiles(F.a);                       // 600×600
-  await expect(a).toHaveValue('1:1', { timeout: 30_000 });
-  await a.selectOption('4:3');
-  await page.locator('input[type=file]').setInputFiles(F.b);                       // 500×700: would be 9:16, but the person chose
-  await expect(page.getByText(/portrait-b/).first()).toBeVisible({ timeout: 30_000 });
-  await expect(a).toHaveValue('4:3');
-});

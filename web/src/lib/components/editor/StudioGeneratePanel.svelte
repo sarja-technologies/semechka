@@ -11,9 +11,8 @@
   import Icon from '$lib/components/Icon.svelte';
   import ModelChooser from '$lib/components/chat/ModelChooser.svelte';
   import VideoSettings from '$lib/components/chat/VideoSettings.svelte';
-  import ResolutionPicker from '$lib/components/media/ResolutionPicker.svelte';
   import MediaThumb from '$lib/components/media/MediaThumb.svelte';
-  import { defaultRes, planFor, resParams, type ResState } from '$lib/media/resolution';
+  import { sizeKey, sizeLabel } from '$lib/media/image';
   import {
     buildVideoParams,
     defaultVideoSettings,
@@ -86,8 +85,6 @@
   let imgModelId = $state<string | undefined>(undefined);
   let imgPrompt = $state('');
   let imgVariants = $state(1);
-  let imgRes = $state<ResState>(defaultRes(null));
-  let imgResInit = false;
   let imgNativeSize = $state('');
   let imgSeed = $state('');
   let imgSteps = $state('');
@@ -103,20 +100,10 @@
       imgModelId = c.default ?? c.models[0]?.id ?? undefined;
     }
   });
-  $effect(() => {
-    if (imgOpts?.resolution && !imgResInit) {
-      imgResInit = true;
-      imgRes = defaultRes(imgOpts.resolution);
-    }
-  });
 
   const imgModel = $derived<any>(imgOpts?.models?.find((m: any) => m.id === imgModelId));
-  const imgUseRes = $derived(Boolean(imgOpts?.resolution && imgModel?.resolution));
-  const imgPlan = $derived(imgUseRes ? planFor(imgModel?.resolution, imgRes) : undefined);
-  const imgSizes = $derived.by(() => {
-    const list: number[][] = imgModel?.limits?.resolutions ?? [];
-    return list.filter((r) => Array.isArray(r) && r.length >= 2).map((r) => ({ v: `${r[0]}x${r[1]}`, label: `${r[0]} × ${r[1]}` }));
-  });
+  // a picture is the size its model makes: the offered sizes come from the model (no quality tier, no 2K, nothing scaled afterwards)
+  const imgSizes = $derived.by(() => ((imgModel?.image?.sizes?.sizes ?? []) as any[]).map((z) => ({ v: sizeKey(z), label: `${z.name ? z.name + ' · ' : ''}${sizeLabel(z)}${z.tier === 'large' ? ' (larger)' : ''}` })));
   const imgCanSteps = $derived(Array.isArray(imgModel?.limits?.steps) && imgModel.limits.steps.length >= 2);
   const imgCanGuidance = $derived(Array.isArray(imgModel?.limits?.guidance) && imgModel.limits.guidance.length >= 2);
   const imgNeedRef = $derived(Boolean(imgModel?.modes?.length && !imgModel.modes.includes('txt2img')));
@@ -212,7 +199,6 @@
     if (!prompt) { err = 'Enter an image prompt first.'; return; }
     if (!imgModelId) { err = 'Choose an image model.'; return; }
     if (imgNeedRef) { err = `${imgModel?.display_name ?? imgModel?.alias ?? 'This model'} requires a reference image. Choose a text-to-image model.`; return; }
-    if (imgUseRes && imgPlan && !imgPlan.supported) { err = imgPlan.reason ?? 'Unsupported aspect ratio for this model.'; return; }
 
     const basePayload: Record<string, unknown> = {
       kind: 'image',
@@ -221,9 +207,7 @@
       save: true,
       origin: 'studio'
     };
-    if (imgUseRes) {
-      Object.assign(basePayload, resParams(imgRes));
-    } else if (imgNativeSize) {
+    if (imgNativeSize) {
       const [w, h] = imgNativeSize.split('x').map(Number);
       if (w > 0 && h > 0) { basePayload.width = w; basePayload.height = h; }
     } else if (imgModel?.defaults?.width && imgModel?.defaults?.height) {
@@ -327,9 +311,7 @@
         ></textarea>
       </label>
 
-      {#if imgUseRes && imgOpts?.resolution}
-        <ResolutionPicker spec={imgOpts.resolution} res={imgModel?.resolution} bind:value={imgRes} id="studio-img-res" />
-      {:else if imgSizes.length}
+      {#if imgSizes.length}
         <label class="field">
           <span>Size</span>
           <select class="input" bind:value={imgNativeSize}>

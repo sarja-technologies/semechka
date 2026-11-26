@@ -1,6 +1,9 @@
-# Quality, aspect ratio and Enhance to 2K (0.13.0)
+# Quality, aspect ratio and Enhance to 2K (0.13.0; videos only since 0.21.0)
 
-Every picture and video screen (Images, Videos, the chat composer, Imajutsu, OpenJutsu Studio, Work Mode's media tools) asks for the same two things:
+> **Since 0.21.0 this applies to videos only.** Pictures have their own pipeline (`docs/IMAGES_PIPELINE.md`): a picture is made at a size the model makes and stored as returned; a picture request that names
+> `quality`, `aspect` or `enhance_2k` is refused. The rest of this page describes the video pipeline (the picture cases below are history).
+
+Every video screen (Videos, the chat composer's Video mode, OpenJutsu Studio, Work Mode's video tool) asks for the same two things:
 
 | Aspect ratio | 768p | 1080p | Enhance to 2K |
 |---|---|---|---|

@@ -213,15 +213,8 @@ def normalize_spec(st, s, user_id: str, raw, *, check_model: bool = True) -> dic
         for k in ("native", "output"):
             if d["size"][k] and d["size"][k]["width"] * d["size"][k]["height"] > (plan_mod.MAX_OUT_AI_PIXELS if ai_up and k == "output" else plan_mod.MAX_OUT_PIXELS):
                 raise ImajutsuError(422, "invalid", "That size is larger than the Spark upscales reliably (about 90 megapixels)." if ai_up and k == "output" else "That size is larger than 8K.")
-    fin = raw.get("finish")
-    if fin is not None:           # Quality + Aspect ratio (+ 2K): applies to the text-to-picture modes (the plan says which); other modes keep it unused
-        if not isinstance(fin, dict):
-            raise ImajutsuError(422, "invalid", "finish must be an object.")
-        try:
-            fq, fa = media_res.parse(fin.get("quality"), fin.get("aspect"))
-        except media_res.ResError as e:
-            raise ImajutsuError(422, "invalid", str(e)) from None
-        d["finish"] = {"quality": fq, "aspect": fa, "enhance_2k": bool(fin.get("enhance_2k"))}
+    # ``finish`` (a Quality + Aspect ratio + 2K choice that scaled the finished picture) was removed with the picture pipeline split: a picture is the size the model
+    # made. An older project that still carries one keeps opening; the choice is ignored (the shape and the model's own size are used).
     q = raw.get("quality", "standard")
     if q not in plan_mod.QUALITY:
         raise ImajutsuError(422, "invalid", "quality must be one of: " + ", ".join(plan_mod.QUALITY) + ".")
@@ -846,18 +839,12 @@ async def generate(st, s, user, project: StudioProject, body: dict) -> dict:
                   "pictures_sent": len(pictures), "negative_sent": pln["prompt"]["negative_sent"], "seeds": seeds,
                   "prompt_sentences": pln["prompt"]["sentences"], "native": pln["native"], "output": pln["output"]}
     expires = time.time() + days * 86400 if days and days > 0 else None
-    fin = pln.get("finish")
-    res = ({"v": 1, "quality": fin["quality"], "aspect": fin["aspect"], "enhance_2k": fin["enhance_2k"], "stage": "generating",
-            "native": {"w": pln["work"]["width"], "h": pln["work"]["height"]}, "plan": {"source": "imajutsu"}}
-           if fin and fin["plan"]["supported"] else None)
     batch = "ib_" + uuid.uuid4().hex[:16]
     jobs: list[str] = []
     try:
         ids = await media_svc.upload_inputs(st, b, uploads) if uploads else {}
         for i in range(count):
             params = {**clean, "seed": seeds[i], **ids}
-            if res:
-                params["_res"] = dict(res)       # media_svc.submit keeps it with the job and never sends it to the engine; media_post then brings the file to the asked-for size
             if pln["denoise"] is not None and em in ("img2img", "inpaint"):
                 params["denoise"] = pln["denoise"]
             block = {"version": 1, "project_id": project.id, "mode": mode, "operation": em, "engine_mode": em, "model": facts["engine_id"], "model_id": m.id, "spec": spec,
@@ -1116,7 +1103,7 @@ async def start_adjust(st, s, user, aid: str, raw_recipe, name: str | None) -> m
     return _spawn(st, user.id, pic.id, work)
 
 
-async def start_upscale(st, s, user, aid: str, width: int, height: int, name: str | None = None, engine: str = "lanczos") -> tuple[media_lib.EditTask, dict]:
+async def start_upscale(st, s, user, aid: str, width: int, height: int, name: str | None = None, engine: str = "lanczos", sharpen: bool = False) -> tuple[media_lib.EditTask, dict]:
     if engine not in plan_mod.UPSCALE_ENGINES:
         raise ImajutsuError(422, "invalid", "engine must be lanczos, seedvr2 or esrgan.")
     if engine != "lanczos":
@@ -1135,13 +1122,13 @@ async def start_upscale(st, s, user, aid: str, width: int, height: int, name: st
     tc = _task_ctx(st, s, principal, pic)
     s.commit()
     info = {"scaling": kind, "method": "lanczos", "from": {"width": pic.width, "height": pic.height}, "to": {"width": w, "height": h},
-            "label": "Scaled, no new detail" if kind == "upscale" else "Scaled down", "ai": False}
+            "label": ("Scaled, no new detail" if kind == "upscale" else "Scaled down") + (", sharpened" if sharpen else ""), "ai": False, "sharpened": bool(sharpen)}
 
     async def work(t):
         fmt = "jpg" if pic.mime == "image/jpeg" else "png"
         with open_pics(st, [pic]) as [path]:
             head = path.read_bytes()[:65536] if pic.mime == "image/jpeg" else b""
-            data = await pixel_work(st, pix.lanczos_unsharp, path, pix.demuxer_of(pic.mime), pix.orientation_of(head, pic.mime), w, h, fmt)
+            data = await pixel_work(st, pix.lanczos_unsharp, path, pix.demuxer_of(pic.mime), pix.orientation_of(head, pic.mime), w, h, fmt, sharpen)
         nm = media_lib.clean_name(name, "image") if name else f"{_stem(pic.name)} ({w}x{h}).{fmt}"
         meta = {"parent": pic.id, "imajutsu": {"kind": "scaled", **info, "parent": pic.id}}
         return await media_lib.ingest(st, user_id=user.id, name=nm, body=_bytes_iter(data), declared=len(data), cap=tc.cap, ephemeral=tc.ephemeral,

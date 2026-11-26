@@ -604,7 +604,7 @@ def _finish_tool(w: Wk, jid: str, alias: str, kind: str, out: str | None, prompt
     return res
 
 
-@work_tool("generate_image", "Make a picture and wait; returns once the PNG is in /work/artifacts/. size 512 or 768x512, or quality 768p|1080p with aspect 16:9|9:16|4:3|1:1 (and enhance_2k); source_file edits a picture.",
+@work_tool("generate_image", "Make a picture and wait; returns once the PNG is in /work/artifacts/. size 512 or 768x512 (a size the model makes; the picture is stored exactly as it comes back); source_file edits a picture.",
            '{"prompt": "<what to draw>", "model": "<image model>", "size": "512", "out": "artifacts/<name>.png"}')
 def t_generate_image(tc, w: Wk, a: dict) -> ToolOut:
     prompt = a_str(a, "prompt", maxlen=media_svc.PROMPT_MAX).strip()
@@ -635,8 +635,8 @@ def t_generate_image(tc, w: Wk, a: dict) -> ToolOut:
     width, height = _parse_size(a.get("size"), dfl.get("width", 512), dfl.get("height", 512))
     body = {"prompt": prompt, "width": width, "height": height, "steps": a.get("steps"), "seed": a.get("seed", -1),
             "guidance": a.get("guidance"), "negative_prompt": a.get("negative_prompt")}
-    if a.get("quality") or a.get("aspect"):         # the same two choices as the Images page: the size follows from them
-        body.update(width=None, height=None, quality=a.get("quality"), aspect=a.get("aspect"), enhance_2k=bool(a.get("enhance_2k")))
+    if a.get("quality") or a.get("aspect") or a.get("enhance_2k"):
+        raise ToolError("generate_image takes a size the model makes (for example \"1024\" or \"1344x768\"); quality tiers, aspect crops and 2K copies are not part of making a picture.")
     try:
         params = media_svc.validate_params("image", m, body, vmax)
     except media_svc.ParamError as e:

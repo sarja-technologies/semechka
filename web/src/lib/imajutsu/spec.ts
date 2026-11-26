@@ -28,8 +28,7 @@ export function defaultSpec(mode = 'generate'): Spec {
     aspect: mode === 'generate' || mode === 'advanced' ? { id: '16:9', w: 16, h: 9 } : { id: '9:16', w: 9, h: 16 }, size: { native: null, output: null }, quality: 'standard', seed: null, count: 1,
     source_asset: null, mask_asset: null, selection: { box: null, feather: 0, invert: false, keep_outside: null },
     outpaint: { pad: null, target: null, anchor: { x: 0.5, y: 0.5 }, overlap: 0 }, upscale: { refine: false, strength: 0.3, engine: 'lanczos' },
-    references: [], model: null, advanced: {}, adjustments: {},
-    finish: mode === 'generate' || mode === 'advanced' ? { quality: '1080p', aspect: '16:9', enhance_2k: false } : null
+    references: [], model: null, advanced: {}, adjustments: {}
   };
 }
 
@@ -37,7 +36,8 @@ const sz = (v: any) => (v && typeof v.width === 'number' && typeof v.height === 
 
 /** What the server stored, filled in with defaults for anything it does not (yet) keep. */
 export function normalizeSpec(raw: Partial<Spec> | null | undefined): Spec {
-  const r: any = raw ?? {}, d = defaultSpec(typeof r.mode === 'string' ? r.mode : 'generate');
+  const { finish: _legacyFinish, ...r }: any = raw ?? {};    // an older project may carry a Quality / 2K choice: pictures no longer have one, so it is dropped
+  const d = defaultSpec(typeof r.mode === 'string' ? r.mode : 'generate');
   return {
     ...d, ...r, kind: 'image',
     preset: { ...d.preset, ...(r.preset ?? {}), scenes: Array.isArray(r.preset?.scenes) ? r.preset.scenes.map(String) : [] },
@@ -49,7 +49,6 @@ export function normalizeSpec(raw: Partial<Spec> | null | undefined): Spec {
     references: Array.isArray(r.references) ? r.references.filter((x: any) => x?.asset).map((x: any): RefItem => ({ asset: String(x.asset), active: x.active !== false, role: x.role ?? null, preserve: String(x.preserve ?? ''), label: String(x.label ?? '') })) : [],
     advanced: r.advanced && typeof r.advanced === 'object' ? r.advanced : {},
     adjustments: r.adjustments && typeof r.adjustments === 'object' ? r.adjustments : {},
-    finish: r.finish && typeof r.finish === 'object' && r.finish.quality && r.finish.aspect ? { quality: String(r.finish.quality), aspect: String(r.finish.aspect), enhance_2k: !!r.finish.enhance_2k } : null,
     prompt: String(r.prompt ?? ''), negative: String(r.negative ?? ''), count: Math.min(4, Math.max(1, Math.round(Number(r.count) || 1)))
   };
 }

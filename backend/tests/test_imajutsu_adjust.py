@@ -237,6 +237,16 @@ def test_adjust_makes_a_new_asset_and_never_touches_the_original(im, tmp_path):
     assert [x["id"] for x in listed] == [new["id"]]
 
 
+def test_plain_scaling_does_not_sharpen_unless_asked(im, tmp_path):
+    a = up(im, png_of(gradient(300, 200)), "small.png")
+    plain = im.post(f"/api/imajutsu/assets/{a['id']}/upscale", json={"width": 900, "height": 600})
+    assert plain.json()["sharpened"] is False and plain.json()["label"] == "Scaled, no new detail"
+    wait_task(im, plain.json()["task"])          # one edit runs at a time
+    sharp = im.post(f"/api/imajutsu/assets/{a['id']}/upscale", json={"width": 600, "height": 400, "sharpen": True})
+    assert sharp.json()["sharpened"] is True and sharp.json()["label"].endswith("sharpened")
+    wait_task(im, sharp.json()["task"])
+
+
 def test_scaling_is_lanczos_labelled_and_exact(im, tmp_path):
     a = up(im, png_of(gradient(300, 200)), "small.png")
     r = im.post(f"/api/imajutsu/assets/{a['id']}/upscale", json={"width": 900, "height": 600})
