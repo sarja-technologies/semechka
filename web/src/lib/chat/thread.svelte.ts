@@ -9,7 +9,7 @@ export type Msg = {
   id: string; parent_id: string | null; role: 'user' | 'assistant' | string; kind: 'text' | 'image' | 'video' | string;
   content: string; status: string; created_at: number; model: string | null; model_id: string | null;
   meta: { trimmed?: number; operation?: string; source?: string; refs?: string[]; ref_mode?: boolean; preset?: { id: string; label?: string; scenes?: string[] }; error?: string };
-  tech: Record<string, any>; attachments?: Attachment[]; media?: any; sources?: any[];
+  tech: Record<string, any>; tps?: number | null; attachments?: Attachment[]; media?: any; sources?: any[];
   siblings?: { index: number; count: number; prev: string | null; next: string | null } | null;
   local?: boolean; // a no-save message held only in this tab
 };
@@ -239,7 +239,7 @@ export class Thread {
         if (mode !== 'regenerate') out.push(localMsg('user', turn.content, { attachments: turn.attachments }));
         const text = final?.content ?? cur.text;
         if (text || cur.error) out.push(localMsg('assistant', text, { status: cur.error ? 'error' : final?.status ?? 'stopped', model: turn.modelLabel,
-          model_id: turn.modelId, tech: final?.tech ?? {}, sources: final?.sources, meta: final?.trimmed ? { trimmed: final.trimmed } : {}, created_at: now }));
+          model_id: turn.modelId, tech: final?.tech ?? {}, tps: final?.tps ?? null, sources: final?.sources, meta: final?.trimmed ? { trimmed: final.trimmed } : {}, created_at: now }));
         this.messages = out;
         keep(out.at(-1)?.role === 'assistant' ? out.at(-1)!.id : undefined);
       } else if (final?.message) {

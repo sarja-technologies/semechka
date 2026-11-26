@@ -101,8 +101,8 @@
         {#if user && canBranch}<button class="btn ghost icon sm" title="Edit" aria-label="Edit and resend" onclick={() => (editing = m.content)}><Icon name="edit" size={15} /></button>{/if}
         {#if !user && canRegenerate}<button class="btn ghost icon sm" title={media ? 'Make another' : 'Regenerate'} aria-label={media ? 'Make another version' : 'Regenerate reply'} onclick={() => act.regenerate(m)}><Icon name="refresh" size={15} /></button>{/if}
         {#if !user && techOn && act.details && Object.keys(m.tech ?? {}).length}<button class="btn ghost icon sm" title="Technical details" aria-label="Technical details" aria-pressed={selected} onclick={() => act.details?.(m)}><Icon name="cpu" size={15} /></button>{/if}
-        {#if !user && techOn && m.tech?.tokens_per_s}<span class="chip mono tiny">{m.tech.tokens_per_s} tok/s</span>{/if}
       {/if}
+      {#if !user && !media && m.tps}<span class="tps mono tiny">{m.tps} tok/s</span>{/if}
     </div>
   {/if}
 </article>
@@ -137,6 +137,7 @@
     .acts > .btn { opacity: 0; transition: opacity var(--fast) var(--ease); }
     .msg:hover .acts > .btn, .msg:focus-within .acts > .btn, .msg.sel .acts > .btn { opacity: 1; }
   }
+  .tps { color: var(--fg-muted); padding: 0 6px; }
   .ver { display: inline-flex; align-items: center; gap: 2px; color: var(--fg-muted); }
   .flip { display: grid; transform: rotate(180deg); }
   .msg.sel .body { outline: 2px solid var(--border-strong); outline-offset: 6px; border-radius: 2px; }

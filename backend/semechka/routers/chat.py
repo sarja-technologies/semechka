@@ -81,7 +81,8 @@ def _out(st, s, p, user_id: str, m: Message, models: dict, sources: dict | None 
            "content": st.vault.decrypt(m.content_enc, "content"), "status": m.status,
            "created_at": m.created_at, "model": mod.alias if mod else None, "model_id": m.model_id,
            "meta": chat_svc.public_meta(meta),
-           "tech": services.filter_tech(p, m.stats or {}) if m.role == "assistant" else {}}
+           "tech": services.filter_tech(p, m.stats or {}) if m.role == "assistant" else {},
+           "tps": (m.stats or {}).get("tokens_per_s") if m.role == "assistant" else None}  # generation speed, shown under every reply
     if meta.get("attachments"):
         atts = atts if atts is not None else chat_svc.attachments_for(st, s, user_id, [m])
         out["attachments"] = [atts.get(i) or {"id": i, "missing": True} for i in meta["attachments"]]
@@ -860,7 +861,7 @@ async def _stream(ctx_args, model_pk, messages, params, *, save, conv_id, user_m
         yield _sse({"type": "error", "message": err or "The model backend failed.", "assistant_id": asst_id})
     done = {"type": "done", "assistant_id": asst_id, "status": status, "content": "".join(text),
             "reasoning": "".join(reasoning), "tech": services.filter_tech(principal, stats), "sources": sources,
-            "trimmed": dropped or None}
+            "tps": (stats or {}).get("tokens_per_s"), "trimmed": dropped or None}
     if save:  # the stored messages as /thread would return them, so the interface needs no reload
         with st.db.session() as s:
             rows = chat_svc.load_rows(s, conv_id)
