@@ -9,10 +9,16 @@ once loaded; /props build_info + max_instances; /models/load answers at once and
 Per-model behaviour (FLAGS[id]): tools (emits native tool calls), parallel (both calls in one reply), structured (honours
 response_format), reasoning (streams reasoning_content unless enable_thinking is false), json_ok (follows the JSON-action
 protocol), sloppy (first protocol reply is prose: needs the repair turn), bad_args (tool call with wrong argument types),
-retention (remembers earlier turns)."""
+retention (remembers earlier turns).
+
+Scripted mode (the Work integration tests and tests/work2_devserver.py): SCRIPT["fn"] = fn(body) -> plan | None decides the reply
+of every chat call from the request (None falls back to the built-in behaviour). A plan is {"tool_calls": [(name, args), ...]}
+or {"content": str}, optionally with "delay" (seconds before the first chunk). CFG["models_delay"] adds latency to /v1/models
+and /props (to prove no write transaction waits on the router)."""
 import asyncio
 import json
 import time
+import uuid
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -26,6 +32,7 @@ CFG: dict = {}
 DEFAULT_FLAGS = {"tools": True, "parallel": True, "structured": True, "reasoning": False, "json_ok": True, "sloppy": False,
                  "bad_args": False, "retention": True}
 FLAGS: dict[str, dict] = {}
+SCRIPT: dict = {"fn": None}
 # Router ids shaped like the Spark's (so the role defaults and family labels apply); the weights behind them are fictional.
 MODELS = ("qwen3.6-35b-a3b", "qwen3.6-35b-a3b--long", "qwen3-4b-instruct-2507", "gemma-4-26b-a4b", "qwen3-coder-next",
           "gpt-oss-120b", "tiny-1b", "olmo-json-7b", "qwen3.8-27b", "qwen3.8-27b--long", "notools-12b", "qwen3-embedding-0.6b")
@@ -35,7 +42,8 @@ def reset(loaded=(), flags: dict | None = None, n_ctx: dict | None = None):
     CALLS.clear()
     STATE.clear()
     FLAGS.clear()
-    CFG.update(load_delay=0.2, disconnected=0, streams_open=0, max_instances=3, build=BUILD)
+    CFG.update(load_delay=0.2, disconnected=0, streams_open=0, max_instances=3, build=BUILD, models_delay=0.0)
+    SCRIPT["fn"] = None
     for m in MODELS:
         STATE[m] = {"state": "loaded" if m in loaded else "unloaded", "ready_at": 0.0, "n_ctx": (n_ctx or {}).get(m, 32768)}
         FLAGS[m] = dict(DEFAULT_FLAGS)
@@ -72,6 +80,8 @@ def health():
 def props(req: Request):
     if (e := _auth(req)):
         return e
+    if CFG.get("models_delay"):
+        time.sleep(CFG["models_delay"])
     return {"role": "router", "build_info": CFG["build"], "max_instances": CFG["max_instances"], "models_autoload": True}
 
 
@@ -80,6 +90,8 @@ def models(req: Request):
     if (e := _auth(req)):
         return e
     CALLS.append(("models", {}))
+    if CFG.get("models_delay"):
+        time.sleep(CFG["models_delay"])
     out = []
     for m in MODELS:
         st = _state(m)
@@ -127,6 +139,10 @@ def _text_of(msg) -> str:
 
 def _plan(body: dict) -> dict:
     """What to answer: {"tool_calls": [...]} | {"content": str} | {"error": (status, message)} | {"slow": n}."""
+    if SCRIPT["fn"] is not None:
+        plan = SCRIPT["fn"](body)
+        if plan is not None:
+            return plan
     m = body["model"]
     f = FLAGS[m]
     msgs = body["messages"]
@@ -194,6 +210,7 @@ async def chat(req: Request):
         return JSONResponse({"error": {"code": 404, "message": "model not found"}}, status_code=404)
     if _state(m) != "loaded":  # the real router would load it on demand; the adapter always loads first
         return JSONResponse({"error": {"code": 503, "message": "model not loaded"}}, status_code=503)
+    scripted = SCRIPT["fn"] is not None
     plan = _plan(body)
     if "error" in plan:
         code, msg = plan["error"]
@@ -207,6 +224,8 @@ async def chat(req: Request):
     async def gen():
         CFG["streams_open"] += 1
         try:
+            if plan.get("delay"):
+                await asyncio.sleep(plan["delay"])
             if think:
                 yield ev({"reasoning_content": "Let me "})
                 yield ev({"reasoning_content": "work it out."})
@@ -216,9 +235,10 @@ async def chat(req: Request):
                     await asyncio.sleep(0.05)
                 yield ev({}, "stop")
             elif "tool_calls" in plan:
+                tag = uuid.uuid4().hex[:8] if scripted else ""     # a real router's ids differ on every turn
                 for i, (name, args) in enumerate(plan["tool_calls"]):
                     raw = json.dumps(args)
-                    yield ev({"tool_calls": [{"index": i, "id": f"call_{i}", "type": "function",
+                    yield ev({"tool_calls": [{"index": i, "id": f"call_{tag}{i}", "type": "function",
                                               "function": {"name": name, "arguments": ""}}]})
                     for part in (raw[: len(raw) // 2], raw[len(raw) // 2:]):
                         yield ev({"tool_calls": [{"index": i, "function": {"arguments": part}}]})
