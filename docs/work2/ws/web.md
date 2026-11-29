@@ -200,7 +200,94 @@ import.
 
 ## Test evidence (Aurora)
 
-(filled in below)
+Run on Aurora (`/mnt/storage/semechka-work-dev/web`, Node 24.19, system Chrome) at commit 'no repeated Models heading'.
+Logs are in `.ci/` there.
+
+| Step | Command | Result |
+|---|---|---|
+| Type check | `npx svelte-check --threshold error --output machine` | 1162 files, **0 errors, 0 warnings** |
+| Unit | `node --test src/lib/work2/fold.test.ts` | **14/14 pass** (fold idempotence and replay, deltas and offsets, approvals, sources and answer, seed, SSE frames, backoff, exec frames, formatters, titles) |
+| Build | `npx vite build` | passes; no a11y warnings in work2 files |
+| Browser | `npx playwright test -c playwright.work2.config.ts` | **19/19 pass** in about 60 s |
+| design-lint | `bash scripts/design-lint.sh` | exit 1 from existing files only; 0 findings in work2 files (see limitations) |
+| AntiSlop | `antislop-audit.mjs src/lib/components/work2 src/routes/(app)/work --url /work, /work/c/<id>, /work/p/wpj_heat, /work/profile/wp_northwind` (1440x900 and 390x844) | **0 FAIL**, 176 REVIEW, all AS033 |
+
+The AS033 items are the scanner looking for React `onClick`, while Svelte 5 uses `onclick` with a delegated listener. The
+rendered pass confirms the delegated listener. The browser suite clicks every one of these controls.
+
+The browser suite drives, through the real built app against the mock:
+
+- send in Ask mode:
+  - the activity line and a tree of 4 agents;
+  - focus a researcher, which shows its detail and objective;
+  - approve a file write;
+  - deny the exec with a note, after which the lead's notice is shown;
+  - the answer table with citations; clicking [3] opens Sources at 3 (6 items);
+  - the Browser tab with the address and an ordered action log;
+  - Artifacts.
+- steering:
+  - Send now gives "You, while it worked" and "The lead read your message";
+  - Queue gives "Queued: starts when the current run ends", and that message's own run follows;
+  - Pause, Resume and Stop, which ends "Stopped".
+- Esc and Shift+Enter in the composer; Full Workspace Access with its confirmation; the cap shown on the chip.
+- the model picker: a model that calls tools through JSON shows that limitation; an unusable model is disabled.
+- the panel:
+  - close and reopen;
+  - drag-resize by -120 px and keyboard resize;
+  - width and closed state kept across reloads.
+- every panel tab:
+  - Agents detail.
+  - Files: CSV as a table; Markdown; download link; upload, view and delete with confirmation.
+  - Terminal: `ls` with exit 0, an unknown command with exit 127.
+  - Artifacts: a chart in an iframe with `sandbox=""`, the report rendered, download.
+  - Sources: retrieved dates and the four finding groups.
+  - More.
+- profile settings:
+  - save, then reload and see the values kept;
+  - a knowledge note;
+  - memory accept, edit and delete with confirmation.
+- project settings:
+  - objectives and mode saved and kept;
+  - Full disabled above the profile;
+  - record a decision and change its status;
+  - findings and task history;
+  - archive with confirmation.
+- sidebar: switch profile, new project, rename and delete a conversation.
+- shell:
+  - the Work tab is in the navigation;
+  - no Chat | Work switch in /chat;
+  - `?mode=work` goes to /work;
+  - the first-profile flow;
+  - a missing conversation.
+- phone at 390x844: the sidebar and the panel are sheets (390 px wide, full height); no sideways overflow.
+- screenshots at 1440x900 and 390x844, light and dark, checked for sideways overflow and for console or page errors.
+
+Screenshots (`docs/work2/screenshots/web/`), reviewed by eye:
+
+- `new-{1440,390}-{light,dark}.png`
+- `run-approval-{1440,390}-{light,dark}.png`
+- `run-agents-sheet-390-{light,dark}.png`
+- `done-sources-{1440,390}-{light,dark}.png`
+- `done-agents-1440-{light,dark}.png`
+- `done-top-{1440,390}-{light,dark}.png`
+- `profile-{1440,390}-{light,dark}.png`
+- `project-{1440,390}-{light,dark}.png`
+- `sidebar-sheet-390-{light,dark}.png`
+- `first-profile-1440-light.png`, `run-done-1440-light.png`, `panel-artifact-1440-light.png`, `panel-sources-1440-light.png`,
+  `profile-settings-1440-light.png`, `project-settings-1440-light.png`
+
+Fixed after looking at them:
+
+- table cells split words ("Finlan d");
+- the panel's tab row overflowed and hid the open tab;
+- the agent tree appeared twice when the panel showed it;
+- the phone composer chips wrapped into three rows;
+- titles were cut mid-word;
+- the run clock showed 0 s;
+- an always-visible disabled save bar;
+- a duplicated "Models" heading;
+- an effect loop in the file tree that crashed the project page;
+- the sidebar search's keyboard focus ring (AntiSlop FAIL).
 
 ## Known limitations and things not verified
 
