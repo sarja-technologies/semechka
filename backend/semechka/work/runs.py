@@ -1,0 +1,1011 @@
+"""State transitions of Work runs, tasks, agents, tool calls and the inbox (workstream "engine").
+
+Every function here is synchronous, works inside the caller's ONE write transaction, does no network IO, and writes the
+durable event of each change in that same transaction (events.add). Callers kick the supervisor after the commit.
+Used by routers/work_v2.py (the person), engine.py (the supervisor), runner.py (an agent) and tools/core.py (orchestration
+tools). State machines: investigation 04 section 3.2; tables: models.py wk_*.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+import time
+
+from sqlalchemy import func, select
+
+from .. import services
+from ..models import User
+from . import deps2, events, gate
+from .contracts import MODE_ORDER, ModelInfo
+from .gate import WorkError
+from .journal import (AGENT_LIVE, AGENT_TERMINAL, CALL_TERMINAL, LEAD_KEY, RUN_TERMINAL, TASK_TERMINAL, Limits, clip, dec,
+                      dec_json, enc, enc_json, first_line, limits, take)
+from .models import (WkAgent, WkExecSession, WkInbox, WkPlanVersion, WkRun, WkSource, WkStep, WkTask, WkToolCall,
+                     WorkConversation, WorkMessage, WorkProfile, WorkProject)
+from . import policy
+
+STRATEGIES = ("auto", "single_agent", "deep")
+TASK_ROLES = ("subagent", "research", "coding", "review")
+ROLE_PREF = {"lead": "orchestrator", "research": "research", "coding": "coding", "review": "review"}
+FAN_IN_CHARS = 4000          # result of one child as its parent sees it (investigation 04 section 3.6)
+RESULT_CHARS = 20000         # get_result / transcript bound
+KEY_RX = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
+
+
+def _ev(st, s, run: WkRun, type: str, payload: dict | None = None, *, agent_id=None, task_id=None) -> int:
+    return events.add(st, s, run_id=run.id, org_id=run.org_id, type=type, payload=payload, agent_id=agent_id, task_id=task_id)
+
+
+def _touch(run: WkRun) -> None:
+    run.updated_at = time.time()
+
+
+# ---- serialisation -------------------------------------------------------------------------------------------------------
+def agent_out(a: WkAgent) -> dict:
+    return {"id": a.id, "run_id": a.run_id, "task_id": a.task_id, "parent_agent_id": a.parent_agent_id, "depth": a.depth,
+            "attempt": a.attempt, "role": a.role, "title": a.title, "model_id": a.model_id, "model_fallbacks": a.model_fallbacks or [],
+            "tools": a.tools or [], "mode": a.mode, "status": a.status, "step_n": a.step_n, "budget": a.budget or {},
+            "used": {"tokens_in": a.used_tokens_in, "tokens_out": a.used_tokens_out, "model_calls": a.used_model_calls,
+                     "tool_calls": a.used_tool_calls, "wall_ms": a.used_wall_ms},
+            "waiting_on": a.waiting_on or {}, "result_summary": a.result_summary, "error": a.error, "crash_count": a.crash_count,
+            "created_at": a.created_at, "started_at": a.started_at, "finished_at": a.finished_at}
+
+
+def task_out(st, t: WkTask, org_id: str) -> dict:
+    return {"id": t.id, "key": t.key, "title": t.title, "brief": dec(st, org_id, t.brief_enc), "role": t.role, "depth": t.depth,
+            "parent_task_id": t.parent_task_id, "spawned_by_agent_id": t.spawned_by_agent_id, "depends_on": t.depends_on or [],
+            "model_pref": t.model_pref or {}, "tools": t.tools or [], "budget": t.budget or {}, "status": t.status,
+            "attempt": t.attempt, "max_attempts": t.max_attempts, "last_error": t.last_error, "result_summary": t.result_summary,
+            "result_kind": t.result_kind, "created_at": t.created_at, "started_at": t.started_at, "finished_at": t.finished_at}
+
+
+def call_out(st, tc: WkToolCall, org_id: str) -> dict:
+    return {"id": tc.id, "agent_id": tc.agent_id, "run_id": tc.run_id, "step_n": tc.step_n, "idx": tc.idx, "call_id": tc.call_id,
+            "tool": tc.tool, "args": dec_json(st, org_id, tc.args_enc, {}), "effect": tc.effect, "risk": tc.risk, "status": tc.status,
+            "approval_reason": tc.approval_reason, "decided_by": tc.decided_by, "decided_at": tc.decided_at,
+            "exec_backend": tc.exec_backend, "result_summary": tc.result_summary, "error": tc.error, "sources": tc.sources or [],
+            "artifacts": tc.artifacts or [], "seconds": tc.seconds, "created_at": tc.created_at, "started_at": tc.started_at,
+            "finished_at": tc.finished_at}
+
+
+def run_out(run: WkRun) -> dict:
+    b = run.budget or {}
+    return {"id": run.id, "org_id": run.org_id, "profile_id": run.profile_id, "project_id": run.project_id,
+            "conversation_id": run.conversation_id, "trigger_message_id": run.trigger_message_id, "title": run.title,
+            "mode": run.mode, "status": run.status, "strategy": b.get("strategy", "auto"), "plan_version": run.plan_version,
+            "budget": {k: b[k] for k in ("tokens", "wall_s", "tool_calls", "agents", "depth") if k in b},
+            "counters": {"tokens_in": run.used_tokens_in, "tokens_out": run.used_tokens_out, "tool_calls": run.used_tool_calls,
+                         "agents": run.used_agents, "wall_ms": run.used_wall_ms},
+            "max_parallel_agents": run.max_parallel_agents, "cancel_requested": run.cancel_requested,
+            "pause_requested": run.pause_requested, "last_event_id": run.last_event_id, "error": run.error,
+            "created_at": run.created_at, "started_at": run.started_at, "finished_at": run.finished_at, "updated_at": run.updated_at}
+
+
+# ---- ownership (404 for everything a person does not own) ----------------------------------------------------------------
+def _nf(what: str) -> WorkError:
+    return WorkError("not_found", f"No such {what}.", 404)
+
+
+def run_for(s, user_id: str, rid: str) -> WkRun:
+    run = s.get(WkRun, rid)
+    if run is None or run.user_id != user_id:
+        raise _nf("run")
+    return run
+
+
+def agent_for(s, user_id: str, aid: str) -> tuple[WkAgent, WkRun]:
+    a = s.get(WkAgent, aid)
+    run = s.get(WkRun, a.run_id) if a else None
+    if a is None or run is None or run.user_id != user_id:
+        raise _nf("agent")
+    return a, run
+
+
+def call_for(s, user_id: str, tcid: str) -> tuple[WkToolCall, WkRun]:
+    tc = s.get(WkToolCall, tcid)
+    run = s.get(WkRun, tc.run_id) if tc else None
+    if tc is None or run is None or run.user_id != user_id:
+        raise _nf("tool call")
+    return tc, run
+
+
+def project_for(s, user_id: str, prj: str) -> WorkProject:
+    p = s.get(WorkProject, prj)
+    if p is None or p.owner_user_id != user_id:
+        raise _nf("project")
+    return p
+
+
+def conversation_for(s, user_id: str, cid: str) -> WorkConversation:
+    c = s.get(WorkConversation, cid)
+    if c is None or c.owner_user_id != user_id:
+        raise _nf("conversation")
+    return c
+
+
+def workspace_of(s, run_or_conv) -> str:
+    """The exec-host workspace: the project's when there is one, else the conversation's own."""
+    project_id = run_or_conv.project_id
+    if project_id:
+        p = s.get(WorkProject, project_id)
+        if p is not None and p.workspace_id:
+            return p.workspace_id
+    conv = run_or_conv if isinstance(run_or_conv, WorkConversation) else s.get(WorkConversation, run_or_conv.conversation_id)
+    return conv.workspace_id if conv is not None else ""
+
+
+def principal_of(s, user_id: str):
+    u = s.get(User, user_id)
+    return (u, services.load_principal(s, u)) if u is not None else (None, None)
+
+
+def still_allowed(st, s, run: WkRun) -> str | None:
+    """None while the person who started the run may still use Work; else the reason it must stop (checked every turn)."""
+    from ..models_tenancy import OrgMember
+    u, principal = principal_of(s, run.user_id)
+    if u is None or u.status != "active":
+        return "The person who started this run is no longer an active user."
+    m = s.get(OrgMember, (run.org_id, run.user_id))
+    if m is None or m.status != "active":
+        return "The person who started this run is no longer a member of the organisation."
+    try:
+        gate.check(st, s, principal)
+    except WorkError as e:
+        return e.message
+    return None
+
+
+# ---- models ----------------------------------------------------------------------------------------------------------------
+def _prefs(s, run_or_conv) -> tuple[dict, list | None, WorkProfile | None, WorkProject | None, WorkConversation | None]:
+    prof = s.get(WorkProfile, run_or_conv.profile_id)
+    proj = s.get(WorkProject, run_or_conv.project_id) if run_or_conv.project_id else None
+    conv = run_or_conv if isinstance(run_or_conv, WorkConversation) else s.get(WorkConversation, run_or_conv.conversation_id)
+    prefs: dict = {}
+    for src in ((prof.model_prefs if prof else None), (proj.model_prefs if proj else None), (conv.model_overrides if conv else None)):
+        prefs.update({k: v for k, v in (src or {}).items() if v not in (None, "")})
+    pool = (proj.model_prefs or {}).get("pool") if proj and proj.model_prefs else None
+    pool = pool or ((prof.model_prefs or {}).get("pool") if prof else None) or None
+    return prefs, (list(pool) if pool else None), prof, proj, conv
+
+
+def _ok_model(info: ModelInfo | None, pool: list | None) -> str | None:
+    if info is None:
+        return "That model does not exist or is not available to you."
+    if pool and info.id not in pool and info.real_id not in pool:
+        return "That model is not in this profile's model pool."
+    if not info.caps.work_ready or info.caps.tools == "none":
+        return "That model is not ready for Work (no tool calling or too little context)."
+    return None
+
+
+def choose_model(st, s, principal, role: str, run_or_conv, *, requested: str | None = None,
+                 exclude: frozenset = frozenset()) -> ModelInfo:
+    """Conversation overrides -> project prefs -> profile prefs by role, through modelcaps.choose with the pool restriction.
+    A model named by an agent (spawn_agent model=...) must be in the pool and work-ready."""
+    mc = deps2.modelcaps(st)
+    prefs, pool, _p, _j, _c = _prefs(s, run_or_conv)
+    if requested:
+        info = mc.get_model(st, s, principal, requested)
+        why = _ok_model(info, pool)
+        if why:
+            raise WorkError("bad_model", why, 422)
+        return info
+    info = mc.choose(st, s, principal, ROLE_PREF.get(role, "subagent"), prefs=prefs, pool=pool, need=frozenset(),
+                     prefer_loaded=True, exclude=frozenset(exclude))
+    if _ok_model(info, pool):
+        raise WorkError("no_model", "No work-ready model is available to you for this work. An administrator can enable one "
+                                    "(it needs tool calling and enough context).", 409)
+    return info
+
+
+# ---- creation --------------------------------------------------------------------------------------------------------------
+def _grant(L: Limits, run: WkRun, parent: WkAgent | None, requested: dict | None) -> dict:
+    b = run.budget or {}
+    req = {k: v for k, v in (requested or {}).items() if isinstance(v, (int, float)) and v > 0}
+    if parent is None:
+        g = {"tokens": int(b.get("tokens", L.tokens)), "tool_calls": int(b.get("tool_calls", L.tool_calls)),
+             "steps": L.agent_steps * 2, "wall_s": int(b.get("wall_s", L.wall_s))}
+    else:
+        pb = parent.budget or {}
+        left = max(1000, int(pb.get("tokens", L.tokens)) - parent.used_tokens_in - parent.used_tokens_out)
+        g = {"tokens": max(1000, left // 2), "tool_calls": max(5, int(pb.get("tool_calls", L.tool_calls)) // 2),
+             "steps": L.agent_steps, "wall_s": int(pb.get("wall_s", L.wall_s))}
+    for k in g:
+        if k in req:
+            g[k] = int(min(g[k], req[k]))
+    return g
+
+
+def new_agent(st, s, run: WkRun, *, task: WkTask, parent: WkAgent | None, role: str, title: str, model_id: str, mode: str,
+              budget: dict, depth: int, tools: list | None = None) -> WkAgent:
+    a = WkAgent(run_id=run.id, task_id=task.id, parent_agent_id=parent.id if parent else None, depth=depth, attempt=task.attempt,
+                role=role, title=title[:300], model_id=model_id, tools=list(tools or []), mode=mode, status="queued", budget=budget,
+                waiting_on={})
+    s.add(a)
+    s.flush()
+    _ev(st, s, run, "agent_status", {"agent": agent_out(a)}, agent_id=a.id, task_id=task.id)
+    return a
+
+
+def new_run(st, s, *, user, principal, conv: WorkConversation, goal: str, strategy: str | None = None,
+            idempotency_key: str | None = None, trigger_message_id: str | None = None) -> WkRun:
+    """A run with its lead task and lead agent (queued). Mode = narrowest of ceiling, profile, project, conversation."""
+    L = limits(st, s)
+    prof = s.get(WorkProfile, conv.profile_id)
+    if prof is None or prof.owner_user_id != user.id:
+        raise _nf("profile")
+    proj = s.get(WorkProject, conv.project_id) if conv.project_id else None
+    mode = gate.effective_mode(st, s, principal, profile_mode=prof.permission_mode,
+                               project_mode=proj.permission_mode if proj else None, conversation_mode=conv.permission_mode)
+    if strategy not in STRATEGIES:
+        strategy = "deep" if (prof.research_prefs or {}).get("depth") == "deep" else "auto"
+    pl = prof.limits or {}
+
+    def lim(key, default, ceiling):
+        v = pl.get(key)
+        return int(min(v, ceiling)) if isinstance(v, (int, float)) and v > 0 else int(default)
+    budget = {"tokens": lim("tokens", L.tokens, L.tokens), "wall_s": lim("wall_s", L.wall_s, L.wall_s),
+              "tool_calls": lim("tool_calls", L.tool_calls, L.tool_calls), "agents": lim("max_agents", L.max_agents, L.max_agents),
+              "depth": lim("max_depth", L.max_depth, L.max_depth), "strategy": strategy,
+              "plan_approval": mode == "ask" and strategy == "deep"}
+    now = time.time()
+    run = WkRun(org_id=conv.org_id, user_id=user.id, profile_id=conv.profile_id, project_id=conv.project_id,
+                conversation_id=conv.id, trigger_message_id=trigger_message_id, idempotency_key=idempotency_key,
+                title=first_line(goal, 120) or "Work", goal_enc=enc(st, conv.org_id, goal), mode=mode, status="running",
+                budget=budget, max_parallel_agents=max(1, min(lim("max_parallel_agents", L.max_parallel_agents, L.parallel_ceiling),
+                                                               L.parallel_ceiling)),
+                used_agents=1, started_at=now, created_at=now, updated_at=now)
+    s.add(run)
+    s.flush()
+    info = choose_model(st, s, principal, "lead", conv)
+    task = WkTask(run_id=run.id, key=LEAD_KEY, depth=0, title=run.title, brief_enc=enc(st, run.org_id, goal), role="lead",
+                  status="ready", max_attempts=1)
+    s.add(task)
+    s.flush()
+    _ev(st, s, run, "run_status", {"status": run.status, "mode": mode, "strategy": strategy, "title": run.title,
+                                   "conversation_id": conv.id})
+    new_agent(st, s, run, task=task, parent=None, role="lead", title=run.title, model_id=info.id, mode=mode,
+              budget=_grant(L, run, None, None), depth=0)
+    conv.last_run_id = run.id
+    conv.last_active_at = now
+    return run
+
+
+def active_run(s, conversation_id: str) -> WkRun | None:
+    return s.execute(select(WkRun).where(WkRun.conversation_id == conversation_id, WkRun.status.not_in(RUN_TERMINAL))
+                     .order_by(WkRun.created_at.desc()).limit(1)).scalar_one_or_none()
+
+
+def lead_of(s, run_id: str) -> WkAgent | None:
+    return s.execute(select(WkAgent).where(WkAgent.run_id == run_id, WkAgent.parent_agent_id.is_(None))
+                     .order_by(WkAgent.created_at.desc()).limit(1)).scalar_one_or_none()
+
+
+def add_inbox(st, s, run: WkRun, *, text: str, kind: str = "message", sender: str = "user", target_agent_id: str | None = None,
+              client_msg_id: str | None = None, message_id: str | None = None) -> WkInbox:
+    row = WkInbox(run_id=run.id, target_agent_id=target_agent_id, sender=sender, kind=kind, client_msg_id=client_msg_id,
+                  body_enc=enc_json(st, run.org_id, {"text": text, "message_id": message_id}), status="pending")
+    s.add(row)
+    s.flush()
+    return row
+
+
+def submit_message(st, s, *, user, principal, cid: str, text: str, kind: str | None = None, attachments: list | None = None,
+                   client_msg_id: str | None = None, agent_id: str | None = None, strategy: str | None = None) -> dict:
+    """POST /conversations/{cid}/messages: a new run when none is active, else the run's inbox (or its queue)."""
+    prof_mod = deps2.profiles(st)
+    conv = prof_mod.get_conversation(st, s, principal, cid)
+    if conv is None:
+        raise _nf("conversation")
+    if client_msg_id:
+        old = s.execute(select(WorkMessage).where(WorkMessage.conversation_id == conv.id,
+                                                  WorkMessage.client_msg_id == client_msg_id)).scalar_one_or_none()
+        if old is not None:   # the same message sent twice (double click, a retried request): the first answer again
+            run = s.execute(select(WkRun).where(WkRun.trigger_message_id == old.id)).scalar_one_or_none()
+            if run is not None:
+                return {"message_id": old.id, "run_id": run.id, "delivered": "new_run"}
+            ib = s.execute(select(WkInbox).where(WkInbox.client_msg_id == client_msg_id, WkInbox.run_id == old.run_id)).scalars().first()
+            return {"message_id": old.id, "run_id": old.run_id,
+                    "delivered": "queued" if ib is not None and ib.kind == "queue" else "inbox"}
+    kind = kind or "message"
+    run = active_run(s, conv.id)
+    if run is None:
+        idem = hashlib.sha1(f"{conv.id}:{client_msg_id}".encode()).hexdigest() if client_msg_id else None
+        run = new_run(st, s, user=user, principal=principal, conv=conv, goal=text, strategy=strategy, idempotency_key=idem)
+        msg = prof_mod.append_message(st, s, conv, role="user", text=text, run_id=run.id, attachments=attachments,
+                                      client_msg_id=client_msg_id)
+        s.flush()
+        run.trigger_message_id = msg.id
+        return {"message_id": msg.id, "run_id": run.id, "delivered": "new_run", "interrupt": None}
+    target = None
+    if agent_id:
+        a = s.get(WkAgent, agent_id)
+        if a is None or a.run_id != run.id:
+            raise _nf("agent")
+        target = a.id
+    msg = prof_mod.append_message(st, s, conv, role="user", text=text, run_id=run.id, attachments=attachments,
+                                  client_msg_id=client_msg_id)
+    s.flush()
+    add_inbox(st, s, run, text=text, kind=kind, target_agent_id=target, client_msg_id=client_msg_id, message_id=msg.id)
+    interrupt = None
+    if kind in ("interrupt", "redirect"):
+        lead = lead_of(s, run.id)
+        interrupt = target or (lead.id if lead else None)
+        if kind == "redirect":
+            for t in s.execute(select(WkTask).where(WkTask.run_id == run.id, WkTask.status == "pending")).scalars():
+                t.status, t.last_error, t.finished_at = "skipped", "Replaced by the person's redirect.", time.time()
+                _ev(st, s, run, "task_status", {"task": task_out(st, t, run.org_id)}, task_id=t.id)
+    _ev(st, s, run, "notice", {"kind": "message_received", "delivery": kind, "message_id": msg.id, "target_agent_id": target})
+    _touch(run)
+    return {"message_id": msg.id, "run_id": run.id, "delivered": "queued" if kind == "queue" else "inbox", "interrupt": interrupt}
+
+
+def deliver_inbox(st, s, run: WkRun, a: WkAgent) -> int:
+    """Insert pending inbox messages addressed to this agent (the lead gets untargeted ones) as journal steps."""
+    from .prompts import inbox as inbox_text
+    q = select(WkInbox).where(WkInbox.run_id == run.id, WkInbox.status == "pending", WkInbox.kind != "queue")
+    rows = [r for r in s.execute(q.order_by(WkInbox.created_at, WkInbox.id)).scalars()
+            if r.target_agent_id == a.id or (r.target_agent_id is None and a.parent_agent_id is None)]
+    for r in rows:
+        body = dec_json(st, run.org_id, r.body_enc, {}) or {}
+        n = a.step_n
+        s.add(WkStep(agent_id=a.id, n=n, kind="inbox", content_enc=enc(st, run.org_id,
+                     inbox_text(body.get("text", ""), sender=r.sender, kind=r.kind))))
+        a.step_n = n + 1
+        r.status, r.delivered_agent_id, r.delivered_step, r.delivered_at = "delivered", a.id, n, time.time()
+        _ev(st, s, run, "inbox_delivered", {"inbox_id": r.id, "kind": r.kind, "sender": r.sender, "step_n": n,
+                                            "message_id": body.get("message_id")}, agent_id=a.id, task_id=a.task_id)
+    return len(rows)
+
+
+# ---- conversation context for the lead -----------------------------------------------------------------------------------
+def conversation_history(st, s, run: WkRun, *, limit: int = 12, chars: int = 8000) -> list[tuple[str, str]]:
+    """The last turns before this run's trigger message (wp_messages, org content purpose per models.py)."""
+    q = select(WorkMessage).where(WorkMessage.conversation_id == run.conversation_id, WorkMessage.created_at <= run.created_at)
+    if run.trigger_message_id:
+        q = q.where(WorkMessage.id != run.trigger_message_id)
+    rows = list(s.execute(q.order_by(WorkMessage.created_at.desc()).limit(limit)).scalars())[::-1]
+    out, total = [], 0
+    for m in rows:
+        try:
+            text = dec(st, run.org_id, m.content_enc)
+        except Exception:  # undecryptable row: leave it out rather than fail the run
+            continue
+        text = clip(text, 2000)
+        total += len(text)
+        out.append(("Person" if m.role == "user" else "Assistant" if m.role == "assistant" else "Note", text))
+    while out and total > chars:
+        total -= len(out.pop(0)[1])
+    return out
+
+
+# ---- plan ------------------------------------------------------------------------------------------------------------------
+def plan_of(st, s, run: WkRun) -> dict | None:
+    if not run.plan_version:
+        return None
+    pv = s.get(WkPlanVersion, (run.id, run.plan_version))
+    if pv is None:
+        return None
+    plan = dec_json(st, run.org_id, pv.plan_enc, {}) or {}
+    return {"version": pv.version, "author": pv.author, "created_at": pv.created_at, **plan}
+
+
+def _acyclic(tasks: dict[str, list[str]]) -> str | None:
+    state: dict[str, int] = {}
+
+    def visit(k: str, path: list[str]) -> str | None:
+        if state.get(k) == 1:
+            return " -> ".join(path + [k])
+        if state.get(k) == 2:
+            return None
+        state[k] = 1
+        for d in tasks.get(k, []):
+            r = visit(d, path + [k])
+            if r:
+                return r
+        state[k] = 2
+        return None
+    for k in tasks:
+        r = visit(k, [])
+        if r:
+            return r
+    return None
+
+
+def revise_plan(st, s, run: WkRun, *, tasks: list, notes: str = "", author: str = "lead", by_agent: WkAgent | None = None) -> dict:
+    """A new plan version. Pending tasks are updated / added / cancelled; running and finished tasks never change."""
+    if run.status in RUN_TERMINAL or run.status == "cancelling":
+        raise WorkError("finished", "This run has ended; its plan can no longer change.", 409)
+    if not isinstance(tasks, list) or not tasks:
+        raise WorkError("invalid", "A plan needs at least one task.", 422)
+    L = limits(st, s)
+    cap = int((run.budget or {}).get("agents", L.max_agents))
+    if len(tasks) > cap:
+        raise WorkError("invalid", f"A plan can have at most {cap} tasks in this run.", 422)
+    existing = {t.key: t for t in s.execute(select(WkTask).where(WkTask.run_id == run.id)).scalars()}
+    lead = lead_of(s, run.id)
+    spawner = by_agent or lead
+    depth = (spawner.depth if spawner else 0) + 1
+    if depth > int((run.budget or {}).get("depth", L.max_depth)):
+        raise WorkError("invalid", "Delegation depth limit reached: this agent cannot plan tasks for others.", 422)
+    clean: list[dict] = []
+    seen: set[str] = set()
+    for i, raw in enumerate(tasks):
+        if not isinstance(raw, dict):
+            raise WorkError("invalid", f"Task {i + 1} must be an object.", 422)
+        key = str(raw.get("key") or f"t{i + 1}").strip().lower()
+        if not KEY_RX.match(key) or key == LEAD_KEY:
+            raise WorkError("invalid", f"Task key '{key}' must be 1-40 characters of a-z, 0-9, '-' or '_'.", 422)
+        if key in seen:
+            raise WorkError("invalid", f"Task key '{key}' is used twice.", 422)
+        seen.add(key)
+        title = str(raw.get("title") or "").strip()[:300]
+        brief = str(raw.get("brief") or "").strip()
+        if not title or not brief:
+            raise WorkError("invalid", f"Task '{key}' needs a title and a brief.", 422)
+        if len(brief) > 8000:
+            raise WorkError("invalid", f"The brief of task '{key}' is longer than 8000 characters.", 422)
+        role = str(raw.get("role") or "subagent")
+        if role not in TASK_ROLES:
+            raise WorkError("invalid", f"Task '{key}': role must be one of {', '.join(TASK_ROLES)}.", 422)
+        deps = [str(d).strip().lower() for d in (raw.get("depends_on") or []) if str(d).strip()]
+        clean.append({"key": key, "title": title, "brief": brief, "role": role, "depends_on": deps,
+                      "model": raw.get("model") or None, "tools": [str(t) for t in (raw.get("tools") or [])][:40],
+                      "budget": {k: v for k, v in (raw.get("budget") or {}).items() if k in ("tokens", "tool_calls", "steps", "wall_s")}})
+    keys = {c["key"] for c in clean} | {k for k, t in existing.items() if k != LEAD_KEY and t.status not in ("cancelled", "skipped")}
+    for c in clean:
+        for d in c["depends_on"]:
+            if d not in keys:
+                raise WorkError("invalid", f"Task '{c['key']}' depends on '{d}', which is not in the plan.", 422)
+    graph = {c["key"]: c["depends_on"] for c in clean}
+    for k, t in existing.items():
+        if k not in graph and k != LEAD_KEY:
+            graph[k] = list(t.depends_on or [])
+    cyc = _acyclic(graph)
+    if cyc:
+        raise WorkError("invalid", f"The plan has a dependency cycle: {cyc}.", 422)
+    now = time.time()
+    changed = {"added": [], "updated": [], "cancelled": [], "kept": []}
+    for c in clean:
+        t = existing.get(c["key"])
+        if t is None:
+            t = WkTask(run_id=run.id, key=c["key"], parent_task_id=spawner.task_id if spawner else None,
+                       spawned_by_agent_id=spawner.id if spawner else None, depth=depth, title=c["title"],
+                       brief_enc=enc(st, run.org_id, c["brief"]), role=c["role"], model_pref={"model": c["model"]} if c["model"] else {},
+                       tools=c["tools"], budget=c["budget"], depends_on=c["depends_on"], status="pending", created_at=now)
+            s.add(t)
+            s.flush()
+            changed["added"].append(c["key"])
+        elif t.status == "pending":
+            t.title, t.brief_enc, t.role, t.depends_on = c["title"], enc(st, run.org_id, c["brief"]), c["role"], c["depends_on"]
+            t.tools, t.budget = c["tools"], c["budget"]
+            t.model_pref = {"model": c["model"]} if c["model"] else {}
+            changed["updated"].append(c["key"])
+        else:
+            changed["kept"].append(c["key"])
+            continue
+        _ev(st, s, run, "task_status", {"task": task_out(st, t, run.org_id)}, task_id=t.id)
+    for k, t in existing.items():
+        if k != LEAD_KEY and k not in seen and t.status == "pending":
+            t.status, t.last_error, t.finished_at = "cancelled", "Removed from the plan.", now
+            changed["cancelled"].append(k)
+            _ev(st, s, run, "task_status", {"task": task_out(st, t, run.org_id)}, task_id=t.id)
+    run.plan_version = (run.plan_version or 0) + 1
+    plan = {"tasks": clean, "notes": str(notes or "")[:4000]}
+    s.add(WkPlanVersion(run_id=run.id, version=run.plan_version, author=author, plan_enc=enc_json(st, run.org_id, plan), created_at=now))
+    needs_approval = bool((run.budget or {}).get("plan_approval")) and author != "user" and run.status == "running" \
+        and run.plan_version == 1
+    if needs_approval:
+        run.status = "planned"
+        _ev(st, s, run, "run_status", {"status": "planned", "reason": "The plan waits for your approval."})
+    _ev(st, s, run, "plan_updated", {"version": run.plan_version, "author": author, "plan": plan, "changes": changed,
+                                     "needs_approval": run.status == "planned"})
+    if author == "user" and lead is not None and lead.status not in AGENT_TERMINAL:
+        add_inbox(st, s, run, text=f"The person changed the plan (version {run.plan_version}). Added: "
+                                   f"{', '.join(changed['added']) or 'none'}; changed: {', '.join(changed['updated']) or 'none'}; "
+                                   f"removed: {', '.join(changed['cancelled']) or 'none'}. Use plan_get to read it.",
+                  sender="system", target_agent_id=lead.id)
+    _touch(run)
+    return {"version": run.plan_version, "changes": changed, "needs_approval": run.status == "planned"}
+
+
+def approve_plan(st, s, run: WkRun, by: str) -> None:
+    if run.status != "planned":
+        raise WorkError("not_planned", "This run is not waiting for a plan approval.", 409)
+    run.status = "running"
+    _ev(st, s, run, "run_status", {"status": "running", "reason": "Plan approved.", "by": by})
+    _touch(run)
+
+
+# ---- delegation ------------------------------------------------------------------------------------------------------------
+def spawn(st, s, run: WkRun, parent: WkAgent, *, principal, title: str, brief: str, role: str = "subagent",
+          model: str | None = None, tools: list | None = None, budget: dict | None = None, mode: str | None = None,
+          key: str | None = None, depends_on: list | None = None) -> tuple[WkTask, WkAgent | None]:
+    """spawn_agent: a dynamic task and, when its dependencies are met, a queued agent. Never blocks the parent."""
+    L = limits(st, s)
+    b = run.budget or {}
+    if run.status in RUN_TERMINAL or run.status in ("cancelling",) or run.cancel_requested:
+        raise WorkError("finished", "The run is ending; no new agents can start.", 409)
+    if role not in TASK_ROLES:
+        raise WorkError("invalid", f"role must be one of {', '.join(TASK_ROLES)}.", 422)
+    title, brief = (title or "").strip()[:300], (brief or "").strip()
+    if not title or not brief:
+        raise WorkError("invalid", "A new agent needs a title and a brief.", 422)
+    depth = parent.depth + 1
+    if depth > int(b.get("depth", L.max_depth)):
+        raise WorkError("depth", f"Delegation depth limit ({b.get('depth', L.max_depth)}) reached: do this part yourself.", 422)
+    digest = hashlib.sha1(f"{role}:{brief}".encode()).hexdigest()[:12]
+    for t in s.execute(select(WkTask).where(WkTask.run_id == run.id, WkTask.spawned_by_agent_id == parent.id)).scalars():
+        if (t.model_pref or {}).get("digest") == digest and t.status not in ("failed", "cancelled", "skipped", "blocked"):
+            raise WorkError("duplicate", f"An agent with the same role and brief already exists ({t.key}); wait for it or use "
+                                         "get_result instead of starting it again.", 409)
+    deps = [str(d) for d in (depends_on or [])]
+    known = {t.key: t for t in s.execute(select(WkTask).where(WkTask.run_id == run.id)).scalars()}
+    for d in deps:
+        if d not in known:
+            raise WorkError("invalid", f"depends_on names an unknown task '{d}'.", 422)
+    if key:
+        key = str(key).strip().lower()
+        if not KEY_RX.match(key) or key in known:
+            raise WorkError("invalid", f"Task key '{key}' is invalid or already used.", 422)
+    else:
+        n = s.execute(select(func.count()).select_from(WkTask).where(WkTask.run_id == run.id)).scalar_one()
+        key = f"a{n}"
+        while key in known:
+            n += 1
+            key = f"a{n}"
+    info = choose_model(st, s, principal, role, run, requested=model) if model else None
+    allowed = set(parent.tools or [])
+    want = [t for t in (tools or []) if t in allowed] if tools else None
+    if tools and not want:
+        raise WorkError("invalid", "None of the requested tools are available to you, so the new agent could not use them. "
+                                   f"Available: {', '.join(sorted(allowed))}.", 422)
+    task = WkTask(run_id=run.id, key=key, parent_task_id=parent.task_id, spawned_by_agent_id=parent.id, depth=depth, title=title,
+                  brief_enc=enc(st, run.org_id, brief), role=role,
+                  model_pref={"digest": digest, **({"model": info.id} if info else {}), **({"mode": mode} if mode else {})},
+                  tools=want or [], budget=dict(budget or {}), depends_on=deps, status="pending", max_attempts=2)
+    s.add(task)
+    s.flush()
+    agent = materialize(st, s, run, task, principal=principal, L=L)
+    _touch(run)
+    return task, agent
+
+
+def materialize(st, s, run: WkRun, task: WkTask, *, principal, L: Limits) -> WkAgent | None:
+    """A pending task whose dependencies all succeeded gets a queued agent (or is blocked when one failed)."""
+    if task.status not in ("pending", "retry_wait"):
+        return None
+    deps = [s.execute(select(WkTask).where(WkTask.run_id == run.id, WkTask.key == d)).scalar_one_or_none()
+            for d in (task.depends_on or [])]
+    bad = [t for t in deps if t is not None and t.status in ("failed", "cancelled", "skipped", "blocked")]
+    if bad:
+        task.status, task.finished_at = "blocked", time.time()
+        task.last_error = f"Depends on '{bad[0].key}', which did not succeed."
+        _ev(st, s, run, "task_status", {"task": task_out(st, task, run.org_id)}, task_id=task.id)
+        return None
+    if any(t is None or t.status != "succeeded" for t in deps):
+        return None
+    if task.status == "retry_wait" and (task.next_attempt_at or 0) > time.time():
+        return None
+    parent = s.get(WkAgent, task.spawned_by_agent_id) if task.spawned_by_agent_id else lead_of(s, run.id)
+    if parent is None:
+        return None
+    if task.status == "pending" and not take(s, run.id, "agents", int((run.budget or {}).get("agents", L.max_agents))):
+        task.status, task.finished_at, task.last_error = "blocked", time.time(), "The run's agent budget is used up."
+        _ev(st, s, run, "task_status", {"task": task_out(st, task, run.org_id)}, task_id=task.id)
+        return None
+    pref = task.model_pref or {}
+    if pref.get("model"):
+        model_id = pref["model"]
+    else:
+        try:
+            model_id = choose_model(st, s, principal, task.role, run).id
+        except WorkError as e:
+            task.status, task.finished_at, task.last_error = "failed", time.time(), e.message
+            _ev(st, s, run, "task_status", {"task": task_out(st, task, run.org_id)}, task_id=task.id)
+            return None
+    mode = policy.narrow_mode(parent.mode, pref.get("mode"))
+    if task.status == "retry_wait":
+        task.attempt += 1
+    task.status = "ready"
+    a = new_agent(st, s, run, task=task, parent=parent, role=task.role, title=task.title, model_id=model_id, mode=mode,
+                  budget=_grant(L, run, parent, task.budget), depth=task.depth, tools=None)
+    _ev(st, s, run, "task_status", {"task": task_out(st, task, run.org_id)}, task_id=task.id)
+    return a
+
+
+def subtree(s, run_id: str, root_id: str | None) -> list[WkAgent]:
+    agents = list(s.execute(select(WkAgent).where(WkAgent.run_id == run_id)).scalars())
+    if root_id is None:
+        return agents
+    kids: dict[str, list[WkAgent]] = {}
+    for a in agents:
+        kids.setdefault(a.parent_agent_id or "", []).append(a)
+    out, todo = [], [a for a in agents if a.id == root_id]
+    while todo:
+        a = todo.pop()
+        out.append(a)
+        todo += kids.get(a.id, [])
+    return out
+
+
+def wait_targets(s, run: WkRun, agent: WkAgent, ids: list | None) -> list[str]:
+    """Agent ids or task keys -> task ids to wait on (default: every task this agent started that is not finished)."""
+    tasks = list(s.execute(select(WkTask).where(WkTask.run_id == run.id)).scalars())
+    by_key = {t.key: t for t in tasks}
+    if not ids:
+        # every task this agent started that is still open or finished since its last completed wait (nothing is missed,
+        # nothing is reported twice)
+        last = s.execute(select(func.max(WkToolCall.finished_at)).where(
+            WkToolCall.agent_id == agent.id, WkToolCall.tool == "wait_for", WkToolCall.status == "succeeded")).scalar_one() or 0
+        return [t.id for t in tasks if t.spawned_by_agent_id == agent.id
+                and (t.status not in TASK_TERMINAL or (t.finished_at or 0) > last)]
+    out = []
+    for i in ids:
+        i = str(i)
+        if i in by_key and i != LEAD_KEY:
+            out.append(by_key[i].id)
+            continue
+        a = s.get(WkAgent, i)
+        if a is not None and a.run_id == run.id and a.task_id and a.id != agent.id:
+            out.append(a.task_id)
+            continue
+        t = s.get(WkTask, i)
+        if t is not None and t.run_id == run.id and t.key != LEAD_KEY:
+            out.append(t.id)
+            continue
+        raise WorkError("invalid", f"wait_for: '{i}' is not an agent or task of this run.", 422)
+    return list(dict.fromkeys(out))
+
+
+def wait_state(s, spec: dict) -> tuple[bool, list[tuple[WkTask, WkAgent | None]], bool]:
+    """-> (condition met, [(task, latest agent)], timed out)."""
+    rows = []
+    for tid in spec.get("tasks") or []:
+        t = s.get(WkTask, tid)
+        if t is None:
+            continue
+        a = s.execute(select(WkAgent).where(WkAgent.task_id == t.id).order_by(WkAgent.created_at.desc()).limit(1)).scalar_one_or_none()
+        rows.append((t, a))
+    done = [t for t, _ in rows if t.status in TASK_TERMINAL]
+    met = (len(done) == len(rows)) if spec.get("mode", "all") == "all" else (bool(done) or not rows)
+    timed_out = not met and float(spec.get("until") or 0) and time.time() >= float(spec["until"])
+    return met or bool(timed_out), rows, bool(timed_out)
+
+
+def fan_in(st, run: WkRun, rows: list[tuple[WkTask, WkAgent | None]], timed_out: bool) -> str:
+    """What a waiting parent reads: <= 4 KB per child, the rest through get_result."""
+    parts = []
+    for t, a in rows:
+        head = f"### {t.title} (task {t.key}, agent {a.id if a else '-'}, {t.status}{', partial' if t.result_kind == 'partial' else ''})"
+        if t.status in TASK_TERMINAL:
+            body = dec(st, run.org_id, t.result_enc) or t.last_error or "(no result)"
+            if len(body) > FAN_IN_CHARS:
+                body = body[:FAN_IN_CHARS - 100] + f"\n[... cut; the full result: get_result(agent_id='{a.id if a else t.key}') ...]"
+        else:
+            body = f"Still {t.status}."
+        parts.append(f"{head}\n{body}")
+    if timed_out:
+        parts.append("(The wait timed out; unfinished agents keep running. Call wait_for again or continue without them.)")
+    return "\n\n".join(parts) or "There was nothing to wait for."
+
+
+# ---- cancel / pause / resume -----------------------------------------------------------------------------------------------
+def _cancel_calls(st, s, run: WkRun, a: WkAgent, handles: list[str]) -> None:
+    now = time.time()
+    for tc in s.execute(select(WkToolCall).where(WkToolCall.agent_id == a.id, WkToolCall.status.not_in(CALL_TERMINAL))).scalars():
+        if tc.exec_handle and tc.status in ("running", "interrupted") and tc.exec_backend != "wait":
+            handles.append(tc.exec_handle)
+        tc.status, tc.finished_at, tc.result_summary = "cancelled", now, "Cancelled"
+        tc.result_enc = enc(st, run.org_id, "Cancelled.")
+
+
+def cancel_tree(st, s, run: WkRun, *, root_id: str | None = None, reason: str = "Cancelled.", by: str = "user") -> dict:
+    """Two-phase, tree-wide cancel (investigation 04 section 3.9). Agents without a live runner end now; live ones go to
+    'cancelling' and the caller stops them in-process (and kills their commands through the exec handles returned)."""
+    now = time.time()
+    live, handles = [], []
+    agents = subtree(s, run.id, root_id)
+    for a in agents:
+        if a.status in AGENT_TERMINAL:
+            continue
+        a.cancel_requested = True
+        if a.status in AGENT_LIVE:
+            a.status = "cancelling"
+            live.append(a.id)
+            _ev(st, s, run, "agent_status", {"agent": agent_out(a), "reason": reason}, agent_id=a.id, task_id=a.task_id)
+        else:
+            _cancel_calls(st, s, run, a, handles)
+            a.status, a.finished_at, a.error = "cancelled", now, reason[:500]
+            _ev(st, s, run, "agent_finished", {"agent": agent_out(a), "reason": reason}, agent_id=a.id, task_id=a.task_id)
+        t = s.get(WkTask, a.task_id) if a.task_id else None
+        if t is not None and t.status not in TASK_TERMINAL:
+            t.status, t.finished_at, t.last_error = "cancelled", now, reason[:500]
+            _ev(st, s, run, "task_status", {"task": task_out(st, t, run.org_id)}, task_id=t.id)
+    ids = {a.id for a in agents}
+    for t in s.execute(select(WkTask).where(WkTask.run_id == run.id, WkTask.status.not_in(TASK_TERMINAL))).scalars():
+        if (root_id is None and t.key != LEAD_KEY) or (t.spawned_by_agent_id in ids and t.status in ("pending", "retry_wait")):
+            t.status, t.finished_at, t.last_error = "cancelled", now, reason[:500]
+            _ev(st, s, run, "task_status", {"task": task_out(st, t, run.org_id)}, task_id=t.id)
+    if root_id is None and run.status not in RUN_TERMINAL:
+        run.cancel_requested = True
+        if live:
+            run.status = "cancelling"
+            _ev(st, s, run, "run_status", {"status": "cancelling", "by": by, "reason": reason})
+        else:
+            fx = finish_run(st, s, run, status="cancelled", error=reason)
+            live += fx.get("cancel_live", [])
+            handles += fx.get("exec", [])
+    _touch(run)
+    return {"live": live, "exec": handles}
+
+
+def request_pause(st, s, run: WkRun, by: str) -> list[str]:
+    if run.status in RUN_TERMINAL or run.status == "cancelling":
+        raise WorkError("finished", "This run has ended.", 409)
+    run.pause_requested = True
+    live = []
+    for a in s.execute(select(WkAgent).where(WkAgent.run_id == run.id, WkAgent.status.not_in(AGENT_TERMINAL))).scalars():
+        if a.status in ("queued", "interrupted"):
+            a.status = "paused"
+            _ev(st, s, run, "agent_status", {"agent": agent_out(a)}, agent_id=a.id, task_id=a.task_id)
+        elif a.status == "running":
+            live.append(a.id)
+    if not live and run.status != "paused":
+        run.status = "paused"
+    _ev(st, s, run, "run_status", {"status": run.status, "pause_requested": True, "by": by})
+    _touch(run)
+    return live
+
+
+def resume(st, s, run: WkRun, by: str) -> None:
+    if run.status in RUN_TERMINAL or run.status == "cancelling":
+        raise WorkError("finished", "This run has ended.", 409)
+    if not run.pause_requested and run.status != "paused":
+        raise WorkError("not_paused", "This run is not paused.", 409)
+    run.pause_requested = False
+    for a in s.execute(select(WkAgent).where(WkAgent.run_id == run.id, WkAgent.status == "paused")).scalars():
+        a.status = "queued"
+        _ev(st, s, run, "agent_status", {"agent": agent_out(a)}, agent_id=a.id, task_id=a.task_id)
+    if run.status == "paused":
+        run.status = "running"
+    _ev(st, s, run, "run_status", {"status": run.status, "by": by, "resumed": True})
+    _touch(run)
+
+
+# ---- approvals -------------------------------------------------------------------------------------------------------------
+def decide_call(st, s, tc: WkToolCall, run: WkRun, *, approve: bool, note: str = "", by: str) -> None:
+    if tc.status != "awaiting_approval":
+        raise WorkError("not_waiting", "That tool call is not waiting for a decision.", 409)
+    now = time.time()
+    tc.decided_by, tc.decided_at = by, now
+    note = (note or "").strip()[:2000]
+    if approve:
+        tc.status = "approved"
+    else:
+        tc.status, tc.finished_at, tc.result_summary = "denied", now, "Denied by the person"
+        tc.result_enc = enc(st, run.org_id, "The person denied this action." + (f" Their note: {note}" if note else "")
+                            + " Do not try the same thing again in another form.")
+    _ev(st, s, run, "approval_resolved", {"tool_call_id": tc.id, "tool": tc.tool, "decision": "approve" if approve else "deny",
+                                          "by": by}, agent_id=tc.agent_id)
+    a = s.get(WkAgent, tc.agent_id)
+    if approve and note and a is not None:
+        add_inbox(st, s, run, text=f"The person approved {tc.tool} and added: {note}", sender="user", target_agent_id=a.id)
+    wake_if_decided(st, s, run, a)
+    _touch(run)
+
+
+def wake_if_decided(st, s, run: WkRun, a: WkAgent | None) -> bool:
+    if a is None or a.status != "waiting_approval":
+        return False
+    left = s.execute(select(func.count()).select_from(WkToolCall).where(WkToolCall.agent_id == a.id,
+                                                                         WkToolCall.status == "awaiting_approval")).scalar_one()
+    if left:
+        return False
+    a.status, a.waiting_on = ("paused" if run.pause_requested else "queued"), {}
+    _ev(st, s, run, "agent_status", {"agent": agent_out(a)}, agent_id=a.id, task_id=a.task_id)
+    return True
+
+
+# ---- completion ------------------------------------------------------------------------------------------------------------
+_CITE = re.compile(r"\[(\d{1,4})\]")
+
+
+def citations(st, s, run: WkRun, text: str) -> list[dict]:
+    """[n] in the answer -> the run's source number n (wk_sources.meta.n, the number list_sources shows; the research
+    workstream assigns it)."""
+    nums = sorted({int(m) for m in _CITE.findall(text or "")})
+    if not nums:
+        return []
+    srcs = list(s.execute(select(WkSource).where(WkSource.run_id == run.id).order_by(WkSource.created_at, WkSource.id)).scalars())
+    by_n = {int((x.meta or {})["n"]): x for x in srcs if isinstance((x.meta or {}).get("n"), int)}
+    if not by_n:  # sources recorded without a number: the order list_sources falls back to
+        by_n = {i + 1: x for i, x in enumerate(x for x in srcs if "skipped" not in (x.meta or {}))}
+    return [{"n": n, "source_id": by_n[n].id, "url": by_n[n].final_url or by_n[n].url, "title": by_n[n].title}
+            for n in nums if n in by_n]
+
+
+def finish_agent(st, s, run: WkRun, a: WkAgent, *, text: str, partial: bool = False) -> dict:
+    """An agent's final result. The lead's result ends the run (see finish_run)."""
+    now = time.time()
+    a.status, a.finished_at = "succeeded", now
+    a.result_enc, a.result_summary = enc(st, run.org_id, text), clip(text, 590)
+    a.waiting_on = {}
+    t = s.get(WkTask, a.task_id) if a.task_id else None
+    if t is not None:
+        t.status, t.finished_at = "succeeded", now
+        t.result_enc, t.result_summary, t.result_kind = a.result_enc, a.result_summary, "partial" if partial else "final"
+        _ev(st, s, run, "task_status", {"task": task_out(st, t, run.org_id)}, task_id=t.id)
+    _ev(st, s, run, "agent_finished", {"agent": agent_out(a), "partial": partial}, agent_id=a.id, task_id=a.task_id)
+    if a.parent_agent_id is None:
+        return finish_run(st, s, run, status="partial_success" if partial else None, result=text, lead=a)
+    _touch(run)
+    return {}
+
+
+def fail_agent(st, s, run: WkRun, a: WkAgent, *, error: str, retryable: bool = False, partial_text: str = "") -> dict:
+    now = time.time()
+    a.status, a.finished_at, a.error, a.waiting_on = "failed", now, error[:500], {}
+    if partial_text:
+        a.result_enc, a.result_summary = enc(st, run.org_id, partial_text), clip(partial_text, 590)
+    t = s.get(WkTask, a.task_id) if a.task_id else None
+    _ev(st, s, run, "agent_finished", {"agent": agent_out(a)}, agent_id=a.id, task_id=a.task_id)
+    if t is not None and t.status not in TASK_TERMINAL:
+        t.last_error = error[:500]
+        if partial_text:
+            t.result_enc, t.result_summary, t.result_kind = a.result_enc, a.result_summary, "partial"
+        if retryable and a.parent_agent_id is not None and t.attempt + 1 < t.max_attempts and not run.cancel_requested:
+            from .journal import backoff
+            t.status, t.next_attempt_at = "retry_wait", now + backoff(t.attempt)
+        else:
+            t.status, t.finished_at = "failed", now
+        _ev(st, s, run, "task_status", {"task": task_out(st, t, run.org_id)}, task_id=t.id)
+    if a.parent_agent_id is None:
+        return finish_run(st, s, run, status="failed", error=error, lead=a, result=partial_text)
+    _touch(run)
+    return {}
+
+
+def finish_run(st, s, run: WkRun, *, status: str | None = None, result: str = "", error: str = "",
+               lead: WkAgent | None = None) -> dict:
+    """Terminal run: status, final answer mirrored into the conversation (role assistant, citations) + 'message' event, the
+    rest of the tree cancelled, queued messages turned into a follow-up run. -> side effects for the supervisor."""
+    if run.status in RUN_TERMINAL:
+        return {}
+    now = time.time()
+    effects: dict = {"closed_run": run.id, "cancel_live": [], "exec": []}
+    for a in s.execute(select(WkAgent).where(WkAgent.run_id == run.id, WkAgent.status.not_in(AGENT_TERMINAL))).scalars():
+        if lead is not None and a.id == lead.id:
+            continue
+        a.cancel_requested = True
+        if a.status in AGENT_LIVE:
+            a.status = "cancelling"
+            effects["cancel_live"].append(a.id)
+        else:
+            _cancel_calls(st, s, run, a, effects["exec"])
+            a.status, a.finished_at, a.error = "cancelled", now, "The run ended."
+            _ev(st, s, run, "agent_finished", {"agent": agent_out(a), "reason": "The run ended."}, agent_id=a.id, task_id=a.task_id)
+    for t in s.execute(select(WkTask).where(WkTask.run_id == run.id, WkTask.status.not_in(TASK_TERMINAL))).scalars():
+        t.status, t.finished_at, t.last_error = ("skipped" if t.status == "pending" else "cancelled"), now, "The run ended."
+        _ev(st, s, run, "task_status", {"task": task_out(st, t, run.org_id)}, task_id=t.id)
+    if status is None:
+        failed = s.execute(select(func.count()).select_from(WkTask).where(
+            WkTask.run_id == run.id, WkTask.key != LEAD_KEY, WkTask.status.in_(("failed", "blocked")))).scalar_one()
+        status = "partial_success" if failed or run.status == "wrapping_up" else "succeeded"
+    run.status, run.finished_at, run.updated_at = status, now, now
+    run.used_wall_ms = int((now - (run.started_at or run.created_at)) * 1000)
+    if result:
+        run.result_enc = enc(st, run.org_id, result)
+    if error:
+        run.error = error[:500]
+    _ev(st, s, run, "run_status", {"status": status, "error": run.error})
+    _mirror(st, s, run, status=status, result=result, error=error)
+    for x in s.execute(select(WkExecSession).where(WkExecSession.run_id == run.id, WkExecSession.state == "open")).scalars():
+        effects.setdefault("close_sessions", []).append(x.id)
+    effects["follow_up"] = _follow_up(st, s, run)
+    return effects
+
+
+def _mirror(st, s, run: WkRun, *, status: str, result: str, error: str) -> None:
+    u, principal = principal_of(s, run.user_id)
+    if principal is None:
+        return
+    prof_mod = deps2.profiles(st)
+    try:
+        conv = prof_mod.get_conversation(st, s, principal, run.conversation_id)
+    except WorkError:
+        return  # the conversation was deleted while the run worked: nothing to mirror into
+    if status == "cancelled" and not result:
+        return
+    if result:
+        cites = citations(st, s, run, result)
+        msg = prof_mod.append_message(st, s, conv, role="assistant", text=result, run_id=run.id, citations=cites)
+        _ev(st, s, run, "message", {"message_id": getattr(msg, "id", None), "role": "assistant", "text": clip(result, 20000),
+                                    "citations": cites, "partial": status == "partial_success"})
+    else:
+        text = f"The run did not finish: {error or 'unknown error'}"
+        msg = prof_mod.append_message(st, s, conv, role="system", text=text, run_id=run.id)
+        _ev(st, s, run, "message", {"message_id": getattr(msg, "id", None), "role": "system", "text": text})
+
+
+def _follow_up(st, s, run: WkRun) -> str | None:
+    """Messages queued (or sent too late to be delivered) start the next run (investigation 04 section 3.10)."""
+    rows = list(s.execute(select(WkInbox).where(WkInbox.run_id == run.id, WkInbox.status == "pending", WkInbox.sender == "user")
+                          .order_by(WkInbox.created_at, WkInbox.id)).scalars())
+    for r in s.execute(select(WkInbox).where(WkInbox.run_id == run.id, WkInbox.status == "pending", WkInbox.sender != "user")).scalars():
+        r.status = "dropped"
+    if not rows:
+        return None
+    if run.status == "cancelled":
+        for r in rows:
+            r.status = "dropped"
+        _ev(st, s, run, "notice", {"kind": "queue_dropped", "count": len(rows),
+                                   "text": "Queued messages were not started because the run was cancelled."})
+        return None
+    u, principal = principal_of(s, run.user_id)
+    conv = s.get(WorkConversation, run.conversation_id)
+    if u is None or conv is None or still_allowed(st, s, run):
+        for r in rows:
+            r.status = "dropped"
+        return None
+    bodies = [dec_json(st, run.org_id, r.body_enc, {}) or {} for r in rows]
+    text = "\n\n".join(b.get("text", "") for b in bodies if b.get("text"))
+    try:
+        nxt = new_run(st, s, user=u, principal=principal, conv=conv, goal=text,
+                      strategy=(run.budget or {}).get("strategy"), trigger_message_id=bodies[0].get("message_id"))
+    except WorkError as e:
+        for r in rows:
+            r.status = "dropped"
+        _ev(st, s, run, "notice", {"kind": "follow_up_failed", "text": e.message})
+        return None
+    for r in rows:
+        r.status, r.delivered_at = "delivered", time.time()
+        mid = (dec_json(st, run.org_id, r.body_enc, {}) or {}).get("message_id")
+        m = s.get(WorkMessage, mid) if mid else None
+        if m is not None:
+            m.run_id = nxt.id
+    _ev(st, s, run, "notice", {"kind": "follow_up", "run_id": nxt.id, "text": "Your queued message started a new run."})
+    return nxt.id
+
+
+# ---- views -----------------------------------------------------------------------------------------------------------------
+def run_view(st, s, run: WkRun) -> dict:
+    tasks = list(s.execute(select(WkTask).where(WkTask.run_id == run.id).order_by(WkTask.created_at)).scalars())
+    agents = list(s.execute(select(WkAgent).where(WkAgent.run_id == run.id).order_by(WkAgent.created_at)).scalars())
+    pending = s.execute(select(func.count()).select_from(WkToolCall).where(WkToolCall.run_id == run.id,
+                                                                           WkToolCall.status == "awaiting_approval")).scalar_one()
+    approvals = [call_out(st, tc, run.org_id) for tc in s.execute(
+        select(WkToolCall).where(WkToolCall.run_id == run.id, WkToolCall.status == "awaiting_approval")).scalars()]
+    return {**run_out(run), "plan": plan_of(st, s, run), "tasks": [task_out(st, t, run.org_id) for t in tasks],
+            "agents": [agent_out(a) for a in agents], "pending_approvals": pending, "approvals": approvals}
+
+
+def list_runs(st, s, user_id: str, *, active: bool, limit: int = 50) -> list[dict]:
+    q = select(WkRun).where(WkRun.user_id == user_id)
+    if active:
+        q = q.where(WkRun.status.not_in(RUN_TERMINAL))
+    out = []
+    for run in s.execute(q.order_by(WkRun.updated_at.desc()).limit(limit)).scalars():
+        n = s.execute(select(func.count()).select_from(WkToolCall).where(WkToolCall.run_id == run.id,
+                                                                         WkToolCall.status == "awaiting_approval")).scalar_one()
+        out.append({**run_out(run), "pending_approvals": n})
+    return out
+
+
+def transcript(st, s, run: WkRun, a: WkAgent) -> dict:
+    steps = list(s.execute(select(WkStep).where(WkStep.agent_id == a.id).order_by(WkStep.n)).scalars())
+    calls = list(s.execute(select(WkToolCall).where(WkToolCall.agent_id == a.id).order_by(WkToolCall.step_n, WkToolCall.idx)).scalars())
+    return {"agent": agent_out(a), "last_event_id": run.last_event_id,
+            "steps": [{"n": x.n, "kind": x.kind, "content": clip(dec(st, run.org_id, x.content_enc), RESULT_CHARS * 2),
+                       "reasoning": clip(dec(st, run.org_id, x.reasoning_enc), RESULT_CHARS), "tool_calls": x.tool_calls or [],
+                       "tokens_in": x.tokens_in, "tokens_out": x.tokens_out, "finish_reason": x.finish_reason,
+                       "model_id": x.model_id, "seconds": x.seconds, "created_at": x.created_at} for x in steps],
+            "tool_calls": [call_out(st, tc, run.org_id) for tc in calls]}
+
+
+def call_result(st, tc: WkToolCall, run: WkRun) -> dict:
+    return {**call_out(st, tc, run.org_id), "content": clip(dec(st, run.org_id, tc.result_enc), RESULT_CHARS * 5)}
+
+
+def mode_allows(ceiling: str, mode: str) -> bool:
+    return MODE_ORDER.get(mode, 0) <= MODE_ORDER.get(ceiling, 0)
