@@ -1,0 +1,124 @@
+// Typed wrappers over /api/work/v2 (PLAN.md 5.1). Every call goes through $lib/api: same-origin cookies, the CSRF header on
+// unsafe methods and one ApiError shape ({status, code, message}) for every failure.
+import { get, post, patch, del, qs, sendForm, upload, ApiError } from '../api';
+import type {
+  ArtifactRec, BrowserSession, Conversation, DecisionRec, Delivery, FileEntry, FindingRec, KnowledgeRec, MemoryRec, Message,
+  ModelRec, Profile, Project, RunRec, SendResult, SourceRec, Status
+} from './types';
+
+export const BASE = '/api/work/v2';
+const e = encodeURIComponent;
+/** A list answer may come bare or wrapped ({items}, {entries}); the client accepts both so the contract can settle either way. */
+const items = <T>(r: any, key = 'items'): T[] => (Array.isArray(r) ? r : Array.isArray(r?.[key]) ? r[key] : Array.isArray(r?.items) ? r.items : []);
+
+// ---- status and models --------------------------------------------------------------------------------------------------
+export const status = () => get<Status>(`${BASE}/status`);
+export const models = async () => items<ModelRec>(await get(`${BASE}/models`), 'models');
+
+// ---- profiles -------------------------------------------------------------------------------------------------------------
+export const profiles = async () => items<Profile>(await get(`${BASE}/profiles`), 'profiles');
+export const profile = (pid: string) => get<Profile>(`${BASE}/profiles/${e(pid)}`);
+export const createProfile = (b: Partial<Profile> & { name: string }) => post<Profile>(`${BASE}/profiles`, b);
+export const updateProfile = (pid: string, b: Partial<Profile>) => patch<Profile>(`${BASE}/profiles/${e(pid)}`, b);
+/** Archive (default) or, with purge, delete everything the profile owns. */
+export const deleteProfile = (pid: string, purge = false) => del(`${BASE}/profiles/${e(pid)}${qs({ purge: purge ? 1 : '' })}`);
+
+// ---- knowledge (profile or project) --------------------------------------------------------------------------------------
+type Owner = { profile: string } | { project: string };
+const ownerPath = (o: Owner) => ('profile' in o ? `${BASE}/profiles/${e(o.profile)}` : `${BASE}/projects/${e(o.project)}`);
+export const knowledge = async (o: Owner) => items<KnowledgeRec>(await get(`${ownerPath(o)}/knowledge`), 'sources');
+export const addKnowledgeFile = (o: Owner, file: File) => upload<KnowledgeRec>(`${ownerPath(o)}/knowledge`, file);
+export const addKnowledgeNote = (o: Owner, title: string, text: string) => post<KnowledgeRec>(`${ownerPath(o)}/knowledge`, { title, text });
+export const deleteKnowledge = (sid: string) => del(`${BASE}/knowledge/${e(sid)}`);
+
+// ---- memory -----------------------------------------------------------------------------------------------------------------
+export const memories = async (pid: string, f: { project_id?: string; status?: string } = {}) => items<MemoryRec>(await get(`${BASE}/profiles/${e(pid)}/memories${qs(f)}`), 'memories');
+export const addMemory = (pid: string, b: { text: string; kind: string; scope: 'profile' | 'project'; project_id?: string }) => post<MemoryRec>(`${BASE}/profiles/${e(pid)}/memories`, b);
+export const updateMemory = (mid: string, b: { text?: string; status?: string; pinned?: boolean }) => patch<MemoryRec>(`${BASE}/memories/${e(mid)}`, b);
+export const deleteMemory = (mid: string) => del(`${BASE}/memories/${e(mid)}`);
+
+// ---- projects ---------------------------------------------------------------------------------------------------------------
+export const projects = async (pid: string) => items<Project>(await get(`${BASE}/profiles/${e(pid)}/projects`), 'projects');
+export const createProject = (pid: string, b: Partial<Project> & { name: string }) => post<Project>(`${BASE}/profiles/${e(pid)}/projects`, b);
+export const project = (prj: string) => get<Project>(`${BASE}/projects/${e(prj)}`);
+export const updateProject = (prj: string, b: Partial<Project>) => patch<Project>(`${BASE}/projects/${e(prj)}`, b);
+export const deleteProject = (prj: string) => del(`${BASE}/projects/${e(prj)}`);
+export const searchProject = async (prj: string, q: string) => items<{ kind: string; id: string; title: string; snippet: string; score: number }>(await get(`${BASE}/projects/${e(prj)}/search${qs({ q })}`), 'results');
+export const decisions = async (prj: string) => items<DecisionRec>(await get(`${BASE}/projects/${e(prj)}/decisions`), 'decisions');
+export const addDecision = (prj: string, b: { title: string; decision: string; rationale?: string }) => post<DecisionRec>(`${BASE}/projects/${e(prj)}/decisions`, b);
+export const updateDecision = (id: string, b: Partial<DecisionRec>) => patch<DecisionRec>(`${BASE}/decisions/${e(id)}`, b);
+export const deleteDecision = (id: string) => del(`${BASE}/decisions/${e(id)}`);
+export const findings = async (prj: string) => items<FindingRec>(await get(`${BASE}/projects/${e(prj)}/findings`), 'findings');
+export const projectArtifacts = async (prj: string) => items<ArtifactRec>(await get(`${BASE}/projects/${e(prj)}/artifacts`), 'artifacts');
+export const projectSources = async (prj: string) => items<SourceRec>(await get(`${BASE}/projects/${e(prj)}/sources`), 'sources');
+export const projectRuns = async (prj: string) => items<RunRec>(await get(`${BASE}/projects/${e(prj)}/runs`), 'runs');
+
+// ---- artifacts -----------------------------------------------------------------------------------------------------------
+export const artifact = (aid: string) => get<ArtifactRec>(`${BASE}/artifacts/${e(aid)}`);
+export const artifactContentUrl = (aid: string, download = false) => `${BASE}/artifacts/${e(aid)}/content${download ? '?download=1' : ''}`;
+export const artifactPreviewUrl = (aid: string) => `${BASE}/artifacts/${e(aid)}/preview`;
+
+// ---- conversations and messages -----------------------------------------------------------------------------------------
+export const conversations = async (f: { profile_id: string; project_id?: string; standalone?: boolean }) =>
+  items<Conversation>(await get(`${BASE}/conversations${qs({ profile_id: f.profile_id, project_id: f.project_id, standalone: f.standalone ? 1 : '' })}`), 'conversations');
+export const createConversation = (b: { profile_id: string; project_id?: string | null; title?: string }) => post<Conversation>(`${BASE}/conversations`, b);
+export const conversation = (cid: string) => get<Conversation>(`${BASE}/conversations/${e(cid)}`);
+export const updateConversation = (cid: string, b: Partial<Pick<Conversation, 'title' | 'permission_mode' | 'model_overrides' | 'archived'>>) => patch<Conversation>(`${BASE}/conversations/${e(cid)}`, b);
+export const deleteConversation = (cid: string) => del(`${BASE}/conversations/${e(cid)}`);
+export const messages = async (cid: string) => items<Message>(await get(`${BASE}/conversations/${e(cid)}/messages`), 'messages');
+export const sendMessage = (cid: string, b: { text: string; attachments?: unknown[]; kind?: Delivery; client_msg_id: string }) =>
+  post<SendResult>(`${BASE}/conversations/${e(cid)}/messages`, b);
+
+// ---- runs ------------------------------------------------------------------------------------------------------------------
+export const activeRuns = async () => items<RunRec>(await get(`${BASE}/runs?active=1`), 'runs');
+export const run = (rid: string) => get<RunRec>(`${BASE}/runs/${e(rid)}`);
+export const runEventsUrl = (rid: string) => `${BASE}/runs/${e(rid)}/events`;
+export const transcript = (rid: string, aid: string) => get<{ steps: any[]; tool_calls: any[] }>(`${BASE}/runs/${e(rid)}/agents/${e(aid)}/transcript`);
+export const cancelRun = (rid: string) => post<RunRec>(`${BASE}/runs/${e(rid)}/cancel`);
+export const pauseRun = (rid: string) => post<RunRec>(`${BASE}/runs/${e(rid)}/pause`);
+export const resumeRun = (rid: string) => post<RunRec>(`${BASE}/runs/${e(rid)}/resume`);
+export const revisePlan = (rid: string, tasks: unknown[]) => post<RunRec>(`${BASE}/runs/${e(rid)}/plan`, { tasks });
+export const approvePlan = (rid: string) => post<RunRec>(`${BASE}/runs/${e(rid)}/plan/approve`);
+export const cancelAgent = (aid: string) => post(`${BASE}/agents/${e(aid)}/cancel`);
+export const decide = (tcid: string, decision: 'approve' | 'deny', note?: string) => post(`${BASE}/tool_calls/${e(tcid)}/decision`, { decision, ...(note ? { note } : {}) });
+export const toolResult = (tcid: string) => get<{ status?: string; content?: string; output?: string; summary?: string; data?: any; error?: string }>(`${BASE}/tool_calls/${e(tcid)}/result`);
+export const browserSessions = async (rid: string) => items<BrowserSession>(await get(`${BASE}/runs/${e(rid)}/browser`), 'sessions');
+export const screenshotUrl = (bid: string, v?: number | string) => `${BASE}/browser/${e(bid)}/screenshot${v ? `?v=${e(String(v))}` : ''}`;
+
+// ---- workspace (a project's, or a standalone conversation's `conv:<cid>`) --------------------------------------------------
+export type WsOwner = { project: string } | { conversation: string };
+export const wsBase = (o: WsOwner) => ('project' in o ? `${BASE}/projects/${e(o.project)}/workspace` : `${BASE}/conversations/${e(o.conversation)}/workspace`);
+export const wsTree = async (o: WsOwner, path = '') => items<FileEntry>(await get(`${wsBase(o)}/tree${qs({ path })}`), 'entries');
+export const wsFileUrl = (o: WsOwner, path: string, download = false) => `${wsBase(o)}/file${qs({ path, download: download ? 1 : '' })}`;
+export function wsUpload(o: WsOwner, path: string, file: File) {
+  const fd = new FormData(); fd.append('file', file, file.name);
+  return sendForm<FileEntry>('PUT', `${wsBase(o)}/file${qs({ path })}`, fd);
+}
+export const wsDelete = (o: WsOwner, path: string) => del(`${wsBase(o)}/file${qs({ path })}`);
+export const wsExec = (o: WsOwner, command: string, cwd?: string) => post<{ exec_id: string }>(`${wsBase(o)}/exec`, { command, ...(cwd ? { cwd } : {}) });
+export const execStreamUrl = (id: string) => `${BASE}/exec/${e(id)}/stream`;
+export const cancelExec = (id: string) => post(`${BASE}/exec/${e(id)}/cancel`);
+
+/** Read a workspace file as text, refusing to pull more than `max` bytes into the page (the viewer says it was too large). */
+export async function wsText(o: WsOwner, path: string, max = 1_000_000): Promise<{ text: string; truncated: boolean; size: number }> {
+  let r: Response;
+  try { r = await fetch(wsFileUrl(o, path), { credentials: 'same-origin' }); }
+  catch { throw new ApiError(0, { code: 'offline', message: 'Cannot reach the server. Check your connection.' }); }
+  if (!r.ok) { const b = await r.json().catch(() => null); throw new ApiError(r.status, b?.detail && typeof b.detail === 'object' ? b.detail : { message: r.statusText }); }
+  const size = Number(r.headers.get('content-length') || 0);
+  const buf = await r.arrayBuffer();
+  const slice = buf.byteLength > max ? buf.slice(0, max) : buf;
+  return { text: new TextDecoder().decode(slice), truncated: buf.byteLength > max, size: size || buf.byteLength };
+}
+
+/** Plain-language reason Work cannot be used, from a failed status call. */
+export function unavailable(err: unknown): { kind: 'none' | 'disabled' | 'denied' | 'offline' | 'error'; message: string } {
+  if (err instanceof ApiError) {
+    if (err.status === 0) return { kind: 'offline', message: err.message };
+    if (err.status === 404 || err.status === 405) return { kind: 'none', message: 'Work is not available on this server.' };
+    if (err.status === 403) return { kind: err.code === 'disabled' ? 'disabled' : 'denied', message: err.message && !/^Request failed/.test(err.message) ? err.message : 'Work is not available to you.' };
+    return { kind: 'error', message: err.message };
+  }
+  return { kind: 'error', message: 'Something unexpected happened. Try again.' };
+}
+export const errMsg = (err: unknown) => (err instanceof ApiError ? err.message : 'Something unexpected happened. Try again.');

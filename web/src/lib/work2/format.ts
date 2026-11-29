@@ -1,0 +1,124 @@
+// Small formatting helpers for Work screens. Every number shown comes from a server counter; these only make it readable.
+
+export function tokensText(n: number | undefined | null): string {
+  if (n == null || !Number.isFinite(n)) return '';
+  if (n < 1000) return `${n}`;
+  if (n < 100_000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+  if (n < 1_000_000) return `${Math.round(n / 1000)}k`;
+  return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+}
+
+/** 42 s, 3 min 5 s, 1 h 4 min */
+export function duration(ms: number | undefined | null): string {
+  if (ms == null || !Number.isFinite(ms) || ms < 0) return '';
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s} s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return s % 60 && m < 10 ? `${m} min ${s % 60} s` : `${m} min`;
+  const h = Math.floor(m / 60);
+  return m % 60 ? `${h} h ${m % 60} min` : `${h} h`;
+}
+
+/** Elapsed time of something with epoch-second start/finish; a running one is measured against the clock. */
+export function elapsed(start: number | null | undefined, end: number | null | undefined, now = Date.now() / 1000): number | null {
+  if (!start) return null;
+  return Math.max(0, ((end ?? now) - start) * 1000);
+}
+
+export function when(ts: number | undefined | null): string {
+  if (!ts) return '';
+  const d = new Date(ts * 1000);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+export function day(ts: number | undefined | null): string {
+  if (!ts) return '';
+  const d = new Date(ts * 1000);
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+export function bytes(n: number | undefined | null): string {
+  if (n == null || !Number.isFinite(n)) return '';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10 * 1024 ? 1 : 0)} KB`;
+  if (n < 1024 ** 3) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  return `${(n / 1024 ** 3).toFixed(1)} GB`;
+}
+
+export const site = (url: string) => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } };
+export const safeUrl = (u: string | undefined | null) => !!u && /^https?:\/\//i.test(u);
+export const baseName = (p: string) => p.split('/').filter(Boolean).pop() ?? p;
+
+const LANG: Record<string, string> = {
+  js: 'javascript', mjs: 'javascript', cjs: 'javascript', jsx: 'javascript', ts: 'typescript', tsx: 'typescript', py: 'python', sh: 'bash', bash: 'bash',
+  zsh: 'bash', json: 'json', css: 'css', html: 'xml', htm: 'xml', xml: 'xml', svg: 'xml', sql: 'sql', rs: 'rust', go: 'go', yml: 'yaml', yaml: 'yaml', c: 'c', h: 'c'
+};
+export const langFor = (path: string) => LANG[(path.split('.').pop() ?? '').toLowerCase()] ?? '';
+
+export type ViewKind = 'text' | 'markdown' | 'image' | 'pdf' | 'csv' | 'html' | 'binary';
+export function viewKind(path: string, mime = ''): ViewKind {
+  const ext = (path.split('.').pop() ?? '').toLowerCase();
+  if (mime.startsWith('image/') || ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'svg'].includes(ext)) return 'image';
+  if (mime === 'application/pdf' || ext === 'pdf') return 'pdf';
+  if (ext === 'md' || ext === 'markdown' || mime === 'text/markdown') return 'markdown';
+  if (ext === 'csv' || ext === 'tsv' || mime === 'text/csv') return 'csv';
+  if (ext === 'html' || ext === 'htm' || mime === 'text/html') return 'html';
+  if (mime.startsWith('text/') || mime === 'application/json' || LANG[ext] || ['txt', 'log', 'toml', 'ini', 'cfg', 'conf', 'env', 'lock', 'gitignore', 'dockerfile', 'r', 'java', 'kt', 'rb', 'php', 'cpp', 'hpp', 'cs', 'swift', 'lua', 'pl', 'tex', 'bib'].includes(ext) || !ext) return 'text';
+  return 'binary';
+}
+
+/** A small CSV parser for previews (quoted fields, commas or tabs). Caps rows so a large file never freezes the page. */
+export function parseCsv(text: string, maxRows = 500): { rows: string[][]; more: boolean } {
+  const sep = text.split('\n', 1)[0].includes('\t') && !text.split('\n', 1)[0].includes(',') ? '\t' : ',';
+  const rows: string[][] = []; let row: string[] = [], cell = '', q = false, i = 0;
+  for (; i < text.length; i++) {
+    const ch = text[i];
+    if (q) { if (ch === '"' && text[i + 1] === '"') { cell += '"'; i++; } else if (ch === '"') q = false; else cell += ch; continue; }
+    if (ch === '"') q = true;
+    else if (ch === sep) { row.push(cell); cell = ''; }
+    else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cell); cell = ''; rows.push(row); row = []; if (rows.length >= maxRows) break; }
+    else cell += ch;
+  }
+  if (rows.length < maxRows && (cell || row.length)) { row.push(cell); rows.push(row); }
+  return { rows, more: i < text.length - 1 };
+}
+
+// ---- status vocabulary: a shape and a word for every state, never colour alone (DESIGN.md) ---------------------------------
+export type Tone = 'run' | 'ok' | 'warn' | 'bad' | 'idle';
+export type StatusLook = { label: string; tone: Tone; icon: 'dot' | 'check' | 'warn' | 'stop' | 'pause' | 'ring' | 'x' | 'refresh' };
+const LOOK: Record<string, StatusLook> = {
+  running: { label: 'Running', tone: 'run', icon: 'dot' },
+  planning: { label: 'Planning', tone: 'run', icon: 'dot' },
+  planned: { label: 'Plan ready', tone: 'warn', icon: 'ring' },
+  wrapping_up: { label: 'Finishing', tone: 'run', icon: 'dot' },
+  queued: { label: 'Queued', tone: 'idle', icon: 'ring' },
+  pending: { label: 'Pending', tone: 'idle', icon: 'ring' },
+  ready: { label: 'Ready', tone: 'idle', icon: 'ring' },
+  requested: { label: 'Starting', tone: 'idle', icon: 'ring' },
+  approved: { label: 'Approved', tone: 'run', icon: 'dot' },
+  retry_wait: { label: 'Retrying soon', tone: 'warn', icon: 'ring' },
+  waiting_approval: { label: 'Needs approval', tone: 'warn', icon: 'warn' },
+  awaiting_approval: { label: 'Needs approval', tone: 'warn', icon: 'warn' },
+  waiting_children: { label: 'Waiting for its agents', tone: 'idle', icon: 'ring' },
+  waiting_input: { label: 'Waiting for you', tone: 'warn', icon: 'ring' },
+  paused: { label: 'Paused', tone: 'idle', icon: 'pause' },
+  interrupted: { label: 'Interrupted, resuming', tone: 'warn', icon: 'refresh' },
+  cancelling: { label: 'Stopping', tone: 'idle', icon: 'stop' },
+  succeeded: { label: 'Done', tone: 'ok', icon: 'check' },
+  partial_success: { label: 'Partly done', tone: 'warn', icon: 'check' },
+  failed: { label: 'Failed', tone: 'bad', icon: 'x' },
+  denied: { label: 'Denied', tone: 'bad', icon: 'stop' },
+  blocked: { label: 'Blocked', tone: 'warn', icon: 'stop' },
+  skipped: { label: 'Skipped', tone: 'idle', icon: 'stop' },
+  cancelled: { label: 'Stopped', tone: 'idle', icon: 'stop' }
+};
+export const look = (s: string | undefined | null): StatusLook => LOOK[s ?? ''] ?? { label: s ? s.replace(/_/g, ' ') : 'Unknown', tone: 'idle', icon: 'ring' };
+
+/** A title from the first line of a request: whole words up to `max` characters, with an ellipsis when cut. */
+export function titleFrom(text: string, max = 80): string {
+  const line = text.trim().split('\n')[0].trim().replace(/\s+/g, ' ');
+  if (line.length <= max) return line;
+  const cut = line.slice(0, max - 1);
+  const sp = cut.lastIndexOf(' ');
+  return `${(sp > max * 0.6 ? cut.slice(0, sp) : cut).replace(/[\s,.;:–-]+$/, '')}…`;
+}

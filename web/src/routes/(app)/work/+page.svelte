@@ -1,7 +1,102 @@
 <script lang="ts">
-  // This page no longer exists as a place of its own; old bookmarks land where its function lives now.
+  import { titleFrom } from '$lib/work2/format';
+  // A new Work conversation, or, for someone without a profile yet, creating the first one. The conversation is created on
+  // the first send (in the chosen project, or on its own) and opened; its first message is sent from there.
   import { goto } from '$app/navigation';
-  import { onMount } from 'svelte';
-  onMount(() => { goto('/chat?mode=work', { replaceState: true }); });
+  import { page } from '$app/state';
+  import Icon from '$lib/components/Icon.svelte';
+  import ChipMenu from '$lib/components/work2/ChipMenu.svelte';
+  import WorkComposer from '$lib/components/work2/WorkComposer.svelte';
+  import ComposerControls from '$lib/components/work2/ComposerControls.svelte';
+  import * as W from '$lib/work2/client';
+  import { leave } from '$lib/work2/handoff';
+  import { activeProfile, selectProfile, upsertConversation, upsertProfile, w2 } from '$lib/work2/store.svelte';
+  import type { Delivery, Mode, ModelPrefs } from '$lib/work2/types';
+
+  const prof = $derived(activeProfile());
+  let projectId = $state<string | null>(null);
+  let mode = $state<Mode | null>(null), overrides = $state<ModelPrefs>({});
+  // ?project= preselects (sidebar "New conversation" inside a project); ?new= resets the screen
+  $effect(() => { void page.url.searchParams.get('new'); projectId = page.url.searchParams.get('project'); mode = null; overrides = {}; w2.title = ''; });
+  const project = $derived(projectId ? w2.projects.find((p) => p.id === projectId) ?? null : null);
+
+  async function start(text: string, _kind: Delivery, files: { file: File; to: 'conversation' | 'knowledge' }[]) {
+    if (!prof) return false;
+    try {
+      const title = titleFrom(text);
+      let c = await W.createConversation({ profile_id: prof.id, ...(project ? { project_id: project.id } : {}), title });
+      if (mode || Object.keys(overrides).length) c = { ...c, ...(await W.updateConversation(c.id, { ...(mode ? { permission_mode: mode } : {}), ...(Object.keys(overrides).length ? { model_overrides: overrides } : {}) })) };
+      upsertConversation(c);
+      leave(c.id, { text, kind: 'message', files });
+      await goto(`/work/c/${c.id}`);
+      return true;
+    } catch (e) { err = W.errMsg(e); return false; }
+  }
+  let err = $state('');
+
+  // ---- first profile ------------------------------------------------------------------------------------------------
+  let name = $state(''), desc = $state(''), busy = $state(false), perr = $state('');
+  async function createFirst(e: SubmitEvent) {
+    e.preventDefault(); perr = ''; busy = true;
+    try { const p = await W.createProfile({ name: name.trim(), description: desc.trim() }); upsertProfile(p); await selectProfile(p.id); name = desc = ''; }
+    catch (x) { perr = W.errMsg(x); } finally { busy = false; }
+  }
 </script>
-<p class="muted" style="padding:24px" role="status">Opening…</p>
+
+{#if !w2.profilesLoaded}
+  <p class="small muted pad" role="status">Loading your profiles…</p>
+{:else if !prof}
+  <div class="first">
+    <h1>Create your first profile</h1>
+    <p class="muted">A profile is who the agents work for: its instructions, knowledge, models and how much they may do on their own. Projects and conversations live inside it.</p>
+    <form onsubmit={createFirst}>
+      <div class="field"><label for="fp-name">Name</label><input id="fp-name" class="input" bind:value={name} maxlength="120" required placeholder="For example: Acme research" /></div>
+      <div class="field"><label for="fp-desc">Description <span class="muted">(optional)</span></label><input id="fp-desc" class="input" bind:value={desc} maxlength="500" /></div>
+      {#if perr}<p class="err" role="alert">{perr}</p>{/if}
+      <button class="btn primary" type="submit" disabled={!name.trim() || busy}>{busy ? 'Creating…' : 'Create profile'}</button>
+    </form>
+  </div>
+{:else}
+  <div class="new">
+    <div class="mid">
+      <h1>{project ? project.name : 'New conversation'}</h1>
+      {#if project?.brief}<p class="muted brief">{project.brief}</p>{/if}
+      <WorkComposer onsend={start} knowledgeLabel={project ? `${project.name} knowledge` : 'profile knowledge'} placeholder="What should the agents work on?">
+        {#snippet controls()}
+          <ChipMenu label={project ? project.name : 'No project'} icon="folder" name="Project" title="Where this conversation is kept" testid="project-chip">
+            {#snippet children(close)}
+              <div class="pj" role="radiogroup" aria-label="Project">
+                <button role="radio" aria-checked={!projectId} onclick={() => { projectId = null; close(); }}><span class="ck">{#if !projectId}<Icon name="check" size={14} />{/if}</span>No project<small>A conversation on its own, with its own workspace</small></button>
+                {#each w2.projects as p (p.id)}
+                  <button role="radio" aria-checked={projectId === p.id} onclick={() => { projectId = p.id; close(); }}><span class="ck">{#if projectId === p.id}<Icon name="check" size={14} />{/if}</span>{p.name}</button>
+                {/each}
+              </div>
+            {/snippet}
+          </ChipMenu>
+          <ComposerControls profile={prof} {project} {mode} {overrides} workspace={project ? project.name : 'this conversation'}
+            onmode={async (m) => { mode = m; }} onmodels={async (next) => { overrides = next; }} />
+        {/snippet}
+      </WorkComposer>
+      {#if err}<p class="err small" role="alert">{err}</p>{/if}
+    </div>
+  </div>
+{/if}
+
+<style>
+  .pad { padding: 24px; }
+  .first { margin: auto; width: min(420px, calc(100% - 32px)); display: grid; gap: 12px; padding: 24px 0; }
+  .first h1 { font-size: 22px; }
+  .first p { margin: 0; }
+  .first form { display: grid; gap: 4px; margin-top: 8px; }
+  .first .btn { justify-self: start; margin-top: 6px; }
+  .new { flex: 1; display: grid; place-items: center; padding: 16px 20px 24px; min-height: 0; }
+  .mid { width: min(var(--msg-w), 100%); display: grid; gap: 12px; margin-bottom: 10vh; }
+  .mid h1 { font-size: 24px; font-weight: 600; text-align: center; margin-bottom: 8px; }
+  .brief { margin: -8px auto 8px; text-align: center; max-width: 60ch; font-size: 14px; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .pj { display: grid; }
+  .pj button { all: unset; box-sizing: border-box; display: grid; grid-template-columns: 18px 1fr; column-gap: 6px; padding: 7px 8px; border-radius: var(--radius-sm); cursor: pointer; font-size: 14px; }
+  .pj button small { grid-column: 2; font-size: 12px; color: var(--fg-muted); }
+  .pj button:hover, .pj button:focus-visible { background: var(--hover); outline: none; }
+  .ck { display: grid; grid-row: span 2; padding-top: 2px; }
+  @media (max-width: 899px) { .new { place-items: end center; padding: 10px; } .mid { margin-bottom: 0; } .mid h1 { margin-top: 20vh; } }
+</style>

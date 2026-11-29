@@ -3,13 +3,15 @@
 // Everything else (Library, knowledge, assistants, usage, help, account, administration) is secondary and reachable from the account menu and the command palette.
 // What is offered always comes from /api/me; the server checks every request again, so hiding an entry is a courtesy, never the guard.
 export type NavEntry = { id: string; label: string; available: boolean; reason?: string };
-export type PrimaryId = 'chat' | 'experimental';
+export type PrimaryId = 'chat' | 'work' | 'experimental';
 export type PrimaryEntry = { id: PrimaryId; label: string; href: string; icon: string; match: (path: string) => boolean };
 
 const starts = (...p: string[]) => (path: string) => p.some((x) => path === x || path.startsWith(x + '/'));
 
 const ALL: PrimaryEntry[] = [
   { id: 'chat', label: 'Chat', href: '/chat', icon: 'chat', match: starts('/chat') },
+  // ---- work2:web ---- Semechka Work (0.22.0): profiles, projects and agent runs, offered when /api/work/v2/status says enabled
+  { id: 'work', label: 'Work', href: '/work', icon: 'work', match: starts('/work') },
   // OpenJutsu Studio, Video Editor, the full-screen Images/Videos pages and Imajutsu are reached from Experiments, so they keep its tab lit
   { id: 'experimental', label: 'Experiments', href: '/experimental', icon: 'sliders', match: starts('/experimental', '/image', '/video', '/imajutsu', '/openjutsu', '/editor', '/studio3d') }
 ];
@@ -21,10 +23,11 @@ export function experimentalAvailable(ui: any): boolean {
 }
 
 /** The primary places this person may use. A place the server does not offer is left out entirely (no dead link). */
-export function primaryNav(ui: any): PrimaryEntry[] {
+export function primaryNav(ui: any, extra: { work?: boolean } = {}): PrimaryEntry[] {
   if (!ui) return [];
   const on: Record<PrimaryId, boolean> = {
     chat: !!ui.modes?.chat?.enabled,
+    work: !!extra.work, // ---- work2:web ----
     experimental: experimentalAvailable(ui)
   };
   return ALL.filter((e) => on[e.id]);
@@ -49,9 +52,9 @@ export function secondaryNav(ui: any): { id: string; label: string; href: string
 }
 
 /** Where `home` from /api/me lands: the chat unless it is not offered, then the first primary place. */
-export function homeHref(ui: any): string {
+export function homeHref(ui: any, extra: { work?: boolean } = {}): string {
   const h = ui?.home;
-  const prim = primaryNav(ui);
+  const prim = primaryNav(ui, extra);
   if (h && SECONDARY[h]) return SECONDARY[h].href;
   return prim.find((p) => p.id === 'chat')?.href ?? prim[0]?.href ?? '/account';
 }

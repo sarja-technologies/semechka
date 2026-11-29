@@ -1,0 +1,213 @@
+<script lang="ts">
+  // One Work conversation: the 768 px column (what the person asked, the run that worked on it, the answer with its
+  // citations), the composer under it, and the panel beside it. Everything is loaded from and confirmed by the server; a
+  // message shows as sending until the server has it.
+  import { onDestroy, tick, untrack } from 'svelte';
+  import Icon from '$lib/components/Icon.svelte';
+  import Markdown from '$lib/components/Markdown.svelte';
+  import RunBlock from './RunBlock.svelte';
+  import WorkComposer from './WorkComposer.svelte';
+  import ComposerControls from './ComposerControls.svelte';
+  import RightPanel from './RightPanel.svelte';
+  import { ConvView } from '$lib/work2/conv.svelte';
+  import { emptyRun, isDone, leadId, type RunFold } from '$lib/work2/fold';
+  import { loadPanel, panel, savePanel, showTab } from '$lib/work2/panel.svelte';
+  import { take } from '$lib/work2/handoff';
+  import { w2 } from '$lib/work2/store.svelte';
+  import { site } from '$lib/work2/format';
+  import { toast } from '$lib/toast.svelte';
+  import type { Delivery, Message } from '$lib/work2/types';
+
+  let { cid }: { cid: string } = $props();
+  const view = new ConvView();
+  onDestroy(() => view.close());
+
+  $effect(() => {
+    const id = cid;
+    untrack(async () => {
+      loadPanel(); panel.run = null; panel.agent = null; panel.file = null; panel.artifact = null; panel.source = null;
+      await view.open(id);
+      const h = take(id);
+      if (h && view.phase === 'ready') { const ok = await view.send(h.text, h.kind, h.files); if (!ok) composer?.setText(h.text); }
+    });
+  });
+
+  const conv = $derived(view.conv);
+  const profile = $derived(w2.profiles.find((p) => p.id === conv?.profile_id) ?? null);
+  const project = $derived(conv?.project_id ? w2.projects.find((p) => p.id === conv.project_id) ?? null : null);
+  const owner = $derived(conv?.project_id ? { project: conv.project_id } : { conversation: cid });
+  const ownerLabel = $derived(project ? `Project workspace: ${project.name}` : 'Workspace of this conversation');
+
+  // ---- the column: user message, its run, its answer; messages sent while a run worked go inside that run --------------
+  type Row = { kind: 'user'; m: Message; queued: boolean } | { kind: 'run'; rid: string; steering: Message[] } | { kind: 'answer'; m: Message; rid: string | null };
+  const rows = $derived.by<Row[]>(() => {
+    const out: Row[] = [], seenRun = new Set<string>(), steering = new Map<string, Message[]>(), answers = new Map<string, Message>();
+    for (const m of view.messages) {
+      if (m.role === 'assistant' && m.run_id) answers.set(m.run_id, m);
+      else if (m.role === 'user' && m.run_id) { if (seenRun.has(m.run_id)) steering.set(m.run_id, [...(steering.get(m.run_id) ?? []), m]); else seenRun.add(m.run_id); }
+    }
+    seenRun.clear();
+    for (const m of view.messages) {
+      if (m.role === 'user') {
+        if (m.run_id && seenRun.has(m.run_id)) continue;
+        out.push({ kind: 'user', m, queued: !m.run_id });
+        if (m.run_id) {
+          seenRun.add(m.run_id);
+          out.push({ kind: 'run', rid: m.run_id, steering: steering.get(m.run_id) ?? [] });
+          const a = answers.get(m.run_id) ?? view.runs[m.run_id]?.final ?? null;
+          if (a) out.push({ kind: 'answer', m: a, rid: m.run_id });
+        }
+      } else if (m.role === 'assistant' && (!m.run_id || !seenRun.has(m.run_id))) {
+        if (m.run_id && !seenRun.has(m.run_id)) { seenRun.add(m.run_id); out.push({ kind: 'run', rid: m.run_id, steering: steering.get(m.run_id) ?? [] }); }
+        out.push({ kind: 'answer', m, rid: m.run_id ?? null });
+      }
+    }
+    // a run the page follows that no loaded message names yet (it was just started)
+    if (view.current && !seenRun.has(view.current)) {
+      out.push({ kind: 'run', rid: view.current, steering: [] });
+      const fin = view.runs[view.current]?.final;
+      if (fin) out.push({ kind: 'answer', m: fin, rid: view.current });
+    }
+    return out;
+  });
+  // older runs: their snapshot (status, tree, counters) is loaded when they first appear
+  $effect(() => { for (const r of rows) if (r.kind === 'run' && !view.runs[r.rid]) untrack(() => view.loadRun(r.rid)); });
+  const runOf = (rid: string): RunFold => view.runs[rid] ?? emptyRun(rid);
+  const allRuns = $derived(Object.values(view.runs));
+  const shownRun = $derived((panel.run && view.runs[panel.run]) || (view.current && view.runs[view.current]) || allRuns[allRuns.length - 1] || null);
+
+  // ---- clock for running timers (only while something runs) ---------------------------------------------------------
+  let now = $state(Date.now() / 1000);
+  $effect(() => { if (!view.busy) return; now = Date.now() / 1000; const t = setInterval(() => (now = Date.now() / 1000), 1000); return () => clearInterval(t); });
+
+  // ---- open the panel when something worth seeing appears (once per kind per conversation); never close it on its own ------
+  let opened = new Set<string>();
+  $effect(() => { void cid; opened = new Set(); });
+  $effect(() => {
+    const f = view.live;
+    if (!f || matchMedia('(max-width: 899px)').matches) return;
+    const want = f.order.length > 1 ? 'agents' : null;
+    if (want && !opened.has(want) && !panel.open) untrack(() => { opened.add(want); showTab('agents', { agent: leadId(f) }); });
+  });
+
+  // ---- scroll: stay at the bottom while the person is there ------------------------------------------------------------
+  let scroller: HTMLDivElement | undefined = $state();
+  let pinned = true;
+  function onScroll() { if (scroller) pinned = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 120; }
+  $effect(() => { void rows.length; void view.runs; void view.pending.length; if (pinned) tick().then(() => scroller?.scrollTo({ top: scroller.scrollHeight })); });
+
+  // ---- citations: [n] opens the Sources tab at source n (the link still opens the page with a modifier key) -------------------
+  function onClick(e: MouseEvent) {
+    const a = (e.target as HTMLElement).closest?.('a.cite') as HTMLAnchorElement | null;
+    if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
+    const host = a.closest<HTMLElement>('[data-answer-run]');
+    const n = Number(a.textContent);
+    if (!host || !Number.isFinite(n)) return;
+    e.preventDefault();
+    showTab('sources', { source: n, run: host.dataset.answerRun || null });
+  }
+  const cites = (m: Message) => (m.citations ?? []).filter((c) => c.url).map((c) => ({ n: c.n, url: c.url!, title: c.title, site: site(c.url!) }));
+  async function copy(m: Message) { try { await navigator.clipboard.writeText(m.content); toast('Copied'); } catch { toast('Copying is blocked in this browser', 'bad'); } }
+
+  // ---- composer -----------------------------------------------------------------------------------------------------
+  let composer: WorkComposer | undefined = $state();
+  let stopping = $state(false);
+  async function send(text: string, kind: Delivery, files: { file: File; to: 'conversation' | 'knowledge' }[]) {
+    pinned = true;
+    const ok = await view.send(text, kind, files);
+    if (!ok) { const p = view.pending.find((x) => x.text === text.trim() && x.state === 'failed'); if (p) view.dismiss(p.client_msg_id); toast(p?.error ?? view.actionError ?? 'Not sent', 'bad'); }
+    return ok;
+  }
+  async function stop() { stopping = true; await view.stop(); stopping = false; }
+  $effect(() => { if (!view.busy) stopping = false; });
+  const liveModel = $derived.by(() => { const f = view.live; const l = f ? leadId(f) : null; return l ? f!.agents[l].model_label ?? '' : ''; });
+  const filesKey = $derived(allRuns.reduce((n, r) => n + Object.keys(r.tools).length + r.artifacts.length, 0));
+  function togglePanel() { panel.open = !panel.open; savePanel(); }
+</script>
+
+<div class="wk">
+  <div class="main">
+    <div class="bar">
+      {#if project}<a class="proj" href={`/work/p/${project.id}`} title="Project settings"><Icon name="folder" size={14} /><span>{project.name}</span></a>{/if}
+      <span class="grow"></span>
+      {#if view.conn === 'retrying'}<span class="tiny muted" role="status">Reconnecting to the run…</span>{/if}
+      <button class="btn ghost icon sm" aria-pressed={panel.open} onclick={togglePanel} aria-label={panel.open ? 'Close the panel' : 'Open the panel'} title={panel.open ? 'Close the panel' : 'Agents, files, terminal, browser, artifacts and sources'} data-testid="panel-toggle"><Icon name="panel" size={16} /></button>
+    </div>
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+    <div class="scroll" bind:this={scroller} onscroll={onScroll} onclick={onClick}>
+      <div class="column">
+        {#if view.phase === 'loading'}<p class="small muted st" role="status">Opening the conversation…</p>
+        {:else if view.phase === 'missing'}<div class="st"><h2>This conversation does not exist</h2><p class="muted">It may have been deleted. <a href="/work">Start a new one</a>.</p></div>
+        {:else if view.phase === 'error'}<div class="notice bad st" role="alert"><div>{view.error} <button class="linkish" onclick={() => view.open(cid)}>Try again</button></div></div>
+        {:else}
+          {#each rows as r (r.kind === 'run' ? `r${r.rid}` : `${r.kind}${r.m.id}`)}
+            {#if r.kind === 'user'}
+              <div class="you">
+                <div class="bubble">{r.m.content}</div>
+                {#if r.m.attachments?.length}<ul class="att">{#each r.m.attachments as a, i (i)}<li><Icon name="file" size={13} />{a.title}</li>{/each}</ul>{/if}
+                {#if r.queued}<span class="tiny muted">Queued: starts when the current run ends</span>{/if}
+              </div>
+            {:else if r.kind === 'run'}
+              <RunBlock {view} f={runOf(r.rid)} {now} steering={r.steering} />
+            {:else}
+              <div class="answer" data-answer-run={r.rid ?? ''}>
+                <Markdown text={r.m.content} cites={cites(r.m)} />
+                {#if r.m.attachments?.length}<ul class="att">{#each r.m.attachments as a, i (i)}<li><Icon name="file" size={13} />{#if a.artifact_id}<button class="linkish" onclick={() => showTab('artifacts', { artifact: a.artifact_id, run: r.rid })}>{a.title}</button>{:else}{a.title}{/if}</li>{/each}</ul>{/if}
+                <div class="acts">
+                  <button class="btn ghost icon sm" onclick={() => copy(r.m)} aria-label="Copy the answer" title="Copy"><Icon name="copy" size={14} /></button>
+                  {#if cites(r.m).length}<button class="btn ghost sm" onclick={() => showTab('sources', { run: r.rid, source: null })}><Icon name="link" size={13} /> Sources</button>{/if}
+                </div>
+              </div>
+            {/if}
+          {/each}
+          {#each view.pending as p (p.client_msg_id)}
+            <div class="you pending">
+              <div class="bubble">{p.text}</div>
+              <span class="tiny muted" role="status">{p.state === 'sending' ? (p.files ? 'Uploading and sending…' : 'Sending…') : p.error}</span>
+            </div>
+          {/each}
+          {#if view.phase === 'ready' && !rows.length && !view.pending.length}<p class="small muted st">Nothing here yet. Describe the work below.</p>{/if}
+        {/if}
+        {#if view.actionError}<div class="notice bad small" role="alert"><div>{view.actionError}</div><button class="btn ghost icon sm" aria-label="Dismiss" onclick={() => (view.actionError = '')}><Icon name="x" size={14} /></button></div>{/if}
+      </div>
+    </div>
+    <div class="dock">
+      <WorkComposer bind:this={composer} busy={view.busy} {stopping} disabled={view.phase !== 'ready'} why={view.phase === 'ready' ? '' : 'Loading the conversation'}
+        knowledgeLabel={project ? `${project.name} knowledge` : 'profile knowledge'} onsend={send} onstop={stop}>
+        {#snippet controls()}
+          <ComposerControls {profile} {project} mode={conv?.permission_mode ?? null} overrides={conv?.model_overrides ?? null} {liveModel}
+            workspace={project ? project.name : 'this conversation'} onmode={(m) => view.update({ permission_mode: m })} onmodels={(next) => view.update({ model_overrides: next })} />
+        {/snippet}
+      </WorkComposer>
+    </div>
+  </div>
+  {#if panel.open && conv}
+    <RightPanel {view} f={shownRun} runs={allRuns} {owner} {ownerLabel} projectId={conv.project_id ?? null} {now} {filesKey} />
+  {/if}
+</div>
+
+<style>
+  .wk { flex: 1; min-height: 0; display: flex; min-width: 0; }
+  /* Markdown tables in answers, steps and the panel: columns as wide as their longest word, wide tables scroll sideways */
+  .wk :global(.prose table) { display: block; max-width: 100%; overflow-x: auto; }
+  .wk :global(.prose th), .wk :global(.prose td) { overflow-wrap: break-word; }
+  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
+  .bar { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 10px; flex: none; }
+  .proj { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border-radius: var(--radius-sm); color: var(--fg-2); text-decoration: none; font-size: 13px; min-width: 0; }
+  .proj span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .proj:hover { background: var(--hover); color: var(--fg); }
+  .scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+  .column { max-width: var(--msg-w); margin: 0 auto; padding: 8px 20px 24px; display: grid; gap: 4px; min-width: 0; }
+  .st { margin: 48px 0; text-align: center; }
+  .you { display: grid; justify-items: end; gap: 4px; margin: 12px 0 10px; }
+  .bubble { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--user-msg-bg); border-radius: calc(var(--radius) * 1.6); padding: 8px 14px; max-width: min(85%, 62ch); font-size: 15px; line-height: 1.5; }
+  .pending .bubble { opacity: 0.7; }
+  .att { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 13px; color: var(--fg-2); }
+  .att li { display: inline-flex; align-items: center; gap: 4px; }
+  .answer { margin: 2px 0 12px; font-size: 15px; min-width: 0; }
+  .answer :global(a.cite) { cursor: pointer; }
+  .acts { display: flex; gap: 2px; margin-top: 4px; opacity: 0.85; }
+  .dock { flex: none; padding: 0 20px 14px; }
+  .dock :global(.wc) { max-width: var(--msg-w); margin: 0 auto; }
+  @media (max-width: 899px) { .column { padding: 4px 14px 16px; } .dock { padding: 0 10px 10px; } }
+</style>

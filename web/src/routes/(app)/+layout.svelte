@@ -11,6 +11,10 @@
   import BottomNav from '$lib/components/BottomNav.svelte';
   import Palette from '$lib/components/Palette.svelte';
   import MediaViewer from '$lib/components/media/MediaViewer.svelte';
+  // ---- work2:web ---- Work has its own sidebar (profiles, projects, conversations) in the same place as Chat's
+  import WorkSidebar from '$lib/components/work2/WorkSidebar.svelte';
+  import { gate } from '$lib/work2/gate.svelte';
+  import { w2 } from '$lib/work2/store.svelte';
   let { children } = $props();
 
   const path = $derived(page.url.pathname);
@@ -19,13 +23,18 @@
   // The conversation list belongs to Chat (which also makes pictures and videos); Experiments has its own screens, and the Library holds what any of them made.
   const hasSidebar = $derived(flags.sidebar !== false && (path === '/chat' || path.startsWith('/chat/')) && !!app.me?.ui.modes?.chat?.enabled);
   const brand = $derived<any>({ ...app.brand, ...(app.me?.ui.brand ?? {}) });
+  // ---- work2:web ----
+  const isWork = $derived(path === '/work' || path.startsWith('/work/'));
+  const hasWorkSidebar = $derived(flags.sidebar !== false && isWork && gate.enabled);
+  const workId = $derived(path.startsWith('/work/c/') ? page.params.cid ?? null : null);
+  function newWork(project?: string | null) { goto(`/work?new=${Date.now()}${project ? `&project=${encodeURIComponent(project)}` : ''}`); }
 
   // collapsed on wide screens: the person's last choice, else the administrator's default
   let collapsed = $state(false);
   $effect(() => { if (app.me) untrack(() => { collapsed = readBool('sem.sidebar') ?? !!app.me.ui.sidebar_collapsed; }); });
   function readBool(k: string): boolean | null { try { const v = localStorage.getItem(k); return v === null ? null : v === '1'; } catch { return null; } }
   function toggle() {
-    if (matchMedia('(max-width: 899px)').matches) { list.sidebarOpen = !list.sidebarOpen; return; }
+    if (matchMedia('(max-width: 899px)').matches) { if (isWork) w2.sheet = !w2.sheet; else list.sidebarOpen = !list.sidebarOpen; return; }
     collapsed = !collapsed;
     try { localStorage.setItem('sem.sidebar', collapsed ? '1' : '0'); } catch { /* storage unavailable */ }
   }
@@ -52,7 +61,7 @@
     let gkey = false;
     const keys = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
-      if (mod && e.shiftKey && e.key.toLowerCase() === 'o') { e.preventDefault(); newChat(); return; }
+      if (mod && e.shiftKey && e.key.toLowerCase() === 'o') { e.preventDefault(); if (isWork && gate.enabled) newWork(); else newChat(); return; }
       if (mod && e.shiftKey && e.key.toLowerCase() === 's') { e.preventDefault(); toggle(); return; }
       const t = e.target as HTMLElement;
       if (t.matches('input, textarea, select, [contenteditable]') || mod || e.altKey) return;
@@ -69,8 +78,10 @@
   <div class="app">
     {#if hasSidebar && !collapsed}<Sidebar {activeId} onnew={newChat} ondeleted={deleted} oncollapse={toggle} />
     {:else if hasSidebar}<div class="mobile-only"><Sidebar {activeId} onnew={newChat} ondeleted={deleted} oncollapse={toggle} /></div>{/if}
+    {#if hasWorkSidebar && !collapsed}<WorkSidebar activeId={workId} onnew={newWork} oncollapse={toggle} />
+    {:else if hasWorkSidebar}<div class="mobile-only"><WorkSidebar activeId={workId} onnew={newWork} oncollapse={toggle} /></div>{/if}
     <div class="col">
-      <AppHeader sidebar={hasSidebar} {collapsed} ontoggle={toggle} onnew={newChat} title={list.title} />
+      <AppHeader sidebar={hasSidebar || hasWorkSidebar} {collapsed} ontoggle={toggle} onnew={isWork ? () => newWork() : newChat} title={isWork ? w2.title : list.title} />
       <main id="main" tabindex="-1">{@render children()}</main>
       <BottomNav />
       {#if brand.footer_text || brand.powered_by}

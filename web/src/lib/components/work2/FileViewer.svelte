@@ -1,0 +1,66 @@
+<script lang="ts">
+  // A read-only view of one workspace file: highlighted text and code, rendered Markdown, a CSV table, a picture, a PDF,
+  // or HTML as source with a preview in a sandboxed frame (no scripts, no same-origin access). Large files are cut and say so.
+  import hljs from 'highlight.js/lib/core';
+  import Markdown from '$lib/components/Markdown.svelte';
+  import { wsFileUrl, wsText, errMsg, type WsOwner } from '$lib/work2/client';
+  import { langFor, parseCsv, viewKind } from '$lib/work2/format';
+  let { owner, path, mime = '' }: { owner: WsOwner; path: string; mime?: string } = $props();
+
+  const kind = $derived(viewKind(path, mime));
+  let text = $state(''), truncated = $state(false), loading = $state(false), error = $state(''), htmlPreview = $state(false);
+  $effect(() => {
+    const p = path, k = kind;
+    text = ''; error = ''; truncated = false; htmlPreview = false;
+    if (k === 'image' || k === 'pdf' || k === 'binary') return;
+    loading = true;
+    wsText(owner, p).then((r) => { if (p === path) { text = r.text; truncated = r.truncated; } }).catch((e) => { if (p === path) error = errMsg(e); }).finally(() => { if (p === path) loading = false; });
+  });
+  const lang = $derived(langFor(path));
+  const code = $derived(kind === 'text' || kind === 'html' ? (lang && hljs.getLanguage(lang) ? hljs.highlight(text, { language: lang, ignoreIllegals: true }).value : esc(text)) : '');
+  function esc(s: string) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+  const csv = $derived(kind === 'csv' && text ? parseCsv(text) : null);
+  const lines = $derived(kind === 'text' || kind === 'html' ? text.split('\n').length : 0);
+</script>
+
+<div class="fv">
+  {#if loading}<p class="small muted pad" role="status">Opening…</p>
+  {:else if error}<div class="notice bad small pad" role="alert"><div>{error}</div></div>
+  {:else if kind === 'image'}<div class="img"><img src={wsFileUrl(owner, path)} alt={path} /></div>
+  {:else if kind === 'pdf'}<iframe class="pdf" src={wsFileUrl(owner, path)} title={`PDF ${path}`}></iframe>
+  {:else if kind === 'binary'}<p class="small muted pad">There is no preview for this kind of file. Download it to open it.</p>
+  {:else}
+    {#if truncated}<p class="tiny muted pad">Showing the first 1 MB. Download the file for the rest.</p>{/if}
+    {#if kind === 'markdown'}<div class="md"><Markdown {text} /></div>
+    {:else if csv}
+      <div class="tablewrap csv"><table class="t"><caption class="sr-only">{path}</caption>
+        {#if csv.rows[0]}<thead><tr>{#each csv.rows[0] as h, i (i)}<th scope="col">{h}</th>{/each}</tr></thead>{/if}
+        <tbody>{#each csv.rows.slice(1) as r, i (i)}<tr>{#each r as c, j (j)}<td>{c}</td>{/each}</tr>{/each}</tbody></table></div>
+      {#if csv.more}<p class="tiny muted pad">Showing the first {csv.rows.length} rows.</p>{/if}
+    {:else}
+      {#if kind === 'html'}<div class="seg" role="group" aria-label="Show as"><button class:on={!htmlPreview} aria-pressed={!htmlPreview} onclick={() => (htmlPreview = false)}>Source</button><button class:on={htmlPreview} aria-pressed={htmlPreview} onclick={() => (htmlPreview = true)}>Preview</button></div>{/if}
+      {#if kind === 'html' && htmlPreview}
+        <iframe class="doc" sandbox="" srcdoc={text} title={`Preview of ${path}`}></iframe>
+      {:else}
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <pre class="code" tabindex="0" role="region" aria-label={`Contents of ${path}`} style:--gw="{String(lines).length + 1}ch"><code class="hljs">{@html code}</code></pre>
+      {/if}
+    {/if}
+  {/if}
+</div>
+
+<style>
+  .fv { min-height: 0; display: flex; flex-direction: column; flex: 1; }
+  .pad { margin: 8px 12px; }
+  .img { padding: 12px; display: grid; place-items: center; background: var(--bg-2); flex: 1; overflow: auto; }
+  .img img { max-width: 100%; height: auto; display: block; border-radius: var(--radius-sm); }
+  .pdf, .doc { flex: 1; width: 100%; min-height: 420px; border: 0; background: #fff; }
+  .md { padding: 12px 14px; overflow: auto; }
+  .code { margin: 0; flex: 1; overflow: auto; padding: 10px 12px; font: 12.5px/1.55 var(--mono); white-space: pre; tab-size: 4; background: var(--card-bg); }
+  .code:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .csv { margin: 8px 12px; max-height: 60vh; }
+  .seg { display: inline-flex; gap: 2px; padding: 2px; margin: 8px 12px 4px; background: var(--bg-2); border-radius: 999px; align-self: flex-start; }
+  .seg button { all: unset; cursor: pointer; padding: 0 10px; min-height: 24px; display: inline-flex; align-items: center; border-radius: 999px; font-size: 12px; color: var(--fg-muted); }
+  .seg button.on { background: var(--card-bg); color: var(--fg); box-shadow: var(--shadow-sm); }
+  .seg button:focus-visible { outline: 2px solid var(--accent); }
+</style>

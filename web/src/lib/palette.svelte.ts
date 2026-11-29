@@ -7,6 +7,7 @@ import { patch, qs } from './api';
 import { primaryNav, secondaryNav } from './nav';
 import { ADMIN_PAGES } from './components/admin/util';
 import { toast } from './toast.svelte';
+import { gate } from './work2/gate.svelte'; // ---- work2:web ----
 
 export type Command = { id: string; group: string; label: string; hint?: string; keywords?: string; run: () => void | Promise<void> };
 export type Source = {
@@ -34,7 +35,7 @@ registerSource({
   commands: () => {
     if (!app.me) return [];
     const out: Command[] = [];
-    for (const n of primaryNav(app.me.ui)) out.push({ id: `go:${n.id}`, group: 'Go to', label: n.label, run: () => goto(n.href) });
+    for (const n of primaryNav(app.me.ui, { work: gate.enabled })) out.push({ id: `go:${n.id}`, group: 'Go to', label: n.label, run: () => goto(n.href) });
     const ops = app.me.ui?.operations ?? {};
     if (ops.image?.enabled || ops.video?.enabled || ops.openjutsu?.enabled) {
       out.push({ id: 'go:exp:studio', group: 'Experiments', label: 'OpenJutsu Studio', keywords: 'studio pictures videos replace', run: () => goto('/openjutsu') });
@@ -62,8 +63,11 @@ registerSource({
     const chat = app.me.ui.modes?.chat?.enabled;
     if (chat) {
       out.push({ id: 'act:new', group: 'Actions', label: 'New chat', keywords: 'start conversation', run: () => goto(`/chat?new=${Date.now()}`) });
-      out.push({ id: 'act:new-work', group: 'Actions', label: 'New Work conversation', keywords: 'work agent files terminal task', run: () => goto(`/chat?new=${Date.now()}&mode=work`) });
       if (app.me.ui.composer?.ephemeral) out.push({ id: 'act:new-nosave', group: 'Actions', label: 'New no-save chat', hint: 'Nothing is stored', keywords: 'private ephemeral temporary', run: () => goto(`/chat?new=${Date.now()}&nosave=1`) });
+    }
+    // ---- work2:web ---- Semechka Work has its own screen
+    if (gate.enabled) {
+      out.push({ id: 'act:new-work', group: 'Actions', label: 'New Work conversation', keywords: 'work agent files terminal task research', run: () => goto(`/work?new=${Date.now()}`) });
     }
     if (app.me.ui.theme?.user_choice) for (const [v, label] of THEMES) if (v === 'system' || app.me.ui.theme.choices.includes(v)) out.push({ id: `theme:${v}`, group: 'Appearance', label: `Theme: ${label}`, keywords: 'dark light appearance', run: () => setPref({ theme: v }) });
     for (const v of ['comfortable', 'compact']) out.push({ id: `dens:${v}`, group: 'Appearance', label: `Density: ${v}`, run: () => setPref({ density: v }) });

@@ -268,7 +268,8 @@ function mockGoose(page: Page, log: { approvals: any[]; prompts: any[] }) {
   }));
 }
 
-test('11 [MOCKED Work API] Work Mode in the same conversation: loading state, tool call, terminal output, an approval with allow once / always / deny, then the diff', async ({ page }) => {
+// ---- work2:web ---- Work Mode left Chat in 0.22.0 (its own screen at /work, covered by e2e_work2/); kept for the record
+test.skip('11 [MOCKED Work API] Work Mode in the same conversation: loading state, tool call, terminal output, an approval with allow once / always / deny, then the diff', async ({ page }) => {
   const log = { approvals: [] as any[], prompts: [] as any[] };
   const h = await mockGoose(page, log);
   await page.goto('/chat?new=' + Date.now() + '&mode=work');

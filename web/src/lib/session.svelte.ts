@@ -1,5 +1,6 @@
 import { get, post, setCsrf, ApiError } from './api';
 import { applyTheme, type ThemeBundle } from './theme/theme';
+import { loadGate } from './work2/gate.svelte'; // ---- work2:web ----
 
 export type Brand = Record<string, any>;
 export const app = $state({
@@ -42,6 +43,7 @@ export async function loadMe(): Promise<boolean> {
     const me = await get('/api/me');
     setCsrf(me.csrf);
     await loadTrinodal(me); // before the shell renders, so the navigation never changes under the person's cursor
+    await loadGate(me);     // ---- work2:web ---- whether Work is offered, also before the shell renders
     app.me = me;
     applyBrand({ ...app.brand, ...me.ui.brand }); refreshTheme();
     return true;

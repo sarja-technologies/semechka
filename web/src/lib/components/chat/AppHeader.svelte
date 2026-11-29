@@ -12,6 +12,7 @@
   import { page } from '$app/state';
   import Icon from '$lib/components/Icon.svelte';
   import { errText } from '$lib/chat/thread.svelte';
+  import { gate } from '$lib/work2/gate.svelte'; // ---- work2:web ----
 
   let { sidebar = true, collapsed = false, ontoggle, onnew, title = '' }:
     { sidebar?: boolean; collapsed?: boolean; ontoggle: () => void; onnew?: () => void; title?: string } = $props();
@@ -52,7 +53,7 @@
     if (t === 'system') return PRESETS.light.values.bg;
     return (PRESETS as any)[t]?.values.bg;
   }
-  const tabs = $derived(primaryNav(app.me?.ui));
+  const tabs = $derived(primaryNav(app.me?.ui, { work: gate.enabled }));
   const activeTab = $derived(primaryOf(page.url.pathname));
   const more = $derived(secondaryNav(app.me?.ui));
   const density = $derived(app.me?.user.prefs?.density ?? app.me?.ui.density ?? 'comfortable');
@@ -81,7 +82,7 @@
         {/each}
       </nav>
     {/if}
-    {#if title && activeTab === 'chat'}<span class="ttl" title={title}>{title}</span>{/if}
+    {#if title && (activeTab === 'chat' || activeTab === 'work')}<span class="ttl" title={title}>{title}</span>{/if}
   </div>
   {#if pos === 'center'}<div class="c">{@render brand()}</div>{/if}
   <div class="r">
