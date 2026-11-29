@@ -79,6 +79,17 @@ class OpenAICompatAdapter(Adapter):
                 body[k] = params[k]
         if params.get("web_search") in yaob.WEB_MODES:  # set by the chat router only for models that report web_search
             body["web_search"] = params["web_search"]
+        # work2:models — native tools and structured output, forwarded only when a caller asks (Chat never does). Whether the
+        # server honours them is measured by Work's probe, not assumed here.
+        if params.get("tools"):
+            body["tools"] = params["tools"]
+            if params.get("tool_choice"):
+                body["tool_choice"] = params["tool_choice"]
+            if isinstance(params.get("parallel_tool_calls"), bool):
+                body["parallel_tool_calls"] = params["parallel_tool_calls"]
+        if isinstance(params.get("response_format"), dict):
+            body["response_format"] = params["response_format"]
+        calls: dict[int, dict] = {}
         usage = timings = finish = None
         provenance = None
         try:
@@ -114,6 +125,12 @@ class OpenAICompatAdapter(Adapter):
                             c_, r_ = d.get("content") or "", d.get("reasoning_content") or d.get("reasoning") or ""
                             if c_ or r_:
                                 yield {"type": "delta", "content": c_, "reasoning": r_}
+                            for tc in d.get("tool_calls") or []:  # work2:models — reassembled like the llama.cpp adapter
+                                slot = calls.setdefault(int(tc.get("index", len(calls))), {"id": None, "name": "", "arguments": ""})
+                                fn = tc.get("function") or {}
+                                slot["id"] = tc.get("id") or slot["id"]
+                                slot["name"] += fn.get("name") or ""
+                                slot["arguments"] += fn.get("arguments") or ""
                             if choice.get("finish_reason"):
                                 finish = choice["finish_reason"]
                         if ch.get("usage"):
@@ -127,6 +144,8 @@ class OpenAICompatAdapter(Adapter):
             raise
         except httpx.HTTPError as e:
             raise AdapterError(f"Backend unreachable: {_short(e)}") from e
+        if calls:
+            yield {"type": "tool_calls", "calls": [calls[i] for i in sorted(calls)]}
         done = {"type": "done", "finish_reason": finish, "usage": usage, "timings": timings}
         if provenance:
             done["provenance"] = provenance

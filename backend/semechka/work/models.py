@@ -453,9 +453,33 @@ class WkExecSession(Base):
     last_used_at: Mapped[float] = mapped_column(Float, default=now)
 
 
+# ---- work2:models ---------------------------------------------------------------------------------------------------------
+class WkModelProbe(Base):
+    """A measured capability probe of one model (semechka/work/proto.py battery), from Semechka's own probe or imported from
+    scripts/spark/work2_probe.py. Valid only while `fingerprint` (router id + configured window + slots + server build) still
+    matches the live configuration; a stale row is shown as stale and claims nothing new."""
+    __tablename__ = "wk_model_probes"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    backend_id: Mapped[str] = mapped_column(String(32), index=True)
+    model_id: Mapped[str] = mapped_column(String(32), default="")       # catalogue Model.id when known (imports match by real_id)
+    real_id: Mapped[str] = mapped_column(String(300))
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    ctx_size: Mapped[int] = mapped_column(Integer, default=0)            # configured total window (models.ini ctx-size)
+    parallel: Mapped[int] = mapped_column(Integer, default=0)
+    build: Mapped[str] = mapped_column(String(80), default="")
+    verdict: Mapped[str] = mapped_column(String(16), default="")         # native | json_fallback | chat_only | failed | error
+    results: Mapped[dict] = mapped_column(JSON, default=dict)            # {"battery", "tests", "summary", "n_ctx", "memory", ...}
+    source: Mapped[str] = mapped_column(String(12), default="probe")     # probe | import
+    created_by: Mapped[str] = mapped_column(String(32), default="")
+    probed_at: Mapped[float] = mapped_column(Float, default=now)
+    __table_args__ = (Index("ix_wk_model_probes_lookup", "backend_id", "real_id", "fingerprint"),)
+# ---- end work2:models -----------------------------------------------------------------------------------------------------
+
+
 WORK2_TABLES = [
     "wp_profiles", "wp_projects", "wp_sources", "wp_chunks", "wp_memories", "wp_decisions", "wp_findings", "wp_artifacts",
     "wp_conversations", "wp_messages", "wp_pack_log",
     "wk_runs", "wk_plan_versions", "wk_tasks", "wk_agents", "wk_steps", "wk_tool_calls", "wk_inbox", "wk_events",
     "wk_sources", "wk_run_cache", "wk_exec_sessions",
+    "wk_model_probes",  # work2:models
 ]

@@ -379,12 +379,19 @@ class LlamaCppAdapter(Adapter):
                 body["chat_template_kwargs"] = {"enable_thinking": params["thinking"]}
         tools = params.get("tools")
         if tools:
-            if not tools_verified(model, self.options):
+            # work2:models — Semechka Work's capability registry may vouch for a model the file does not list (a passing cached
+            # probe on the current configuration: "registry"), and its probe offers tools in order to measure them ("probe").
+            # Nothing else sets `tools_gate`, so Chat keeps the file-only rule.
+            if not (tools_verified(model, self.options) or params.get("tools_gate") in ("registry", "probe")):
                 raise AdapterError("This model has not passed the tool-use check, so tools are not offered to it. Choose a model "
                                    "marked as tool capable.", status=422, kind="unsupported")
             body["tools"] = tools
             if params.get("tool_choice"):
                 body["tool_choice"] = params["tool_choice"]
+            if isinstance(params.get("parallel_tool_calls"), bool):
+                body["parallel_tool_calls"] = params["parallel_tool_calls"]
+        if isinstance(params.get("response_format"), dict):  # work2:models — JSON / JSON-schema output (llama-server grammar)
+            body["response_format"] = params["response_format"]
         async for ev in self.ensure_loaded(model):  # only now: a request that will be refused must not load a model
             yield ev
         usage = timings = finish = None

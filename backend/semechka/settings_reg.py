@@ -918,6 +918,15 @@ DEFS: list[Def] = [
         "tools only, no files kept). Off: Work cannot run commands.", "enum", "auto", choices=["auto", "aurora", "spark", "off"],
         scopes=["deployment"], edit_perm="admin.settings.edit"),
     # ---- end work2:workhost ----
+    # ---- work2:models ----
+    Def("work2.min_context", W2, "Smallest context window for a Work agent",
+        "Models whose per-request window (router ctx-size / parallel slots) is smaller are listed but not used as agents.",
+        "int", 16384, min=2048, max=1_048_576, scopes=["deployment"], edit_perm="admin.settings.edit"),
+    Def("work2.max_models_per_run", W2, "Different models per Work run",
+        "Automatic model choice reuses models a run already uses once it has this many, so the model service does not keep "
+        "loading and evicting models. An explicit model choice for a role is always honoured.",
+        "int", 2, min=1, max=6, scopes=["deployment"], edit_perm="admin.settings.edit"),
+    # ---- end work2:models ----
 ]
 
 BY_ID: dict[str, Def] = {d.id: d for d in DEFS}
