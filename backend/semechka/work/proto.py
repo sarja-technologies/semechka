@@ -20,7 +20,7 @@ import re
 import time
 from typing import Any, Awaitable, Callable
 
-BATTERY_VERSION = 1
+BATTERY_VERSION = 2  # 2: "overlapped" compares the two concurrent requests with each other (1 compared wall time with their sum)
 
 # =========================================================================================================================
 # JSON-schema subset
@@ -453,15 +453,24 @@ async def _json_action(chat: Chat) -> dict:
     return _res(ok, r, "tool action + final answer" if ok else f"final missing or wrong ({why2 or 'no 4242'})", repaired=repaired)
 
 
+def _overlapped(each: list[float]) -> bool | None:
+    """Served side by side (two free slots) rather than one after the other. Each request's time includes its wait inside the
+    server, so one slot shows as one request taking about twice as long as the other; two slots as two similar times."""
+    if len(each) != 2 or min(each) <= 0:
+        return None
+    return max(each) / min(each) < 1.5
+
+
 async def _concurrent(chat: Chat) -> dict:
     t0 = time.monotonic()
     a, b = await asyncio.gather(_basic(chat), _basic(chat))
     wall = time.monotonic() - t0
-    total = (a.get("seconds") or 0) + (b.get("seconds") or 0)
-    overlapped = bool(total) and wall < 0.8 * total
+    each = [float(a.get("seconds") or 0), float(b.get("seconds") or 0)]
+    overlapped = _overlapped(each)
     ok = a["ok"] and b["ok"]
-    return {"ok": ok, "detail": f"both answered={ok} wall={wall:.2f}s sum={total:.2f}s overlapped={overlapped}",
-            "wall_s": round(wall, 3), "sum_s": round(total, 3), "overlapped": overlapped}
+    return {"ok": ok, "detail": f"both answered={ok} wall={wall:.2f}s each={each[0]:.2f}s/{each[1]:.2f}s overlapped={overlapped}",
+            "wall_s": round(wall, 3), "sum_s": round(sum(each), 3), "seconds_each": [round(x, 3) for x in each],
+            "overlapped": overlapped}
 
 
 TESTS: list[tuple[str, Callable[[Chat], Awaitable[dict]]]] = [
@@ -489,6 +498,15 @@ async def run_battery(chat: Chat, *, include: set[str] | None = None, per_test_t
     return {"battery": BATTERY_VERSION, "tests": out, "summary": summarize(out)}
 
 
+def _concurrent_overlapped(t: dict) -> bool | None:
+    if t.get("seconds_each"):
+        return _overlapped(t["seconds_each"])
+    if t.get("wall_s") and t.get("sum_s"):  # battery 1 kept only wall and sum: the slower one took ~wall, the other the rest
+        slow = float(t["wall_s"])
+        return _overlapped([slow, float(t["sum_s"]) - slow])
+    return None
+
+
 def summarize(tests: dict[str, dict]) -> dict:
     """Capabilities claimed from a battery run. An infrastructure failure (the basic request errored) claims nothing."""
     g = lambda k: tests.get(k) or {}  # noqa: E731
@@ -511,7 +529,7 @@ def summarize(tests: dict[str, dict]) -> dict:
         "multi_turn": multi,
         "json_action": bool(g("json_action").get("ok")) if "json_action" in tests else None,
         "concurrent_ok": g("concurrent").get("ok") if "concurrent" in tests else None,
-        "concurrent_overlapped": g("concurrent").get("overlapped"),
+        "concurrent_overlapped": _concurrent_overlapped(g("concurrent")),
         "latency_s": basic.get("seconds"),
         "ttft_s": basic.get("ttft_s"),
     }

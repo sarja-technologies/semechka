@@ -974,3 +974,32 @@ def test_validator_and_json_action_parser():
     assert proto.check_action({"tool_calls": [{"tool": "get_file_size", "args": {"path": "/a"}}]}, idx)[0] == [("get_file_size", {"path": "/a"})]
     assert proto.check_action({"final": "done"}, idx) == (None, "done", "")
     assert proto.fingerprint("m", 1, 2, "b") != proto.fingerprint("m", 1, 2, "c")
+
+
+def test_concurrency_reads_one_slot_as_serial_and_two_as_parallel():
+    assert proto._overlapped([3.6, 3.7]) is True
+    assert proto._overlapped([2.1, 3.9]) is False  # the second waited for the first: one slot
+    assert proto._concurrent_overlapped({"wall_s": 3.83, "sum_s": 5.98}) is False  # a battery-1 record, re-read
+    assert proto._concurrent_overlapped({"wall_s": 3.66, "sum_s": 7.31}) is True
+    tests = {"stream_basic": {"ok": True, "seconds": 1.0}, "tool_single": {"ok": True}, "multi_turn": {"ok": True},
+             "concurrent": {"ok": True, "wall_s": 3.83, "sum_s": 5.98, "overlapped": True}}
+    assert proto.summarize(tests)["concurrent_overlapped"] is False and proto.summarize(tests)["verdict"] == "native"
+
+
+def test_the_recorded_spark_probe_file_imports(wapp, st):
+    """docs/work2/model-probes-2026-11-30.json is the real result of the Spark run; it must import as recorded."""
+    path = Path(__file__).resolve().parents[2] / "docs" / "work2" / "model-probes-2026-11-30.json"
+    data = json.loads(path.read_text())
+    reset(st)
+    fr.CFG["build"] = data["router_build"]  # the same router build, so the rows count as current for matching windows
+    with st.db.session() as s:
+        summary = modelcaps.import_probe_results(st, s, path, created_by="operator")
+    # 4 rows: the agent model is not in this test catalogue; its row is kept (and reported) for when it is added
+    assert summary["imported"] == 4 and summary["unknown_ids"] == ["qwen3.8-27b-agent"]
+    assert {x["id"] for x in summary["not_probed"]} == {"qwen3-coder-next", "gpt-oss-120b", "yaob-n10k-c4b", "yaob-n119m-c4b"}
+    q = info(st, "qwen3.6-35b-a3b").caps
+    assert q.tools == "native" and q.structured is True and q.reasoning is True and q.evidence["probe"]["fresh"] is True
+    assert q.evidence["reasoning"]["source"] == "probe"  # measured, although models.json said otherwise
+    with st.db.session() as s:
+        rows = {r.real_id: r for r in s.execute(select(WkModelProbe)).scalars()}
+    assert rows["qwen3.6-35b-a3b"].results["summary"]["concurrent_overlapped"] is True

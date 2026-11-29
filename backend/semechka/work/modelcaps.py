@@ -913,7 +913,11 @@ def import_probe_results(st, s, path: str | Path, *, created_by: str = "import")
         if not r.get("battery"):
             out["not_probed"].append({"id": rid, "reason": r.get("not_probed") or "no battery result"})
             continue
-        bat = r["battery"]
+        bat = dict(r["battery"])
+        if isinstance(bat.get("tests"), dict) and bat["tests"]:
+            fresh_summary = proto.summarize(bat["tests"])  # today's rules decide what a stored battery means
+            if fresh_summary != bat.get("summary"):
+                bat["summary"], bat["summary_recomputed"] = fresh_summary, True
         known = False
         for b in routers:
             m = s.execute(select(Model).where(Model.backend_id == b.id, Model.real_id == rid)).scalars().first()

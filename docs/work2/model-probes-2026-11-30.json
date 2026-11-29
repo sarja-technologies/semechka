@@ -1,0 +1,513 @@
+{
+ "generated": "2026-11-30T01:07:03+1100",
+ "router_build": "b1-8d60873",
+ "battery": 1,
+ "note": "Run on the DGX Spark with scripts/spark/work2_probe.py, one model per Spark Control job (spark-run --detach). Battery 1; importing recomputes each summary with the current rules.",
+ "results": [
+  {
+   "real_id": "qwen3.6-35b-a3b",
+   "ctx_size": 131072,
+   "parallel": 2,
+   "build": "b1-8d60873",
+   "fingerprint": "7d9cf3cd512d773db1c13320",
+   "probed_at": 1795960839.3618581,
+   "battery": {
+    "battery": 1,
+    "tests": {
+     "stream_basic": {
+      "ok": true,
+      "detail": "answered PONG",
+      "seconds": 2.962,
+      "ttft_s": 0.73,
+      "finish_reason": "stop",
+      "usage": true,
+      "tokens_out": 136
+     },
+     "tool_single": {
+      "ok": true,
+      "detail": "call + result used",
+      "seconds": 2.263,
+      "ttft_s": 0.585,
+      "finish_reason": "tool_calls",
+      "called": true,
+      "args_valid": true,
+      "result_used": true,
+      "final_seconds": 1.809
+     },
+     "tool_parallel": {
+      "ok": true,
+      "detail": "2 call(s): ['get_time', 'get_weather']",
+      "seconds": 11.135,
+      "ttft_s": 0.559,
+      "finish_reason": "tool_calls",
+      "calls": 2
+     },
+     "structured": {
+      "ok": true,
+      "detail": "valid JSON matching the schema",
+      "seconds": 17.437,
+      "ttft_s": 0.248,
+      "finish_reason": "stop",
+      "direct_json": true,
+      "schema_valid": true
+     },
+     "reasoning": {
+      "ok": true,
+      "detail": "channel=reasoning_content correct=True thinking_off_suppresses=True",
+      "seconds": 5.796,
+      "ttft_s": 0.249,
+      "finish_reason": "stop",
+      "channel": "reasoning_content",
+      "correct": true,
+      "switch_off_works": true,
+      "reasoning_chars": 1028
+     },
+     "multi_turn": {
+      "ok": true,
+      "detail": "kept the code word",
+      "seconds": 1.929,
+      "ttft_s": 0.369,
+      "finish_reason": "stop"
+     },
+     "json_action": {
+      "ok": true,
+      "detail": "tool action + final answer",
+      "seconds": 1.62,
+      "ttft_s": 0.481,
+      "finish_reason": "stop",
+      "repaired": false
+     },
+     "concurrent": {
+      "ok": true,
+      "detail": "both answered=True wall=3.66s sum=7.31s overlapped=True",
+      "wall_s": 3.656,
+      "sum_s": 7.306,
+      "overlapped": true,
+      "seconds": 3.656
+     }
+    },
+    "summary": {
+     "verdict": "native",
+     "tools": "native",
+     "parallel_tool_calls": true,
+     "structured": true,
+     "reasoning": true,
+     "reasoning_channel": "reasoning_content",
+     "reasoning_switch_off": true,
+     "multi_turn": true,
+     "json_action": true,
+     "concurrent_ok": true,
+     "concurrent_overlapped": true,
+     "latency_s": 2.962,
+     "ttft_s": 0.73
+    }
+   },
+   "not_probed": null,
+   "memory": {
+    "need_gib": 29.64,
+    "need_source": "profiles.json",
+    "profile_peak_gib": 84.35,
+    "available_before_gib": 53.34,
+    "peak_note": "profiles.json peak 84.3 GiB ignored as implausible (2.8x the resident size); the watchdog guards the load",
+    "measured_load_gib": 26.4,
+    "min_available_gib": 25.12,
+    "released_gib": 29.71
+   },
+   "state_before": "unloaded",
+   "load_s": 38.3,
+   "n_ctx": 65536,
+   "loaded_by_probe": true,
+   "unloaded_after": true
+  },
+  {
+   "real_id": "qwen3-4b-instruct-2507",
+   "ctx_size": 65536,
+   "parallel": 2,
+   "build": "b1-8d60873",
+   "fingerprint": "2ba4314f2656d1b7e9d9df57",
+   "probed_at": 1795960951.7455537,
+   "battery": {
+    "battery": 1,
+    "tests": {
+     "stream_basic": {
+      "ok": true,
+      "detail": "answered PONG",
+      "seconds": 0.13,
+      "ttft_s": 0.079,
+      "finish_reason": "stop",
+      "usage": true,
+      "tokens_out": 3
+     },
+     "tool_single": {
+      "ok": true,
+      "detail": "call + result used",
+      "seconds": 0.885,
+      "ttft_s": null,
+      "finish_reason": "tool_calls",
+      "called": true,
+      "args_valid": true,
+      "result_used": true,
+      "final_seconds": 0.641
+     },
+     "tool_parallel": {
+      "ok": true,
+      "detail": "2 call(s): ['get_time', 'get_weather']",
+      "seconds": 1.518,
+      "ttft_s": null,
+      "finish_reason": "tool_calls",
+      "calls": 2
+     },
+     "structured": {
+      "ok": true,
+      "detail": "valid JSON matching the schema",
+      "seconds": 1.289,
+      "ttft_s": 0.048,
+      "finish_reason": "stop",
+      "direct_json": true,
+      "schema_valid": true
+     },
+     "reasoning": {
+      "ok": false,
+      "detail": "channel=none correct=True thinking_off_suppresses=True",
+      "seconds": 5.301,
+      "ttft_s": 0.073,
+      "finish_reason": "stop",
+      "channel": "none",
+      "correct": true,
+      "switch_off_works": false,
+      "reasoning_chars": 0
+     },
+     "multi_turn": {
+      "ok": true,
+      "detail": "kept the code word",
+      "seconds": 0.277,
+      "ttft_s": 0.056,
+      "finish_reason": "stop"
+     },
+     "json_action": {
+      "ok": true,
+      "detail": "tool action + final answer",
+      "seconds": 0.689,
+      "ttft_s": 0.083,
+      "finish_reason": "stop",
+      "repaired": false
+     },
+     "concurrent": {
+      "ok": true,
+      "detail": "both answered=True wall=0.15s sum=0.30s overlapped=True",
+      "wall_s": 0.153,
+      "sum_s": 0.303,
+      "overlapped": true,
+      "seconds": 0.153
+     }
+    },
+    "summary": {
+     "verdict": "native",
+     "tools": "native",
+     "parallel_tool_calls": true,
+     "structured": true,
+     "reasoning": false,
+     "reasoning_channel": "none",
+     "reasoning_switch_off": false,
+     "multi_turn": true,
+     "json_action": true,
+     "concurrent_ok": true,
+     "concurrent_overlapped": true,
+     "latency_s": 0.13,
+     "ttft_s": 0.079
+    }
+   },
+   "not_probed": null,
+   "memory": {
+    "need_gib": 7.92,
+    "need_source": "models.verified.json",
+    "profile_peak_gib": null,
+    "available_before_gib": 54.78,
+    "measured_load_gib": 8.38,
+    "min_available_gib": 46.26,
+    "released_gib": 8.55
+   },
+   "state_before": "unloaded",
+   "load_s": 6.0,
+   "n_ctx": 32768,
+   "loaded_by_probe": true,
+   "unloaded_after": true
+  },
+  {
+   "real_id": "gemma-4-26b-a4b",
+   "ctx_size": 131072,
+   "parallel": 2,
+   "build": "b1-8d60873",
+   "fingerprint": "cf207ed109094fdd5ee0bf99",
+   "probed_at": 1795960987.5513237,
+   "battery": {
+    "battery": 1,
+    "tests": {
+     "stream_basic": {
+      "ok": true,
+      "detail": "answered PONG",
+      "seconds": 3.49,
+      "ttft_s": 1.002,
+      "finish_reason": "stop",
+      "usage": true,
+      "tokens_out": 91
+     },
+     "tool_single": {
+      "ok": true,
+      "detail": "call + result used",
+      "seconds": 3.528,
+      "ttft_s": 1.05,
+      "finish_reason": "tool_calls",
+      "called": true,
+      "args_valid": true,
+      "result_used": true,
+      "final_seconds": 1.009
+     },
+     "tool_parallel": {
+      "ok": true,
+      "detail": "2 call(s): ['get_time', 'get_weather']",
+      "seconds": 7.081,
+      "ttft_s": 0.779,
+      "finish_reason": "tool_calls",
+      "calls": 2
+     },
+     "structured": {
+      "ok": true,
+      "detail": "valid JSON matching the schema",
+      "seconds": 10.736,
+      "ttft_s": 0.866,
+      "finish_reason": "stop",
+      "direct_json": true,
+      "schema_valid": true
+     },
+     "reasoning": {
+      "ok": true,
+      "detail": "channel=reasoning_content correct=True thinking_off_suppresses=True",
+      "seconds": 9.114,
+      "ttft_s": 0.875,
+      "finish_reason": "stop",
+      "channel": "reasoning_content",
+      "correct": true,
+      "switch_off_works": true,
+      "reasoning_chars": 833
+     },
+     "multi_turn": {
+      "ok": true,
+      "detail": "kept the code word",
+      "seconds": 4.037,
+      "ttft_s": 0.736,
+      "finish_reason": "stop"
+     },
+     "json_action": {
+      "ok": true,
+      "detail": "tool action + final answer",
+      "seconds": 3.065,
+      "ttft_s": 0.977,
+      "finish_reason": "stop",
+      "repaired": false
+     },
+     "concurrent": {
+      "ok": true,
+      "detail": "both answered=True wall=4.19s sum=8.37s overlapped=True",
+      "wall_s": 4.188,
+      "sum_s": 8.373,
+      "overlapped": true,
+      "seconds": 4.188
+     }
+    },
+    "summary": {
+     "verdict": "native",
+     "tools": "native",
+     "parallel_tool_calls": true,
+     "structured": true,
+     "reasoning": true,
+     "reasoning_channel": "reasoning_content",
+     "reasoning_switch_off": true,
+     "multi_turn": true,
+     "json_action": true,
+     "concurrent_ok": true,
+     "concurrent_overlapped": true,
+     "latency_s": 3.49,
+     "ttft_s": 1.002
+    }
+   },
+   "not_probed": null,
+   "memory": {
+    "need_gib": 32.7,
+    "need_source": "profiles.json",
+    "profile_peak_gib": 37.4,
+    "available_before_gib": 54.79,
+    "measured_load_gib": 26.15,
+    "min_available_gib": 27.65,
+    "released_gib": 33.71
+   },
+   "state_before": "unloaded",
+   "load_s": 51.3,
+   "n_ctx": 65536,
+   "loaded_by_probe": true,
+   "unloaded_after": true
+  },
+  {
+   "real_id": "qwen3-coder-next",
+   "ctx_size": 131072,
+   "parallel": 2,
+   "build": "b1-8d60873",
+   "fingerprint": null,
+   "probed_at": 1795961040.0,
+   "battery": null,
+   "state_before": "unloaded",
+   "loaded_by_probe": false,
+   "memory": {
+    "need_gib": 48.94,
+    "need_source": "models.verified.json",
+    "profile_peak_gib": 55.59,
+    "available_before_gib": 61.3
+   },
+   "not_probed": "not probed (memory: 61.3 GiB available; needs 48.9 + 16 GiB). Spark Control's spark-run refused the launch (exit 75); nothing was loaded"
+  },
+  {
+   "real_id": "gpt-oss-120b",
+   "ctx_size": 131072,
+   "parallel": 2,
+   "build": "b1-8d60873",
+   "fingerprint": null,
+   "probed_at": 1795961040.0,
+   "battery": null,
+   "state_before": "unloaded",
+   "loaded_by_probe": false,
+   "memory": {
+    "need_gib": 63.04,
+    "need_source": "models.verified.json",
+    "profile_peak_gib": null,
+    "available_before_gib": 61.3
+   },
+   "not_probed": "not probed (memory: 61.3 GiB available; needs 63.0 + 16 GiB). Spark Control's spark-run refused the launch (exit 75); nothing was loaded"
+  },
+  {
+   "real_id": "qwen3.8-27b-agent",
+   "ctx_size": 131072,
+   "parallel": 1,
+   "build": "b1-8d60873",
+   "fingerprint": "dc8a5803efeec684e2b6618a",
+   "probed_at": 1795961122.6762493,
+   "battery": {
+    "battery": 1,
+    "tests": {
+     "stream_basic": {
+      "ok": true,
+      "detail": "answered PONG",
+      "seconds": 3.629,
+      "ttft_s": 1.806,
+      "finish_reason": "stop",
+      "usage": true,
+      "tokens_out": 28
+     },
+     "tool_single": {
+      "ok": true,
+      "detail": "call + result used",
+      "seconds": 3.724,
+      "ttft_s": 1.576,
+      "finish_reason": "tool_calls",
+      "called": true,
+      "args_valid": true,
+      "result_used": true,
+      "final_seconds": 3.067
+     },
+     "tool_parallel": {
+      "ok": true,
+      "detail": "2 call(s): ['get_time', 'get_weather']",
+      "seconds": 5.642,
+      "ttft_s": 1.653,
+      "finish_reason": "tool_calls",
+      "calls": 2
+     },
+     "structured": {
+      "ok": true,
+      "detail": "valid JSON matching the schema",
+      "seconds": 9.004,
+      "ttft_s": 0.777,
+      "finish_reason": "stop",
+      "direct_json": true,
+      "schema_valid": true
+     },
+     "reasoning": {
+      "ok": true,
+      "detail": "channel=reasoning_content correct=True thinking_off_suppresses=True",
+      "seconds": 4.7,
+      "ttft_s": 0.762,
+      "finish_reason": "stop",
+      "channel": "reasoning_content",
+      "correct": true,
+      "switch_off_works": true,
+      "reasoning_chars": 150
+     },
+     "multi_turn": {
+      "ok": true,
+      "detail": "kept the code word",
+      "seconds": 4.383,
+      "ttft_s": 0.888,
+      "finish_reason": "stop"
+     },
+     "json_action": {
+      "ok": true,
+      "detail": "tool action + final answer",
+      "seconds": 2.964,
+      "ttft_s": 1.303,
+      "finish_reason": "stop",
+      "repaired": false
+     },
+     "concurrent": {
+      "ok": true,
+      "detail": "both answered=True wall=3.83s sum=5.98s overlapped=True",
+      "wall_s": 3.834,
+      "sum_s": 5.98,
+      "overlapped": true,
+      "seconds": 3.834
+     }
+    },
+    "summary": {
+     "verdict": "native",
+     "tools": "native",
+     "parallel_tool_calls": true,
+     "structured": true,
+     "reasoning": true,
+     "reasoning_channel": "reasoning_content",
+     "reasoning_switch_off": true,
+     "multi_turn": true,
+     "json_action": true,
+     "concurrent_ok": true,
+     "concurrent_overlapped": true,
+     "latency_s": 3.629,
+     "ttft_s": 1.806
+    }
+   },
+   "not_probed": null,
+   "memory": {
+    "need_gib": 35.0,
+    "need_source": "profiles.json",
+    "profile_peak_gib": 44.12,
+    "available_before_gib": 61.33,
+    "measured_load_gib": 32.25,
+    "min_available_gib": 25.16,
+    "released_gib": 38.28
+   },
+   "state_before": "unloaded",
+   "load_s": 50.3,
+   "n_ctx": 131072,
+   "loaded_by_probe": true,
+   "unloaded_after": true
+  },
+  {
+   "real_id": "yaob-n10k-c4b",
+   "battery": null,
+   "probed_at": 1795961400.0,
+   "not_probed": "not probed: its runtime unit (yaob-next.service / yaob-mpn14b.service) is stopped and starting it would be a production service start, which this workstream may not do (Semechka's Yaob adapter would start it on first use); its API key exists only vault-encrypted in the Salted instance's database; and the adapter does not forward tools, so only the JSON fallback could ever be claimed"
+  },
+  {
+   "real_id": "yaob-n119m-c4b",
+   "battery": null,
+   "probed_at": 1795961400.0,
+   "not_probed": "not probed: its runtime unit (yaob-next.service / yaob-mpn14b.service) is stopped and starting it would be a production service start, which this workstream may not do (Semechka's Yaob adapter would start it on first use); its API key exists only vault-encrypted in the Salted instance's database; and the adapter does not forward tools, so only the JSON fallback could ever be claimed"
+  }
+ ]
+}
