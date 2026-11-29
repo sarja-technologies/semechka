@@ -937,6 +937,53 @@ DEFS: list[Def] = [
         "loading and evicting models. An explicit model choice for a role is always honoured.",
         "int", 2, min=1, max=6, scopes=["deployment"], edit_perm="admin.settings.edit"),
     # ---- end work2:models ----
+    # ---- work2:engine ----
+    Def("work2.max_running_agents", W2, "Agents running at once (server)", "Work agents that may run at the same time on this "
+        "server, all people together. More wait in the queue.", "int", 6, min=1, max=64, scopes=["deployment"],
+        edit_perm="admin.quotas.edit"),
+    Def("work2.max_running_agents_per_user", W2, "Agents running at once (per person)", "Work agents one person may have running "
+        "at the same time, across all their runs.", "int", 4, min=1, max=32, scopes=["deployment"], edit_perm="admin.quotas.edit"),
+    Def("work2.max_parallel_agents", W2, "Parallel agents per run (default)", "How many agents of one run work at the same time "
+        "unless the profile asks for fewer or more (up to the ceiling below).", "int", 3, min=1, max=16, scopes=["deployment"],
+        edit_perm="admin.quotas.edit"),
+    Def("work2.max_parallel_agents_ceiling", W2, "Parallel agents per run (ceiling)", "The most parallel agents a profile may "
+        "ask for in one run.", "int", 8, min=1, max=16, scopes=["deployment"], edit_perm="admin.quotas.edit"),
+    Def("work2.max_depth", W2, "Delegation depth", "How deep agents may delegate (the lead is depth 0; 2 = helpers of helpers).",
+        "int", 2, min=0, max=4, scopes=["deployment"], edit_perm="admin.quotas.edit"),
+    Def("work2.max_agents", W2, "Agents per run", "Agents one run may create in total, the lead included.", "int", 12, min=1,
+        max=100, scopes=["deployment"], edit_perm="admin.quotas.edit"),
+    Def("work2.max_parallel_tools", W2, "Tool calls at once per run", "Tool calls of one run that run at the same time.", "int", 4,
+        min=1, max=16, scopes=["deployment"], edit_perm="admin.quotas.edit"),
+    Def("work2.budget_tokens", W2, "Token budget per run", "Prompt plus output tokens one run may use; at the limit the agents "
+        "write a partial answer from what they have.", "int", 2_000_000, min=10_000, max=50_000_000, scopes=["deployment"],
+        edit_perm="admin.quotas.edit"),
+    Def("work2.budget_wall_s", W2, "Time budget per run (seconds)", "Longest a run may work before it wraps up with a partial "
+        "answer.", "int", 3600, min=60, max=86400, scopes=["deployment"], edit_perm="admin.quotas.edit"),
+    Def("work2.budget_tool_calls", W2, "Tool-call budget per run", "Tool calls one run may make in total.", "int", 300, min=1,
+        max=10000, scopes=["deployment"], edit_perm="admin.quotas.edit"),
+    Def("work2.agent_max_steps", W2, "Model turns per agent", "Model turns one helper agent may take (the lead gets twice this).",
+        "int", 40, min=1, max=500, scopes=["deployment"], edit_perm="admin.quotas.edit"),
+    Def("work2.approval_timeout_s", W2, "Approval timeout (seconds)", "An approval nobody answers is denied after this long; the "
+        "agent continues without it.", "int", 3600, min=60, max=7 * 86400, scopes=["deployment"], edit_perm="admin.quotas.edit"),
+    Def("work2.max_tokens_per_call", W2, "Output tokens per model call", "Upper bound on one model reply in Work (also limited "
+        "to a quarter of the model's context).", "int", 4096, min=256, max=65536, scopes=["deployment"],
+        edit_perm="admin.quotas.edit"),
+    Def("work2.exec_mem_mb", W2, "Container memory (MB)", "Memory limit of one Work container session.", "int", 2048, min=256,
+        max=16384, scopes=["deployment"], edit_perm="admin.quotas.edit"),
+    Def("work2.exec_cpus", W2, "Container CPUs", "CPU limit of one Work container session.", "float", 2.0, min=0.25, max=16,
+        scopes=["deployment"], edit_perm="admin.quotas.edit"),
+    Def("work2.exec_ttl_s", W2, "Container lifetime (seconds)", "A Work container session ends after this long (the workspace "
+        "files stay).", "int", 3600, min=60, max=86400, scopes=["deployment"], edit_perm="admin.quotas.edit"),
+    Def("work2.exec_timeout_s", W2, "Longest command (seconds)", "A command an agent or a person runs is stopped after this long.",
+        "int", 900, min=5, max=3600, scopes=["deployment"], edit_perm="admin.quotas.edit"),
+    Def("work2.tool_output_chars", W2, "Tool output shown to a model (characters)", "Longest tool result an agent reads in one "
+        "go; the rest stays available through ranges.", "int", 12000, min=1000, max=200000, scopes=["deployment"],
+        edit_perm="admin.quotas.edit"),
+    Def("work2.artifact_max_mb", W2, "Largest artifact (MB)", "Largest file an agent may publish as an artifact.", "int", 64,
+        min=1, max=1024, scopes=["deployment"], edit_perm="admin.quotas.edit"),
+    Def("work2.upload_max_mb", W2, "Largest workspace upload (MB)", "Largest file a person may upload into or download from a "
+        "workspace.", "int", 100, min=1, max=2048, scopes=["deployment"], edit_perm="admin.quotas.edit"),
+    # ---- end work2:engine ----
 ]
 
 BY_ID: dict[str, Def] = {d.id: d for d in DEFS}

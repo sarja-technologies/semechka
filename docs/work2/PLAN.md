@@ -198,6 +198,25 @@ Event types (SSE `event:` = type, `data:` JSON with `id, run_id, agent_id, task_
 `tool_result`, `approval_request`, `approval_resolved`, `inbox_delivered`, `budget`, `source_added`, `artifact_added`,
 `browser_update`, `notice`, `message` (final answer mirrored into the conversation), ephemeral `delta` {agent_id, kind:'text'|'reasoning'|'stdout', text}.
 
+**Additive changes by workstream "engine" (all backward compatible; nothing above was removed or renamed):**
+- `POST /conversations/{cid}/messages` body also takes `agent_id?` (address one agent of the active run) and
+  `strategy?: 'auto'|'single_agent'|'deep'` (for a new run; default from the profile's research depth). A repeated
+  `client_msg_id` returns the first answer again.
+- `GET /status` also returns `models_ready` (work-ready models for the caller), `orchestrator: {running, agents_running_here}`
+  and `tools_unavailable: [{name, reason}]` (tools not offered because a capability is missing).
+- `GET /runs/{rid}` also returns `pending_approvals` (count) and `approvals: [tool call]` (the calls waiting for a decision).
+- `POST /runs/{rid}/plan` takes `{tasks, notes?}`; `POST /runs/{rid}/pause` also returns `still_running: [agent id]` (they stop
+  at their next step). New runs start in status `running`; `planned` only when the plan needs approval (Ask mode + deep work).
+- Workspace: `tree` takes `depth` (1-6); `PUT file` accepts the raw body or a multipart field `file`; `exec` takes
+  `network?` (only when the host offers it) and `timeout_s?`; `GET /exec/{exec_id}/stream` sends `stdout` frames `{text}`
+  (SSE id = output offset, so Last-Event-ID resumes) and one final `exit` frame `{state, exit_code, seconds}`.
+- `POST /models/{id}/probe?allow_load=1`; `GET /browser/{bid}/screenshot?live=1` (default: the newest stored screenshot).
+- SSE: a stream ends with the comment `: end` once the run is terminal and everything was sent; after too many dropped deltas
+  it sends `event: resync` and ends (reload the transcript, reconnect with `since`). `notice` events carry a `kind`
+  (`service_restarted`, `message_received`, `model_fallback`, `waiting_engine`, `agent_setup`, `follow_up`, `queue_dropped`,
+  `follow_up_failed`, `agent_message`).
+- `wk_exec_sessions.kind` also uses `work_net` (an agent session with egress); no schema change.
+
 ### 5.2 Semechka -> Aurora workhost `https://<aurora>:8871/v1` (contract in `workhost/API.md`)
 Auth: TLS with a pinned self-signed CA; each request signed `X-WH-Key`, `X-WH-Ts`, `X-WH-Nonce`,
 `X-WH-Sig = hex(HMAC-SHA256(key, METHOD \n PATH \n QUERY \n TS \n NONCE \n sha256(body)))`, ±120 s, nonce replay cache.
