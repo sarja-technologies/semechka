@@ -717,10 +717,12 @@ class AgentRunner:
         a = owned(s, self.agent_id, self.epoch)
         run = s.get(WkRun, a.run_id)
         cap = int((run.budget or {}).get("tokens", 2_000_000))
-        allowance = wrap_allowance(cap)
-        if not wrap and a.used_tokens_in + a.used_tokens_out + n > int((a.budget or {}).get("tokens", cap)):
-            return "this agent's tokens"
-        if not reserve_tokens(s, run.id, n, cap if wrap else cap - allowance):
+        acap = int((a.budget or {}).get("tokens", cap))
+        if not wrap:   # the run's budget first (shared by everyone; it decides 'wrapping_up'), then this agent's share
+            run_left = run.used_tokens_in + run.used_tokens_out + n <= cap - wrap_allowance(cap)
+            if run_left and a.used_tokens_in + a.used_tokens_out + n > acap - wrap_allowance(acap):
+                return "this agent's tokens"
+        if not reserve_tokens(s, run.id, n, cap if wrap else cap - wrap_allowance(cap)):
             return "tokens"
         return None
 

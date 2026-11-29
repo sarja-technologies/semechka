@@ -91,10 +91,14 @@ def test_lead_spawns_three_concurrent_subagents_and_parks_without_a_thread(w2):
 
 def test_depth_two_delegation_and_depth_limit(w2):
     cid = w2.conversation(mode="ask")
-    w2.model.script("lead", lambda t, m, tools: [call("spawn_agent", title="Middle", brief="[[mid]] organise"), call("wait_for"),
-                                                 say("lead got: " + tool_results(m)[-1].replace("\n", " "))][min(t, 2)])
-    w2.model.script("mid", lambda t, m, tools: [call("spawn_agent", title="Leaf", brief="[[leaf]] dig deep"), call("wait_for"),
-                                                say("mid got: " + tool_results(m)[-1].replace("\n", " "))][min(t, 2)])
+    def stage(spawn, label):
+        def fn(t, m, tools):
+            if t == 0:
+                return spawn
+            return call("wait_for") if t == 1 else say(f"{label} got: " + tool_results(m)[-1].replace("\n", " "))
+        return fn
+    w2.model.script("lead", stage(call("spawn_agent", title="Middle", brief="[[mid]] organise"), "lead"))
+    w2.model.script("mid", stage(call("spawn_agent", title="Leaf", brief="[[leaf]] dig deep"), "mid"))
     w2.model.script("leaf", lambda t, m, tools: say("leaf result"))
     rid = w2.send(cid, "[[lead]] go deep")["run_id"]
     assert w2.wait_run(rid)["status"] == "succeeded"
@@ -479,3 +483,101 @@ def test_workspace_routes_and_terminal(w2):
     assert w2.api.post(f"/api/work/v2/exec/{forged}/cancel").status_code == 404
     assert w2.api.delete(f"{base}/file?path=docs/a.txt").status_code == 200
     assert w2.api.get(f"{base}/file?path=docs/a.txt").status_code == 404
+
+
+# ---- planning, model errors, loops, reaper, approval timeout ---------------------------------------------------------------------
+def test_deep_plan_waits_for_approval_then_runs_tasks_in_dependency_order(w2):
+    cid = w2.conversation(mode="ask")
+    plan = [{"key": "a", "title": "Collect", "brief": "[[ta]] collect the data", "role": "research"},
+            {"key": "b", "title": "Analyse", "brief": "[[tb]] analyse it", "role": "coding", "depends_on": ["a"]}]
+
+    def lead(turn, m, tools):
+        if turn == 0:
+            assert "plan_revise" in [t["function"]["name"] for t in tools]
+            return call("plan_revise", tasks=plan, notes="two steps")
+        if turn == 1:
+            return call("wait_for")
+        return say("report: " + tool_results(m)[-1].replace("\n", " "))
+    w2.model.script("lead", lead)
+    w2.model.script("ta", lambda t, m, tools: say("data collected"))
+    w2.model.script("tb", lambda t, m, tools: say("analysis: " + m[1]["content"]))
+    rid = w2.send(cid, "[[lead]] a deep question", strategy="deep")["run_id"]
+    wait_until(lambda: w2.run(rid)["status"] == "planned", what="plan waits for approval")
+    view = w2.run(rid)
+    assert view["plan"]["version"] == 1 and [t["key"] for t in view["plan"]["tasks"]] == ["a", "b"]
+    assert len(view["agents"]) == 1                                     # nothing starts before the approval
+    edited = [dict(plan[0]), dict(plan[1], brief="[[tb]] analyse it carefully")]
+    r = w2.api.post(f"/api/work/v2/runs/{rid}/plan", json={"tasks": edited, "notes": "edited by the person"})
+    assert r.status_code == 200 and r.json()["version"] == 2 and r.json()["changes"]["updated"] == ["a", "b"]
+    assert w2.api.post(f"/api/work/v2/runs/{rid}/plan/approve").status_code == 200
+    assert w2.wait_run(rid)["status"] == "succeeded"
+    by = {a.title: a for a in w2.agents(rid)}
+    assert by["Collect"].role == "research" and by["Analyse"].role == "coding"
+    assert by["Analyse"].started_at >= by["Collect"].finished_at
+    assert "analyse it carefully" in w2.messages(cid)[-1][1]
+    assert w2.api.post(f"/api/work/v2/runs/{rid}/plan/approve").status_code == 409
+
+
+def test_transient_errors_retry_and_unavailable_model_falls_back(w2, monkeypatch):
+    from semechka.work import runner
+    monkeypatch.setattr(runner, "backoff", lambda attempt: 0.2)
+    cid = w2.conversation(mode="ask")
+    seen = []
+
+    def lead(turn, m, tools):
+        seen.append(1)
+        if len(seen) <= 2:
+            return Reply(error="transient")
+        if len(seen) == 3:
+            return Reply(error="unavailable")
+        return say("recovered")
+    w2.model.script("lead", lead)
+    rid = w2.send(cid, "[[lead]] flaky", strategy="single_agent")["run_id"]
+    assert w2.wait_run(rid)["status"] == "succeeded"
+    assert [c["model_id"] for c in w2.model.calls_for("lead")] == ["m_main", "m_main", "m_main", "m_alt"]
+    a = lead_of(w2, rid)
+    assert a.model_id == "m_alt" and a.model_fallbacks == ["m_main"]
+
+
+def test_loop_detection_stops_a_repeating_agent(w2):
+    cid = w2.conversation(mode="ask")
+    w2.model.script("lead", lambda t, m, tools: call("plan_get"))
+    rid = w2.send(cid, "[[lead]] spin", strategy="single_agent")["run_id"]
+    run = w2.wait_run(rid)
+    assert run["status"] == "failed" and "loop_detected" in run["error"]
+    nudges = [x for x in w2.model.calls_for("lead")[-1]["messages"] if "same arguments" in (x.get("content") or "")]
+    assert nudges                                                       # it was told before it was stopped
+    assert w2.messages(cid)[-1][0] == "system"
+
+
+def test_reaper_requeues_an_agent_whose_lease_expired(w2):
+    cid = w2.conversation(mode="ask")
+    w2.model.script("lead", lambda t, m, tools: Reply(text="first try", delay=30) if len(w2.model.calls_for("lead")) == 1
+                    else say("second try"))
+    rid = w2.send(cid, "[[lead]] work", strategy="single_agent")["run_id"]
+    wait_until(lambda: w2.model.calls_for("lead"), what="first turn")
+    w2.crash()
+    sup = engine.Supervisor(w2.st)                   # a new owner that does not reconcile at start: only the reaper can help
+    w2.loop.run(sup.start(reconcile=False))
+    w2.st.__dict__["work2_supervisor"] = sup
+    w2.sup = sup
+    with w2.st.db.session(write=True) as s:
+        s.get(WkAgent, lead_of(w2, rid).id).lease_until = 0.0
+    sup.kick()
+    assert w2.wait_run(rid)["status"] == "succeeded"
+    assert sup.stats["reaped"] == 1 and lead_of(w2, rid).crash_count == 1
+
+
+def test_unanswered_approval_is_denied_after_the_timeout(w2):
+    cid = w2.conversation(mode="ask")
+    w2.model.script("lead", lambda t, m, tools: call("write_file", path="late.txt", content="x") if t == 0
+                    else say("continued: " + tool_results(m)[-1]))
+    rid = w2.send(cid, "[[lead]] write", strategy="single_agent")["run_id"]
+    pending = wait_until(lambda: w2.run(rid)["approvals"], what="approval")[0]
+    with w2.st.db.session(write=True) as s:
+        s.get(WkToolCall, pending["id"]).created_at -= 2 * 3600
+    w2.sup.kick()
+    assert w2.wait_run(rid)["status"] == "succeeded"
+    tc = tool_calls(w2, rid)[0]
+    assert tc.status == "denied" and tc.decided_by == "timeout"
+    assert "Nobody approved" in w2.messages(cid)[-1][1]
