@@ -211,6 +211,26 @@ async def test_search_results_are_enveloped_and_record_nothing(st):
     assert fr.calls[0] == ("search", "widgets", None, "month")
 
 
+async def test_searching_without_reading_gets_a_nudge_after_three_searches(st):
+    """Live demo 2026-11-30: researchers ran 12-16 searches in a row and read 1-2 pages."""
+    from semechka.work.models import WkToolCall
+    fr = FakeResearch(results=[{"url": "https://a.example/x", "title": "A", "snippet": "alpha"}])
+    ctx = make_ctx(st, research=fr, agent_id="wa_streak")
+
+    def log(step, tool_name):
+        with st.db.session(write=True) as s:
+            s.add(WkToolCall(run_id=ctx.run_id, agent_id="wa_streak", step_n=step, idx=0, tool=tool_name, status="succeeded"))
+    contents = []
+    for step, q in enumerate(("one", "two", "three"), start=1):
+        log(step, "web_search")                     # the engine records the call before the handler runs
+        contents.append((await run(ctx, "web_search", {"q": q})).content)
+    assert "[Orchestrator]" not in contents[0] and "[Orchestrator]" not in contents[1]
+    assert "search 3 in a row without reading a page" in contents[2]
+    log(4, "fetch_url")                             # reading a page resets the streak
+    log(5, "web_search")
+    assert "[Orchestrator]" not in (await run(ctx, "web_search", {"q": "four"})).content
+
+
 # ---------------------------------------------------------------------------------------------------------------------------
 # Ledger: dedupe, numbering, scope, cache replay
 # ---------------------------------------------------------------------------------------------------------------------------
