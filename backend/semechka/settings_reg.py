@@ -243,6 +243,7 @@ U = "Chat & Composer"
 SCH = "Schemra"
 WK = "Work Mode"
 GW = "Work Mode (Goose)"
+W2 = "Semechka Work"
 
 DEFS: list[Def] = [
     # ---- identity & branding ----
@@ -893,6 +894,24 @@ DEFS: list[Def] = [
     Def("goose.mirror_to_conversation", GW, "Mirror prompts and answers into the conversation",
         "Adds each Work prompt and Goose's final answer to the conversation as ordinary messages.", "bool", True, scopes=["deployment"],
         edit_perm="admin.settings.edit"),
+    # ---- Semechka Work 0.22.0 (docs/work2/PLAN.md). Workstreams add their keys inside their own marked sub-block. ----------------
+    Def("work2.enabled", W2, "Semechka Work",
+        "Profiles, projects, multi-agent research and execution in isolated containers. Needs 'Enable Work Mode' under Modes and the "
+        "Work Mode permission. Off until you turn it on.", "bool", False, scopes=["deployment"], edit_perm="admin.settings.edit",
+        effect="Model-written code and commands run in containers on the execution host; research tools reach the public internet."),
+    Def("work2.max_mode", W2, "Most permissive approval mode",
+        "Ceiling for Ask / Automatic / Full Workspace Access. Profiles, projects and conversations can only choose this or stricter.",
+        "enum", "auto", choices=["ask", "auto", "full"], scopes=["deployment", "role", "team", "user"], merge="min",
+        edit_perm="admin.settings.edit"),
+    Def("work2.exec_url", W2, "Execution host address", "HTTPS address of the Work execution host (semechka-workhost), e.g. https://aurora:8871.",
+        "string", "", scopes=["deployment"], edit_perm="admin.settings.edit"),
+    Def("work2.exec_key_file", W2, "Execution host key file", "File holding the request-signing key for the execution host (never shown).",
+        "string", "", scopes=["deployment"], edit_perm="admin.settings.edit"),
+    Def("work2.exec_ca_file", W2, "Execution host certificate", "PEM file of the execution host's own certificate authority (pinned).",
+        "string", "", scopes=["deployment"], edit_perm="admin.settings.edit"),
+    Def("work2.instance", W2, "Instance name on the execution host", "Separates this server's workspaces from other Semechka servers "
+        "that share the execution host.", "string", "", scopes=["deployment"], edit_perm="admin.settings.edit"),
+    # ---- end of the shared Work block; workstream sub-blocks follow ----------------------------------------------------------
 ]
 
 BY_ID: dict[str, Def] = {d.id: d for d in DEFS}
