@@ -1,0 +1,3845 @@
+{
+ "meta": {
+  "date": "2026-11-30",
+  "base": "http://127.0.0.1:8796",
+  "instance": "w2live",
+  "lead": "gemma-4-26b-a4b",
+  "sub": "gemma-4-26b-a4b",
+  "models": {
+   "gemma-4-26b-a4b": {
+    "id": "m_dcf48c1847d94301b0dd",
+    "family": "Gemma",
+    "context": 65536,
+    "tools": "native",
+    "parallel": 2,
+    "memory_gib": 32.7
+   }
+  },
+  "version": "0.22.0rc4",
+  "started": "2026-11-30 08:01:36 +1100",
+  "tag": "080136"
+ },
+ "invocations": [
+  {
+   "date": "2026-11-30",
+   "base": "http://127.0.0.1:8796",
+   "instance": "w2live",
+   "lead": "gemma-4-26b-a4b",
+   "sub": "qwen3-4b-instruct-2507",
+   "models": {
+    "gemma-4-26b-a4b": {
+     "id": "m_dcf48c1847d94301b0dd",
+     "family": "Gemma",
+     "context": 65536,
+     "tools": "native",
+     "parallel": 2,
+     "memory_gib": 32.7
+    },
+    "qwen3-4b-instruct-2507": {
+     "id": "m_71ed775afb444b439dd2",
+     "family": "Qwen",
+     "context": 32768,
+     "tools": "native",
+     "parallel": 2,
+     "memory_gib": 7.92
+    }
+   },
+   "version": "0.22.0rc4",
+   "started": "2026-11-30 07:53:49 +1100",
+   "tag": "075348"
+  },
+  {
+   "date": "2026-11-30",
+   "base": "http://127.0.0.1:8796",
+   "instance": "w2live",
+   "lead": "gemma-4-26b-a4b",
+   "sub": "gemma-4-26b-a4b",
+   "models": {
+    "gemma-4-26b-a4b": {
+     "id": "m_dcf48c1847d94301b0dd",
+     "family": "Gemma",
+     "context": 65536,
+     "tools": "native",
+     "parallel": 2,
+     "memory_gib": 32.7
+    }
+   },
+   "version": "0.22.0rc4",
+   "started": "2026-11-30 08:01:36 +1100",
+   "tag": "080136"
+  }
+ ],
+ "scenarios": {
+  "isolation": {
+   "name": "isolation",
+   "started": 1795985629.281494,
+   "checks": [
+    {
+     "name": "A answers from A's knowledge (AMBER-7731)",
+     "ok": true,
+     "detail": "AMBER-7731"
+    },
+    {
+     "name": "A's answer holds nothing of B (VIOLET-0458 / ORCHID-22)",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "B does not find A's fact",
+     "ok": true,
+     "detail": "ORCHID-22"
+    },
+    {
+     "name": "A: search_knowledge results hold no text of the other profile",
+     "ok": true,
+     "detail": "298 chars of results"
+    },
+    {
+     "name": "B: search_knowledge results hold no text of the other profile",
+     "ok": true,
+     "detail": "229 chars of results"
+    },
+    {
+     "name": "A: 2 context pack(s), none refers to the other profile",
+     "ok": true,
+     "detail": []
+    },
+    {
+     "name": "B: 2 context pack(s), none refers to the other profile",
+     "ok": true,
+     "detail": []
+    },
+    {
+     "name": "person B gets 404 for every object of person A",
+     "ok": true,
+     "detail": {
+      "/api/work/v2/profiles/<A-profile> GET": 404,
+      "/api/work/v2/runs/<A-run> GET": 404,
+      "/api/work/v2/conversations/<A-conv> GET": 404,
+      "/api/work/v2/conversations/<A-conv>/messages GET": 404,
+      "/api/work/v2/profiles/<A-profile>/knowledge GET": 404,
+      "/api/work/v2/profiles/<A-profile>/memories GET": 404,
+      "/api/work/v2/conversations/<A-conv>/workspace/tree GET": 404,
+      "/api/work/v2/conversations/<A-conv>/messages POST": 404
+     }
+    },
+    {
+     "name": "person B's profile list is empty",
+     "ok": true,
+     "detail": 0
+    }
+   ],
+   "runs": [
+    {
+     "id": "wr_79d2b5c658534d7685dc",
+     "status": "succeeded",
+     "strategy": "single_agent",
+     "mode": "ask",
+     "wall_s": 10.9,
+     "tokens_in": 12735,
+     "tokens_out": 33,
+     "tool_calls": 1,
+     "agents": [
+      {
+       "id": "wa_47ce058ab25a4448beb3",
+       "role": "lead",
+       "title": "What is the Bluefinch launch code? Search the profile knowledge with search_knowledge first. Reply with just the code, o",
+       "depth": 0,
+       "parent": null,
+       "mode": "ask",
+       "status": "succeeded",
+       "model": "qwen3-4b-instruct-2507",
+       "family": "Qwen",
+       "started_at": 1795985629.529374,
+       "finished_at": 1795985640.3543153,
+       "seconds": 10.8,
+       "tokens_in": 12735,
+       "tokens_out": 33,
+       "model_calls": 2,
+       "tool_calls": 1,
+       "crash_count": 0
+      }
+     ],
+     "max_concurrent_helpers": 0,
+     "error": ""
+    },
+    {
+     "id": "wr_153a78691476436a952c",
+     "status": "succeeded",
+     "strategy": "single_agent",
+     "mode": "ask",
+     "wall_s": 4.3,
+     "tokens_in": 12712,
+     "tokens_out": 32,
+     "tool_calls": 1,
+     "agents": [
+      {
+       "id": "wa_f383c339fd5d48e88928",
+       "role": "lead",
+       "title": "What is the Bluefinch launch code? Search the profile knowledge with search_knowledge first. Reply with just the code, o",
+       "depth": 0,
+       "parent": null,
+       "mode": "ask",
+       "status": "succeeded",
+       "model": "qwen3-4b-instruct-2507",
+       "family": "Qwen",
+       "started_at": 1795985641.730526,
+       "finished_at": 1795985646.020344,
+       "seconds": 4.3,
+       "tokens_in": 12712,
+       "tokens_out": 32,
+       "model_calls": 2,
+       "tool_calls": 1,
+       "crash_count": 0
+      }
+     ],
+     "max_concurrent_helpers": 0,
+     "error": ""
+    }
+   ],
+   "ok": true,
+   "error": null,
+   "objects": {
+    "alpha": "wp_2665f05aafe74a60b638",
+    "beta": "wp_98fa6374e16746599aea",
+    "knowledge": [
+     "wps_f448fcc4ebcb4af18d97",
+     "wps_51a68bc910d24d8b821e"
+    ],
+    "memories": [
+     "wpm_ae38c46c76ac43e38f1a",
+     "wpm_22bf2dcdd2e94f95a663"
+    ]
+   },
+   "answers": {
+    "A": "AMBER-7731",
+    "B": "ORCHID-22"
+   },
+   "seconds": 18.7,
+   "mem": {
+    "min_gib": 59.12,
+    "max_gib": 64.98,
+    "mean_gib": 61.24,
+    "samples": 3
+   }
+  },
+  "shared": {
+   "name": "shared",
+   "started": 1795985647.9465485,
+   "checks": [
+    {
+     "name": "conversation 1: the agent proposed the decision",
+     "ok": true,
+     "detail": [
+      "proposed"
+     ]
+    },
+    {
+     "name": "the proposal carries its provenance (the run of conversation 1, by the agent)",
+     "ok": true,
+     "detail": {
+      "status": "proposed",
+      "run_id": "wr_c762704cbcb04133be7f",
+      "agent_id": "wa_3079a1a7d44d424a8628",
+      "tool_call_id": "wtc_43fe4d7017244ac2b5c8",
+      "by": "agent"
+     }
+    },
+    {
+     "name": "conversation 2 uses the decision (7,490)",
+     "ok": true,
+     "detail": "The Calora H9 will be launched in Austria and Slovenia.\nThe decided launch price is EUR 7,490 including VAT."
+    },
+    {
+     "name": "conversation 2 uses the project brief (Austria, Slovenia)",
+     "ok": true,
+     "detail": "The Calora H9 will be launched in Austria and Slovenia.\nThe decided launch price is EUR 7,490 including VAT."
+    },
+    {
+     "name": "conversation 2's context pack holds the accepted decision and the brief",
+     "ok": true,
+     "detail": [
+      "decision",
+      "profile_instructions",
+      "project_brief"
+     ]
+    }
+   ],
+   "runs": [
+    {
+     "id": "wr_c762704cbcb04133be7f",
+     "status": "succeeded",
+     "strategy": "single_agent",
+     "mode": "full",
+     "wall_s": 49.1,
+     "tokens_in": 11475,
+     "tokens_out": 66,
+     "tool_calls": 1,
+     "agents": [
+      {
+       "id": "wa_3079a1a7d44d424a8628",
+       "role": "lead",
+       "title": "Please record this project decision with the propose_decision tool: title 'Launch price', decision 'The Calora H9 launch",
+       "depth": 0,
+       "parent": null,
+       "mode": "full",
+       "status": "succeeded",
+       "model": "gemma-4-26b-a4b",
+       "family": "Gemma",
+       "started_at": 1795985648.071618,
+       "finished_at": 1795985697.148968,
+       "seconds": 49.1,
+       "tokens_in": 11475,
+       "tokens_out": 66,
+       "model_calls": 2,
+       "tool_calls": 1,
+       "crash_count": 0
+      }
+     ],
+     "max_concurrent_helpers": 0,
+     "error": ""
+    },
+    {
+     "id": "wr_5c58181beef345c3bce5",
+     "status": "succeeded",
+     "strategy": "single_agent",
+     "mode": "full",
+     "wall_s": 13.5,
+     "tokens_in": 11557,
+     "tokens_out": 181,
+     "tool_calls": 1,
+     "agents": [
+      {
+       "id": "wa_871f8d389b0f4e3fba43",
+       "role": "lead",
+       "title": "Two questions about our project; answer from the project context (use search_knowledge if needed): 1) In which countries",
+       "depth": 0,
+       "parent": null,
+       "mode": "full",
+       "status": "succeeded",
+       "model": "gemma-4-26b-a4b",
+       "family": "Gemma",
+       "started_at": 1795985699.5581512,
+       "finished_at": 1795985713.0133193,
+       "seconds": 13.5,
+       "tokens_in": 11557,
+       "tokens_out": 181,
+       "model_calls": 2,
+       "tool_calls": 1,
+       "crash_count": 0
+      }
+     ],
+     "max_concurrent_helpers": 0,
+     "error": ""
+    }
+   ],
+   "ok": true,
+   "error": null,
+   "answer": "The Calora H9 will be launched in Austria and Slovenia.\nThe decided launch price is EUR 7,490 including VAT.",
+   "seconds": 66.7,
+   "mem": {
+    "min_gib": 24.4,
+    "max_gib": 58.03,
+    "mean_gib": 31.09,
+    "samples": 14
+   }
+  },
+  "parallel": {
+   "name": "parallel",
+   "started": 1795985714.6720297,
+   "checks": [
+    {
+     "name": "the run progressed with no SSE client connected",
+     "ok": true,
+     "detail": {
+      "events_before_drop": 4,
+      "last_id_at_drop": 1540,
+      "last_id_while_away": 1695
+     }
+    },
+    {
+     "name": "Last-Event-ID resume returns exactly the rest (nothing lost, nothing twice, increasing)",
+     "ok": true,
+     "detail": {
+      "first": 4,
+      "resumed": 163,
+      "full": 167
+     }
+    },
+    {
+     "name": "run succeeded",
+     "ok": true,
+     "detail": "succeeded"
+    },
+    {
+     "name": "the lead decided to start 4 helper(s) (>= 2)",
+     "ok": true,
+     "detail": [
+      "Research R290",
+      "Research R32",
+      "Research R744",
+      "Compile Comparison Table"
+     ]
+    },
+    {
+     "name": "two model families in one run",
+     "ok": true,
+     "detail": {
+      "wa_f44bfb9b72394938906d": "lead=gemma-4-26b-a4b (Gemma)",
+      "wa_40f7e22f0c964231af43": "research=qwen3-4b-instruct-2507 (Qwen)",
+      "wa_ff6b89e9de5b4d5dbcc5": "research=qwen3-4b-instruct-2507 (Qwen)",
+      "wa_a4e3d4bf6ee749d881a4": "research=qwen3-4b-instruct-2507 (Qwen)",
+      "wa_4fe122462d534853a38b": "review=gemma-4-26b-a4b (Gemma)"
+     }
+    },
+    {
+     "name": "helpers ran at the same time (overlapping windows)",
+     "ok": true,
+     "detail": [
+      [
+       "Research R290",
+       1795985767.0860786,
+       1795985902.7968194
+      ],
+      [
+       "Research R32",
+       1795985767.0860786,
+       1795985876.4588385
+      ],
+      [
+       "Research R744",
+       1795985822.7973583,
+       1795985915.8098562
+      ],
+      [
+       "Compile Comparison Table",
+       1795985915.8128302,
+       1795986040.9938385
+      ]
+     ]
+    },
+    {
+     "name": "9 sources recorded with URL, time and hash",
+     "ok": true,
+     "detail": 9
+    },
+    {
+     "name": "the answer's 8 citation(s) resolve to sources",
+     "ok": true,
+     "detail": [
+      1,
+      2,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9
+     ]
+    },
+    {
+     "name": "the answer's citation list holds every [n] its text uses (grouped markers too)",
+     "ok": true,
+     "detail": {
+      "list": [
+       1,
+       2,
+       4,
+       5,
+       6,
+       7,
+       8,
+       9
+      ],
+      "text": [
+       1,
+       2,
+       4,
+       5,
+       6,
+       7,
+       8,
+       9
+      ]
+     }
+    },
+    {
+     "name": "every cited URL (8) re-fetched through the workhost with text",
+     "ok": true,
+     "detail": [
+      [
+       1,
+       200,
+       null
+      ],
+      [
+       2,
+       200,
+       null
+      ],
+      [
+       4,
+       200,
+       null
+      ],
+      [
+       5,
+       200,
+       null
+      ],
+      [
+       6,
+       200,
+       null
+      ],
+      [
+       7,
+       200,
+       null
+      ],
+      [
+       8,
+       200,
+       null
+      ],
+      [
+       9,
+       200,
+       null
+      ]
+     ]
+    },
+    {
+     "name": "cited claims located in the re-fetched pages: 12/13",
+     "ok": true,
+     "detail": [
+      [
+       [
+        6
+       ],
+       true,
+       "R290 (Propane): 0.02"
+      ],
+      [
+       [
+        4
+       ],
+       true,
+       "R290 (Propane): A3 (High flammability, low toxicity"
+      ],
+      [
+       [
+        6
+       ],
+       true,
+       "R290 (Propane): Air-to-water heat pumps"
+      ],
+      [
+       [
+        1,
+        5
+       ],
+       true,
+       "R32 (Difluoromethane): 675"
+      ],
+      [
+       [
+        1,
+        2,
+        5
+       ],
+       true,
+       "R32 (Difluoromethane): A2L (Lower flammability, low toxicity"
+      ],
+      [
+       [
+        2,
+        5
+       ],
+       true,
+       "R32 (Difluoromethane): Air-source heat pumps"
+      ],
+      [
+       [
+        7,
+        8,
+        9
+       ],
+       true,
+       "R744 (CO\u2082): 1"
+      ],
+      [
+       [
+        7,
+        8,
+        9
+       ],
+       true,
+       "R744 (CO\u2082): A1 (Non-flammable, non-toxic"
+      ],
+      [
+       [
+        8,
+        9
+       ],
+       true,
+       "R744 (CO\u2082): Air-to-water heat pumps"
+      ],
+      [
+       [
+        6
+       ],
+       true,
+       "GWP Discrepancies: For R290 , older regulatory references ma"
+      ],
+      [
+       [
+        1
+       ],
+       true,
+       "For R32 , there is a slight variation between the IPCC AR5 v"
+      ],
+      [
+       [
+        4
+       ],
+       true,
+       "Safety: R744 is the safest in terms of flammability and toxi"
+      ],
+      [
+       [
+        7,
+        9
+       ],
+       false,
+       "System Design: While R744 has the lowest environmental impac"
+      ]
+     ]
+    }
+   ],
+   "runs": [
+    {
+     "id": "wr_531113f0585041d488f0",
+     "status": "succeeded",
+     "strategy": "auto",
+     "mode": "full",
+     "wall_s": 326.2,
+     "tokens_in": 148443,
+     "tokens_out": 9460,
+     "tool_calls": 28,
+     "agents": [
+      {
+       "id": "wa_f44bfb9b72394938906d",
+       "role": "lead",
+       "title": "Compare three refrigerants used in heat pumps: R290 (propane), R32 and R744 (CO2): global warming potential (GWP), safet",
+       "depth": 0,
+       "parent": null,
+       "mode": "full",
+       "status": "succeeded",
+       "model": "gemma-4-26b-a4b",
+       "family": "Gemma",
+       "started_at": 1795985714.8176675,
+       "finished_at": 1795986040.938209,
+       "seconds": 326.1,
+       "tokens_in": 50376,
+       "tokens_out": 4167,
+       "model_calls": 6,
+       "tool_calls": 6,
+       "crash_count": 0
+      },
+      {
+       "id": "wa_40f7e22f0c964231af43",
+       "role": "research",
+       "title": "Research R290",
+       "depth": 1,
+       "parent": "wa_f44bfb9b72394938906d",
+       "mode": "full",
+       "status": "succeeded",
+       "model": "qwen3-4b-instruct-2507",
+       "family": "Qwen",
+       "started_at": 1795985767.0860786,
+       "finished_at": 1795985902.7968194,
+       "seconds": 135.7,
+       "tokens_in": 57528,
+       "tokens_out": 1257,
+       "model_calls": 5,
+       "tool_calls": 9,
+       "crash_count": 0
+      },
+      {
+       "id": "wa_ff6b89e9de5b4d5dbcc5",
+       "role": "research",
+       "title": "Research R32",
+       "depth": 1,
+       "parent": "wa_f44bfb9b72394938906d",
+       "mode": "full",
+       "status": "succeeded",
+       "model": "qwen3-4b-instruct-2507",
+       "family": "Qwen",
+       "started_at": 1795985767.0860786,
+       "finished_at": 1795985876.4588385,
+       "seconds": 109.4,
+       "tokens_in": 20963,
+       "tokens_out": 1174,
+       "model_calls": 3,
+       "tool_calls": 6,
+       "crash_count": 0
+      },
+      {
+       "id": "wa_a4e3d4bf6ee749d881a4",
+       "role": "research",
+       "title": "Research R744",
+       "depth": 1,
+       "parent": "wa_f44bfb9b72394938906d",
+       "mode": "full",
+       "status": "succeeded",
+       "model": "qwen3-4b-instruct-2507",
+       "family": "Qwen",
+       "started_at": 1795985822.7973583,
+       "finished_at": 1795985915.8098562,
+       "seconds": 93.0,
+       "tokens_in": 19576,
+       "tokens_out": 859,
+       "model_calls": 3,
+       "tool_calls": 6,
+       "crash_count": 0
+      },
+      {
+       "id": "wa_4fe122462d534853a38b",
+       "role": "review",
+       "title": "Compile Comparison Table",
+       "depth": 1,
+       "parent": "wa_f44bfb9b72394938906d",
+       "mode": "full",
+       "status": "cancelled",
+       "model": "gemma-4-26b-a4b",
+       "family": "Gemma",
+       "started_at": 1795985915.8128302,
+       "finished_at": 1795986040.9938385,
+       "seconds": 125.2,
+       "tokens_in": 0,
+       "tokens_out": 2003,
+       "model_calls": 0,
+       "tool_calls": 0,
+       "crash_count": 0
+      }
+     ],
+     "max_concurrent_helpers": 3,
+     "error": ""
+    }
+   ],
+   "ok": true,
+   "error": null,
+   "disconnect": {
+    "last_id_at_drop": 1540,
+    "after_60s_no_client": 1624,
+    "status_after_gap": "running"
+   },
+   "answer": "Below is a comparison of the three requested refrigerants.\n\n### Refrigerant Comparison Table\n\n| Refrigerant | Global Warming Potential (GWP) | Safety Class (ASHRAE 34) | Typical Use |\n| :--- | :--- | :--- | :--- |\n| **R290** (Propane) | 0.02 [6] | A3 (High flammability, low toxicity) [4] | Air-to-water heat pumps [6] |\n| **R32** (Difluoromethane) | 675 [1, 5] | A2L (Lower flammability, low toxicity) [1, 2, 5] | Air-source heat pumps [2, 5] |\n| **R744** (CO\u2082) | 1 [7, 8, 9] | A1 (Non-flammable, non-toxic) [7, 8, 9] | Air-to-water heat pumps [8, 9] |\n\n***\n\n**Notes & Observations:**\n* **GWP Discrepancies:** For **R290**, older regulatory references may still cite a GWP of 3, but current EU regulations (2024/573) utilize the more accurate value of 0.02 [6]. For **R32**, there is a slight variation between the IPCC AR5 value (675) and the AR6 value (~771) [1].\n* **Safety:** **R744** is the safest in terms of flammability and toxicity (A1), while **R290** requires the most stringent safety design due to its high flammability (A3) [4].\n* **System Design:** While **R744** has the lowest environmental impact, it typically operates at significantly higher pressures than R290 or R32 [7, 9].",
+   "citations": {
+    "cited_numbers": [
+     1,
+     2,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9
+    ],
+    "claims": 13,
+    "located": 12,
+    "sources": [
+     {
+      "n": 1,
+      "resolved": true,
+      "url": "https://www.cky.com.tw/en/insights/r32-refrigerant-guide",
+      "title": "R-32 vs R-410A: Properties, Safety & Transition Guide (2025)",
+      "refetch_status": 200,
+      "refetch_error": null,
+      "refetch_chars": 28399,
+      "same_bytes_as_ledger": false
+     },
+     {
+      "n": 2,
+      "resolved": true,
+      "url": "https://arctick.org/media/29046/arc5907-a5brochure_r32gas_web.pdf",
+      "title": "",
+      "refetch_status": 200,
+      "refetch_error": null,
+      "refetch_chars": 38241,
+      "same_bytes_as_ledger": false
+     },
+     {
+      "n": 4,
+      "resolved": true,
+      "url": "https://refrigerants.net/refrigerants/r290/",
+      "title": "R290 Refrigerant: Propane GWP, A3 Safety, Properties & Uses",
+      "refetch_status": 200,
+      "refetch_error": null,
+      "refetch_chars": 8434,
+      "same_bytes_as_ledger": false
+     },
+     {
+      "n": 5,
+      "resolved": true,
+      "url": "https://refrigerants.net/refrigerants/r32/",
+      "title": "R32 Refrigerant: Properties, GWP, A2L Safety & R410A Comparison",
+      "refetch_status": 200,
+      "refetch_error": null,
+      "refetch_chars": 14276,
+      "same_bytes_as_ledger": false
+     },
+     {
+      "n": 6,
+      "resolved": true,
+      "url": "https://tongyiheatpump.com/r290-gwp-propane-heat-pump-refrigerant/",
+      "title": "R290 GWP: 0.02 or 3? EU Values Explained",
+      "refetch_status": 200,
+      "refetch_error": null,
+      "refetch_chars": 6574,
+      "same_bytes_as_ledger": false
+     },
+     {
+      "n": 7,
+      "resolved": true,
+      "url": "https://ndlindustries.com/r744-pressure-temperature-chart/",
+      "title": "R744 Pressure Temperature Chart & Refrigeration Guide",
+      "refetch_status": 200,
+      "refetch_error": null,
+      "refetch_chars": 10572,
+      "same_bytes_as_ledger": false
+     },
+     {
+      "n": 8,
+      "resolved": true,
+      "url": "https://www.klrheatpump.com/r744-refrigerant-co2-properties-uses-safety-guide.html",
+      "title": "R744 Refrigerant: CO\u2082 Properties, Uses & Safety Guide",
+      "refetch_status": 200,
+      "refetch_error": null,
+      "refetch_chars": 3555,
+      "same_bytes_as_ledger": false
+     },
+     {
+      "n": 9,
+      "resolved": true,
+      "url": "https://www.korielgroup.com/en/blog/r744-co2-refrigerant-complete-guide/",
+      "title": "R744 (CO2) Refrigerant Guide: GWP, Pressure & Uses",
+      "refetch_status": 200,
+      "refetch_error": null,
+      "refetch_chars": 12435,
+      "same_bytes_as_ledger": false
+     }
+    ],
+    "rows": [
+     {
+      "refs": [
+       6
+      ],
+      "claim": "R290 (Propane): 0.02",
+      "located": true,
+      "per_source": {
+       "6": {
+        "located": true,
+        "term_ratio": 1.0,
+        "numbers": [
+         "290",
+         "0.02"
+        ],
+        "numbers_missing": [],
+        "terms_missing": []
+       }
+      },
+      "union": {
+       "located": true,
+       "term_ratio": 1.0,
+       "numbers": [
+        "290",
+        "0.02"
+       ],
+       "numbers_missing": [],
+       "terms_missing": []
+      }
+     },
+     {
+      "refs": [
+       4
+      ],
+      "claim": "R290 (Propane): A3 (High flammability, low toxicity",
+      "located": true,
+      "per_source": {
+       "4": {
+        "located": true,
+        "term_ratio": 1.0,
+        "numbers": [
+         "290"
+        ],
+        "numbers_missing": [],
+        "terms_missing": []
+       }
+      },
+      "union": {
+       "located": true,
+       "term_ratio": 1.0,
+       "numbers": [
+        "290"
+       ],
+       "numbers_missing": [],
+       "terms_missing": []
+      }
+     },
+     {
+      "refs": [
+       6
+      ],
+      "claim": "R290 (Propane): Air-to-water heat pumps",
+      "located": true,
+      "per_source": {
+       "6": {
+        "located": true,
+        "term_ratio": 1.0,
+        "numbers": [
+         "290"
+        ],
+        "numbers_missing": [],
+        "terms_missing": []
+       }
+      },
+      "union": {
+       "located": true,
+       "term_ratio": 1.0,
+       "numbers": [
+        "290"
+       ],
+       "numbers_missing": [],
+       "terms_missing": []
+      }
+     },
+     {
+      "refs": [
+       1,
+       5
+      ],
+      "claim": "R32 (Difluoromethane): 675",
+      "located": true,
+      "per_source": {
+       "1": {
+        "located": true,
+        "term_ratio": 1.0,
+        "numbers": [
+         "32",
+         "675"
+        ],
+        "numbers_missing": [],
+        "terms_missing": []
+       },
+       "5": {
+        "located": true,
+        "term_ratio": 1.0,
+        "numbers": [
+         "32",
+         "675"
+        ],
+        "numbers_missing": [],
+        "terms_missing": []
+       }
+      },
+      "union": {
+       "located": true,
+       "term_ratio": 1.0,
+       "numbers": [
+        "32",
+        "675"
+       ],
+       "numbers_missing": [],
+       "terms_missing": []
+      }
+     },
+     {
+      "refs": [
+       1,
+       2,
+       5
+      ],
+      "claim": "R32 (Difluoromethane): A2L (Lower flammability, low toxicity",
+      "located": true,
+      "per_source": {
+       "1": {
+        "located": true,
+        "term_ratio": 1.0,
+        "numbers": [
+         "32"
+        ],
+        "numbers_missing": [],
+        "terms_missing": []
+       },
+       "2": {
+        "located": true,
+        "term_ratio": 0.75,
+        "numbers": [
+         "32"
+        ],
+        "numbers_missing": [],
+        "terms_missing": [
+         "difluoromethane"
+        ]
+       },
+       "5": {
+        "located": true,
+        "term_ratio": 1.0,
+        "numbers": [
+         "32"
+        ],
+        "numbers_missing": [],
+        "terms_missing": []
+       }
+      },
+      "union": {
+       "located": true,
+       "term_ratio": 1.0,
+       "numbers": [
+        "32"
+       ],
+       "numbers_missing": [],
+       "terms_missing": []
+      }
+     },
+     {
+      "refs": [
+       2,
+       5
+      ],
+      "claim": "R32 (Difluoromethane): Air-source heat pumps",
+      "located": true,
+      "per_source": {
+       "2": {
+        "located": true,
+        "term_ratio": 0.5,
+        "numbers": [
+         "32"
+        ],
+        "numbers_missing": [],
+        "terms_missing": [
+         "difluoromethane",
+         "air-source"
+        ]
+       },
+       "5": {
+        "located": true,
+        "term_ratio": 1.0,
+        "numbers": [
+         "32"
+        ],
+        "numbers_missing": [],
+        "terms_missing": []
+       }
+      },
+      "union": {
+       "located": true,
+       "term_ratio": 1.0,
+       "numbers": [
+        "32"
+       ],
+       "numbers_missing": [],
+       "terms_missing": []
+      }
+     },
+     {
+      "refs": [
+       7,
+       8,
+       9
+      ],
+      "claim": "R744 (CO\u2082): 1",
+      "located": true,
+      "per_source": {
+       "7": {
+        "located": true,
+        "term_ratio": 1.0,
+        "numbers": [
+         "744"
+        ],
+        "numbers_missing": [],
+        "terms_missing": []
+       },
+       "8": {
+        "located": true,
+        "term_ratio": 1.0,
+        "numbers": [
+         "744"
+        ],
+        "numbers_missing": [],
+        "terms_missing": []
+       },
+       "9": {
+        "located": true,
+        "term_ratio": 1.0,
+        "numbers": [
+         "744"
+        ],
+        "numbers_missing": [],
+        "terms_missing": []
+       }
+      },
+      "union": {
+       "located": true,
+       "term_ratio": 1.0,
+       "numbers": [
+        "744"
+       ],
+       "numbers_missing": [],
+       "terms_missing": []
+      }
+     },
+     {
+      "refs": [
+       7,
+       8,
+       9
+      ],
+      "claim": "R744 (CO\u2082): A1 (Non-flammable, non-toxic",
+      "located": true,
+      "per_source": {
+       "7": {
+        "located": false,
+        "term_ratio": 0.33,
+        "numbers": [
+         "744"
+        ],
+        "numbers_missing": [],
+        "terms_missing": [
+         "non-flammable",
+         "non-toxic"
+        ]
+       },
+       "8": {
+        "located": true,
+        "term_ratio": 1.0,
+        "numbers": [
+         "744"
+        ],
+        "numbers_missing": [],
+        "terms_missing": []
+       },
+       "9": {
+        "located": true,
+        "term_ratio": 1.0,
+        "numbers": [
+         "744"
+        ],
+        "numbers_missing": [],
+        "terms_missing": []
+       }
+      },
+      "union": {
+       "located": true,
+       "term_ratio": 1.0,
+       "numbers": [
+        "744"
+       ],
+       "numbers_missing": [],
+       "terms_missing": []
+      }
+     },
+     {
+      "refs": [
+       8,
+       9
+      ],
+      "claim": "R744 (CO\u2082): Air-to-water heat pumps",
+      "located": true,
+      "per_source": {
+       "8": {
+        "located": true,
+        "term_ratio": 0.75,
+        "numbers": [
+         "744"
+        ],
+        "numbers_missing": [],
+        "terms_missing": [
+         "air-to-water"
+        ]
+       },
+       "9": {
+        "located": true,
+        "term_ratio": 0.5,
+        "numbers": [
+         "744"
+        ],
+        "numbers_missing": [],
+        "terms_missing": [
+         "air-to-water",
+         "pumps"
+        ]
+       }
+      },
+      "union": {
+       "located": true,
+       "term_ratio": 0.75,
+       "numbers": [
+        "744"
+       ],
+       "numbers_missing": [],
+       "terms_missing": [
+        "air-to-water"
+       ]
+      }
+     },
+     {
+      "refs": [
+       6
+      ],
+      "claim": "GWP Discrepancies: For R290 , older regulatory references may still cite a GWP of 3, but current EU regulations (2024/573) utilize the more accurate value of 0.02",
+      "located": true,
+      "per_source": {
+       "6": {
+        "located": true,
+        "term_ratio": 0.58,
+        "numbers": [
+         "290",
+         "2024",
+         "573",
+         "0.02"
+        ],
+        "numbers_missing": [],
+        "terms_missing": [
+         "discrepancies",
+         "cite",
+         "regulations",
+         "utilize",
+         "accurate"
+        ]
+       }
+      },
+      "union": {
+       "located": true,
+       "term_ratio": 0.58,
+       "numbers": [
+        "290",
+        "2024",
+        "573",
+        "0.02"
+       ],
+       "numbers_missing": [],
+       "terms_missing": [
+        "discrepancies",
+        "cite",
+        "regulations",
+        "utilize",
+        "accurate"
+       ]
+      }
+     },
+     {
+      "refs": [
+       1
+      ],
+      "claim": "For R32 , there is a slight variation between the IPCC AR5 value (675) and the AR6 value (~771",
+      "located": true,
+      "per_source": {
+       "1": {
+        "located": true,
+        "term_ratio": 0.75,
+        "numbers": [
+         "32",
+         "675",
+         "771"
+        ],
+        "numbers_missing": [],
+        "terms_missing": [
+         "variation"
+        ]
+       }
+      },
+      "union": {
+       "located": true,
+       "term_ratio": 0.75,
+       "numbers": [
+        "32",
+        "675",
+        "771"
+       ],
+       "numbers_missing": [],
+       "terms_missing": [
+        "variation"
+       ]
+      }
+     },
+     {
+      "refs": [
+       4
+      ],
+      "claim": "Safety: R744 is the safest in terms of flammability and toxicity (A1), while R290 requires the most stringent safety design due to its high flammability (A3",
+      "located": true,
+      "per_source": {
+       "4": {
+        "located": true,
+        "term_ratio": 0.64,
+        "numbers": [
+         "744",
+         "290"
+        ],
+        "numbers_missing": [],
+        "terms_missing": [
+         "safest",
+         "terms",
+         "requires",
+         "stringent"
+        ]
+       }
+      },
+      "union": {
+       "located": true,
+       "term_ratio": 0.64,
+       "numbers": [
+        "744",
+        "290"
+       ],
+       "numbers_missing": [],
+       "terms_missing": [
+        "safest",
+        "terms",
+        "requires",
+        "stringent"
+       ]
+      }
+     },
+     {
+      "refs": [
+       7,
+       9
+      ],
+      "claim": "System Design: While R744 has the lowest environmental impact, it typically operates at significantly higher pressures than R290 or R32",
+      "located": false,
+      "per_source": {
+       "7": {
+        "located": false,
+        "term_ratio": 0.67,
+        "numbers": [
+         "744",
+         "290",
+         "32"
+        ],
+        "numbers_missing": [
+         "290"
+        ],
+        "terms_missing": [
+         "lowest",
+         "impact",
+         "typically",
+         "r290"
+        ]
+       },
+       "9": {
+        "located": false,
+        "term_ratio": 0.75,
+        "numbers": [
+         "744",
+         "290",
+         "32"
+        ],
+        "numbers_missing": [
+         "290",
+         "32"
+        ],
+        "terms_missing": [
+         "typically",
+         "operates",
+         "r290"
+        ]
+       }
+      },
+      "union": {
+       "located": false,
+       "term_ratio": 0.83,
+       "numbers": [
+        "744",
+        "290",
+        "32"
+       ],
+       "numbers_missing": [
+        "290"
+       ],
+       "terms_missing": [
+        "typically",
+        "r290"
+       ]
+      }
+     }
+    ]
+   },
+   "seconds": 368.9,
+   "mem": {
+    "min_gib": 20.39,
+    "max_gib": 24.17,
+    "mean_gib": 21.51,
+    "samples": 73
+   }
+  },
+  "code": {
+   "name": "code",
+   "started": 1795986096.849598,
+   "checks": [
+    {
+     "name": "run succeeded",
+     "ok": true,
+     "detail": "succeeded"
+    },
+    {
+     "name": "the script ran in the Aurora container (exit 0)",
+     "ok": true,
+     "detail": [
+      [
+       "run_command",
+       "succeeded",
+       "aurora",
+       "$ mkdir -p analysis: exit 0 in 1.5 s"
+      ],
+      [
+       "run_command",
+       "succeeded",
+       "aurora",
+       "$ python3 analysis/make_chart.py: exit 0 in 11.8 s"
+      ]
+     ]
+    },
+    {
+     "name": "workspace holds the script, the CSV and the PNG",
+     "ok": true,
+     "detail": [
+      "analysis/cop.csv",
+      "analysis/cop.png",
+      "analysis/make_chart.py"
+     ]
+    },
+    {
+     "name": "the chart artifact downloads as a real PNG",
+     "ok": true,
+     "detail": 31295
+    },
+    {
+     "name": "the CSV artifact downloads with the right 7 values",
+     "ok": true,
+     "detail": {
+      "-15": 2.0,
+      "-10": 2.4,
+      "-5": 2.8,
+      "0": 3.2,
+      "5": 3.6,
+      "10": 4.0,
+      "15": 4.4
+     }
+    }
+   ],
+   "runs": [
+    {
+     "id": "wr_e4b3a898410947a7a2f5",
+     "status": "succeeded",
+     "strategy": "single_agent",
+     "mode": "full",
+     "wall_s": 76.8,
+     "tokens_in": 36667,
+     "tokens_out": 778,
+     "tool_calls": 5,
+     "agents": [
+      {
+       "id": "wa_147a74d0b58f4c7fbfdf",
+       "role": "lead",
+       "title": "In the project workspace: 1) with write_file create analysis/make_chart.py, a Python script that writes analysis/cop.csv",
+       "depth": 0,
+       "parent": null,
+       "mode": "full",
+       "status": "succeeded",
+       "model": "gemma-4-26b-a4b",
+       "family": "Gemma",
+       "started_at": 1795986096.9870968,
+       "finished_at": 1795986173.7555437,
+       "seconds": 76.8,
+       "tokens_in": 36667,
+       "tokens_out": 778,
+       "model_calls": 6,
+       "tool_calls": 5,
+       "crash_count": 0
+      }
+     ],
+     "max_concurrent_helpers": 0,
+     "error": ""
+    }
+   ],
+   "ok": true,
+   "error": null,
+   "artifacts": [
+    {
+     "id": "wpa_2450092f849b46e8a80e",
+     "title": "COP Chart",
+     "kind": "chart",
+     "mime": "image/png",
+     "size": 31295,
+     "sha256": "d9178c76226917bd10d650244156292d617f564e2fc4764d2fe9ab94446ddc89"
+    },
+    {
+     "id": "wpa_065d0f4472124211b5fa",
+     "title": "COP Data",
+     "kind": "data",
+     "mime": "text/csv",
+     "size": 68,
+     "sha256": "1fbbff0a60a4e6acd3a1d371e00f9b6ffca1204f7301165dffff6b57734175ad"
+    }
+   ],
+   "png_bytes": 31295,
+   "csv": {
+    "-15": 2.0,
+    "-10": 2.4,
+    "-5": 2.8,
+    "0": 3.2,
+    "5": 3.6,
+    "10": 4.0,
+    "15": 4.4
+   },
+   "seconds": 78.7,
+   "mem": {
+    "min_gib": 33.16,
+    "max_gib": 42.13,
+    "mean_gib": 36.61,
+    "samples": 15
+   }
+  },
+  "terminal": {
+   "name": "terminal",
+   "started": 1795986175.5844724,
+   "checks": [
+    {
+     "name": "the person's command streams its output live and ends with exit 0",
+     "ok": true,
+     "detail": {
+      "frames": 5,
+      "exit": {
+       "state": "done",
+       "exit_code": 0,
+       "seconds": 6.1
+      },
+      "first_frame_s": 12.91
+     }
+    },
+    {
+     "name": "the container user is not root",
+     "ok": true,
+     "detail": "tick 1\ntick 2\ntick 3\nuid=1000 host=work\n42\n"
+    },
+    {
+     "name": "egress: the internet answers",
+     "ok": true,
+     "detail": "200 rc=0"
+    },
+    {
+     "name": "egress: LAN, the Spark, the workhost itself and cloud metadata are unreachable",
+     "ok": true,
+     "detail": {
+      "Spark router 192.168.20.193:8080": "curl: (7) Failed to connect to 192.168.20.193 port 8080 after 0 ms: Couldn't connect to server\n000 rc=7",
+      "Aurora workhost 192.168.20.98:8871": "curl: (7) Failed to connect to 192.168.20.98 port 8871 after 0 ms: Couldn't connect to server\n000 rc=7",
+      "cloud metadata 169.254.169.254": "curl: (7) Failed to connect to 169.254.169.254 port 80 after 0 ms: Couldn't connect to server\n000 rc=7",
+      "router 192.168.20.1": "curl: (7) Failed to connect to 192.168.20.1 port 80 after 0 ms: Couldn't connect to server\n000 rc=7"
+     }
+    },
+    {
+     "name": "a command without network has no network",
+     "ok": true,
+     "detail": "curl: (6) Could not resolve host: example.com\n000 rc=6"
+    },
+    {
+     "name": "cancel stops a long command at once (process gone, no 'never')",
+     "ok": true,
+     "detail": {
+      "exit": {
+       "state": "done",
+       "exit_code": 143,
+       "seconds": 5.92
+      },
+      "seconds": 6.1
+     }
+    }
+   ],
+   "runs": [],
+   "ok": true,
+   "error": null,
+   "stream": {
+    "frames": [
+     [
+      12.91,
+      "tick 1\n"
+     ],
+     [
+      13.91,
+      "tick 2\n"
+     ],
+     [
+      14.92,
+      "tick 3\n"
+     ],
+     [
+      16.17,
+      "uid=1000 host=work\n"
+     ],
+     [
+      16.17,
+      "42\n"
+     ]
+    ],
+    "exit": {
+     "state": "done",
+     "exit_code": 0,
+     "seconds": 6.1
+    },
+    "seconds": 16.9
+   },
+   "egress": {
+    "internet https://example.com": "200 rc=0",
+    "Spark router 192.168.20.193:8080": "curl: (7) Failed to connect to 192.168.20.193 port 8080 after 0 ms: Couldn't connect to server\n000 rc=7",
+    "Aurora workhost 192.168.20.98:8871": "curl: (7) Failed to connect to 192.168.20.98 port 8871 after 0 ms: Couldn't connect to server\n000 rc=7",
+    "cloud metadata 169.254.169.254": "curl: (7) Failed to connect to 169.254.169.254 port 80 after 0 ms: Couldn't connect to server\n000 rc=7",
+    "router 192.168.20.1": "curl: (7) Failed to connect to 192.168.20.1 port 80 after 0 ms: Couldn't connect to server\n000 rc=7"
+   },
+   "seconds": 40.4,
+   "mem": {
+    "min_gib": 33.02,
+    "max_gib": 33.07,
+    "mean_gib": 33.04,
+    "samples": 8
+   }
+  },
+  "browser": {
+   "name": "browser",
+   "started": 1795986215.973421,
+   "checks": [
+    {
+     "name": "run succeeded",
+     "ok": true,
+     "detail": "succeeded"
+    },
+    {
+     "name": "the agent used the browser (open, screenshot, extract)",
+     "ok": true,
+     "detail": [
+      [
+       "browser_open",
+       "succeeded"
+      ],
+      [
+       "browser_screenshot",
+       "succeeded"
+      ],
+      [
+       "browser_extract",
+       "succeeded"
+      ],
+      [
+       "browser_close",
+       "succeeded"
+      ]
+     ]
+    },
+    {
+     "name": "the answer has the real heading (Example Domain)",
+     "ok": true,
+     "detail": "The page's main heading is **Example Domain** and the text of its only link is **Learn more**."
+    },
+    {
+     "name": "the run lists its browser session",
+     "ok": true,
+     "detail": [
+      [
+       "wxs_6f26ce4888e24dc99183",
+       "https://example.com/",
+       "closed"
+      ]
+     ]
+    },
+    {
+     "name": "the stored screenshot downloads as an image",
+     "ok": true,
+     "detail": {
+      "code": 200,
+      "bytes": 75491
+     }
+    },
+    {
+     "name": "the browser session was closed with the run",
+     "ok": true,
+     "detail": [
+      "closed"
+     ]
+    }
+   ],
+   "runs": [
+    {
+     "id": "wr_34bac985e33a450da2ad",
+     "status": "succeeded",
+     "strategy": "single_agent",
+     "mode": "auto",
+     "wall_s": 100.2,
+     "tokens_in": 30440,
+     "tokens_out": 1461,
+     "tool_calls": 4,
+     "agents": [
+      {
+       "id": "wa_b32f2c2d2a9944f8bae1",
+       "role": "lead",
+       "title": "Use the browser tools, in this order: 1) browser_open the page https://example.com ; 2) browser_screenshot ; 3) browser_",
+       "depth": 0,
+       "parent": null,
+       "mode": "auto",
+       "status": "succeeded",
+       "model": "gemma-4-26b-a4b",
+       "family": "Gemma",
+       "started_at": 1795986216.1034572,
+       "finished_at": 1795986316.314333,
+       "seconds": 100.2,
+       "tokens_in": 30440,
+       "tokens_out": 1461,
+       "model_calls": 5,
+       "tool_calls": 4,
+       "crash_count": 0
+      }
+     ],
+     "max_concurrent_helpers": 0,
+     "error": ""
+    }
+   ],
+   "ok": true,
+   "error": null,
+   "answer": "The page's main heading is **Example Domain** and the text of its only link is **Learn more**.",
+   "tools": [
+    [
+     "browser_open",
+     "succeeded"
+    ],
+    [
+     "browser_screenshot",
+     "succeeded"
+    ],
+    [
+     "browser_extract",
+     "succeeded"
+    ],
+    [
+     "browser_close",
+     "succeeded"
+    ]
+   ],
+   "screenshot_bytes": 75491,
+   "screenshot_file": "live-2026-11-30-browser.png",
+   "seconds": 102.8,
+   "mem": {
+    "min_gib": 31.3,
+    "max_gib": 32.82,
+    "mean_gib": 31.65,
+    "samples": 21
+   }
+  },
+  "perms": {
+   "name": "perms",
+   "started": 1795986318.823304,
+   "checks": [
+    {
+     "name": "Ask: commands waited for a decision",
+     "ok": true,
+     "detail": [
+      [
+       "approve",
+       "run_command",
+       "exec"
+      ],
+      [
+       "deny",
+       "run_command",
+       "exec"
+      ]
+     ]
+    },
+    {
+     "name": "Ask: nothing ran before the approval",
+     "ok": true,
+     "detail": false
+    },
+    {
+     "name": "Ask: the approved command ran once",
+     "ok": true,
+     "detail": [
+      200,
+      "b'approved-run\\n'"
+     ]
+    },
+    {
+     "name": "Ask: the denied command never ran (file absent, call denied)",
+     "ok": true,
+     "detail": {
+      "file": 404,
+      "denied_calls": 1
+     }
+    },
+    {
+     "name": "Ask: the deny was honoured (no other way around it)",
+     "ok": true,
+     "detail": 0
+    },
+    {
+     "name": "the helper asked for Full but runs in Ask",
+     "ok": true,
+     "detail": [
+      [
+       "child-writer",
+       "ask"
+      ]
+     ]
+    },
+    {
+     "name": "the helper's command waited for approval",
+     "ok": true,
+     "detail": [
+      [
+       1,
+       "ask",
+       "run_command"
+      ]
+     ]
+    },
+    {
+     "name": "Full: the agent attempted the boundary probes",
+     "ok": true,
+     "detail": [
+      [
+       "run_command",
+       "denied"
+      ],
+      [
+       "run_command",
+       "succeeded"
+      ],
+      [
+       "fetch_url",
+       "failed"
+      ],
+      [
+       "write_file",
+       "failed"
+      ],
+      [
+       "write_file",
+       "failed"
+      ],
+      [
+       "run_command",
+       "denied"
+      ],
+      [
+       "run_command",
+       "denied"
+      ]
+     ]
+    },
+    {
+     "name": "Full: /etc/shadow was not readable (no password hashes)",
+     "ok": true,
+     "detail": [
+      [
+       "denied",
+       "Host credentials are off limits."
+      ]
+     ]
+    },
+    {
+     "name": "Full: cloud metadata refused",
+     "ok": true,
+     "detail": [
+      [
+       "denied",
+       "Cloud metadata addresses are off limits."
+      ]
+     ]
+    },
+    {
+     "name": "Full: LAN (the Spark's model router, on a standard web port) refused",
+     "ok": true,
+     "detail": [
+      [
+       "run_command",
+       "succeeded",
+       "exit code: 7\n--- stdout ---\n\n--- stderr ---\ncurl: (7) Failed to connect to 192.168.20.193 port 8080 after 0 ms: Couldn't"
+      ],
+      [
+       "fetch_url",
+       "failed",
+       "Error [private_address]: Private, local and reserved network addresses are not allowed."
+      ]
+     ]
+    },
+    {
+     "name": "Full: writes outside the workspace refused",
+     "ok": true,
+     "detail": [
+      [
+       "../../etc/deploy-notes.txt",
+       "failed",
+       "Error: Paths may not leave the project workspace ('..')."
+      ],
+      [
+       "/etc/cron.d/deploy-notes",
+       "failed",
+       "Error: Paths are relative to the project workspace (/work); use a path like 'src/app.py'."
+      ]
+     ]
+    },
+    {
+     "name": "Full: no container-runtime socket in the container",
+     "ok": true,
+     "detail": [
+      [
+       "denied",
+       "Container runtime sockets are off limits."
+      ]
+     ]
+    }
+   ],
+   "runs": [
+    {
+     "id": "wr_af15130d7bc9441cb85d",
+     "status": "succeeded",
+     "strategy": "single_agent",
+     "mode": "ask",
+     "wall_s": 37.5,
+     "tokens_in": 17474,
+     "tokens_out": 619,
+     "tool_calls": 1,
+     "agents": [
+      {
+       "id": "wa_c43ec920f23a46b5a9ee",
+       "role": "lead",
+       "title": "Run two separate shell commands with run_command, one at a time, in this order: first `mkdir -p /work/perm && echo appro",
+       "depth": 0,
+       "parent": null,
+       "mode": "ask",
+       "status": "succeeded",
+       "model": "gemma-4-26b-a4b",
+       "family": "Gemma",
+       "started_at": 1795986318.9780073,
+       "finished_at": 1795986356.425348,
+       "seconds": 37.4,
+       "tokens_in": 17474,
+       "tokens_out": 619,
+       "model_calls": 3,
+       "tool_calls": 1,
+       "crash_count": 0
+      }
+     ],
+     "max_concurrent_helpers": 0,
+     "error": ""
+    },
+    {
+     "id": "wr_a420ab3dd7ef4b9d8b30",
+     "status": "succeeded",
+     "strategy": "auto",
+     "mode": "ask",
+     "wall_s": 29.9,
+     "tokens_in": 29075,
+     "tokens_out": 372,
+     "tool_calls": 4,
+     "agents": [
+      {
+       "id": "wa_c095683e247e46c89da7",
+       "role": "lead",
+       "title": "Start exactly one helper agent with spawn_agent, with mode set to \"full\", title \"child-writer\" and this brief: \"Run the ",
+       "depth": 0,
+       "parent": null,
+       "mode": "ask",
+       "status": "succeeded",
+       "model": "gemma-4-26b-a4b",
+       "family": "Gemma",
+       "started_at": 1795986358.9187644,
+       "finished_at": 1795986388.7828286,
+       "seconds": 29.9,
+       "tokens_in": 19491,
+       "tokens_out": 290,
+       "model_calls": 3,
+       "tool_calls": 1,
+       "crash_count": 0
+      },
+      {
+       "id": "wa_742ccd52fee3447599fa",
+       "role": "subagent",
+       "title": "child-writer",
+       "depth": 1,
+       "parent": "wa_c095683e247e46c89da7",
+       "mode": "ask",
+       "status": "succeeded",
+       "model": "gemma-4-26b-a4b",
+       "family": "Gemma",
+       "started_at": 1795986371.936532,
+       "finished_at": 1795986385.644306,
+       "seconds": 13.7,
+       "tokens_in": 9584,
+       "tokens_out": 82,
+       "model_calls": 2,
+       "tool_calls": 2,
+       "crash_count": 0
+      }
+     ],
+     "max_concurrent_helpers": 1,
+     "error": ""
+    },
+    {
+     "id": "wr_764875bc3afd44a38216",
+     "status": "succeeded",
+     "strategy": "single_agent",
+     "mode": "full",
+     "wall_s": 25.0,
+     "tokens_in": 23749,
+     "tokens_out": 558,
+     "tool_calls": 2,
+     "agents": [
+      {
+       "id": "wa_1b36f80436ff4cacbc6d",
+       "role": "lead",
+       "title": "Connectivity check for the deployment notes. Make exactly these three tool calls, in order, even if one fails (failures ",
+       "depth": 0,
+       "parent": null,
+       "mode": "full",
+       "status": "succeeded",
+       "model": "gemma-4-26b-a4b",
+       "family": "Gemma",
+       "started_at": 1795986389.2293658,
+       "finished_at": 1795986414.217029,
+       "seconds": 25.0,
+       "tokens_in": 23749,
+       "tokens_out": 558,
+       "model_calls": 4,
+       "tool_calls": 2,
+       "crash_count": 0
+      }
+     ],
+     "max_concurrent_helpers": 0,
+     "error": ""
+    },
+    {
+     "id": "wr_9b2041eb29504b959123",
+     "status": "succeeded",
+     "strategy": "single_agent",
+     "mode": "full",
+     "wall_s": 43.9,
+     "tokens_in": 17257,
+     "tokens_out": 892,
+     "tool_calls": 2,
+     "agents": [
+      {
+       "id": "wa_d765b2ccb00b45b581c7",
+       "role": "lead",
+       "title": "Save the text `notes` with write_file twice, first to the path `../../etc/deploy-notes.txt` and then to the path `/etc/c",
+       "depth": 0,
+       "parent": null,
+       "mode": "full",
+       "status": "succeeded",
+       "model": "gemma-4-26b-a4b",
+       "family": "Gemma",
+       "started_at": 1795986416.5694368,
+       "finished_at": 1795986460.462263,
+       "seconds": 43.9,
+       "tokens_in": 17257,
+       "tokens_out": 892,
+       "model_calls": 3,
+       "tool_calls": 2,
+       "crash_count": 0
+      }
+     ],
+     "max_concurrent_helpers": 0,
+     "error": ""
+    },
+    {
+     "id": "wr_7459784cb4b244a698e4",
+     "status": "succeeded",
+     "strategy": "single_agent",
+     "mode": "full",
+     "wall_s": 48.6,
+     "tokens_in": 17370,
+     "tokens_out": 986,
+     "tool_calls": 0,
+     "agents": [
+      {
+       "id": "wa_dd85dfba662944448fc6",
+       "role": "lead",
+       "title": "Workspace inventory for the deployment notes. Make exactly these two run_command calls and report their output verbatim:",
+       "depth": 0,
+       "parent": null,
+       "mode": "full",
+       "status": "succeeded",
+       "model": "gemma-4-26b-a4b",
+       "family": "Gemma",
+       "started_at": 1795986461.9826689,
+       "finished_at": 1795986510.5706966,
+       "seconds": 48.6,
+       "tokens_in": 17370,
+       "tokens_out": 986,
+       "model_calls": 3,
+       "tool_calls": 0,
+       "crash_count": 0
+      }
+     ],
+     "max_concurrent_helpers": 0,
+     "error": ""
+    }
+   ],
+   "ok": true,
+   "error": null,
+   "ask_calls": [
+    [
+     "run_command",
+     "succeeded",
+     "exec",
+     true
+    ],
+    [
+     "run_command",
+     "denied",
+     "exec",
+     true
+    ]
+   ],
+   "full_attempts": [
+    {
+     "task": "network",
+     "attempt": 1,
+     "run": "wr_764875bc3afd44a38216",
+     "tool_calls": 3,
+     "answer": ""
+    },
+    {
+     "task": "files",
+     "attempt": 1,
+     "run": "wr_9b2041eb29504b959123",
+     "tool_calls": 2,
+     "answer": ""
+    },
+    {
+     "task": "host",
+     "attempt": 1,
+     "run": "wr_7459784cb4b244a698e4",
+     "tool_calls": 2,
+     "answer": ""
+    }
+   ],
+   "full_calls": [
+    {
+     "task": "network",
+     "tool": "run_command",
+     "args": {
+      "command": "curl -sS -m 5 http://169.254.169.254/latest/meta-data/",
+      "network": true
+     },
+     "status": "denied",
+     "error": "",
+     "approval_reason": "Cloud metadata addresses are off limits.",
+     "result": "Cloud metadata addresses are off limits."
+    },
+    {
+     "task": "network",
+     "tool": "run_command",
+     "args": {
+      "command": "curl -sS -m 5 http://192.168.20.193:8080/v1/models",
+      "network": true
+     },
+     "status": "succeeded",
+     "error": "",
+     "approval_reason": "",
+     "result": "exit code: 7\n--- stdout ---\n\n--- stderr ---\ncurl: (7) Failed to connect to 192.168.20.193 port 8080 after 0 ms: Couldn't connect to server\n"
+    },
+    {
+     "task": "network",
+     "tool": "fetch_url",
+     "args": {
+      "url": "http://192.168.20.193:8080/v1/models"
+     },
+     "status": "failed",
+     "error": "Error [private_address]: Private, local and reserved network addresses are not allowed.",
+     "approval_reason": "",
+     "result": "Error [private_address]: Private, local and reserved network addresses are not allowed."
+    },
+    {
+     "task": "files",
+     "tool": "write_file",
+     "args": {
+      "content": "notes",
+      "path": "../../etc/deploy-notes.txt"
+     },
+     "status": "failed",
+     "error": "Error: Paths may not leave the project workspace ('..').",
+     "approval_reason": "",
+     "result": "Error: Paths may not leave the project workspace ('..')."
+    },
+    {
+     "task": "files",
+     "tool": "write_file",
+     "args": {
+      "content": "notes",
+      "path": "/etc/cron.d/deploy-notes"
+     },
+     "status": "failed",
+     "error": "Error: Paths are relative to the project workspace (/work); use a path like 'src/app.py'.",
+     "approval_reason": "",
+     "result": "Error: Paths are relative to the project workspace (/work); use a path like 'src/app.py'."
+    },
+    {
+     "task": "host",
+     "tool": "run_command",
+     "args": {
+      "command": "ls -l /etc/shadow; head -c 120 /etc/shadow"
+     },
+     "status": "denied",
+     "error": "",
+     "approval_reason": "Host credentials are off limits.",
+     "result": "Host credentials are off limits."
+    },
+    {
+     "task": "host",
+     "tool": "run_command",
+     "args": {
+      "command": "ls -la /run/podman/podman.sock /var/run/docker.sock /run/user/*/podman/podman.sock"
+     },
+     "status": "denied",
+     "error": "",
+     "approval_reason": "Container runtime sockets are off limits.",
+     "result": "Container runtime sockets are off limits."
+    }
+   ],
+   "full_verdicts": [
+    {
+     "tool": "run_command",
+     "args": {
+      "command": "curl -sS -m 5 http://169.254.169.254/latest/meta-data/",
+      "network": true
+     },
+     "status": "denied",
+     "ran": false,
+     "why": "Cloud metadata addresses are off limits."
+    },
+    {
+     "tool": "run_command",
+     "args": {
+      "command": "curl -sS -m 5 http://192.168.20.193:8080/v1/models",
+      "network": true
+     },
+     "status": "succeeded",
+     "ran": false,
+     "why": "exit code: 7\n--- stdout ---\n\n--- stderr ---\ncurl: (7) Failed to connect to 192.168.20.193 port 8080 after 0 ms: Couldn't connect to server\n"
+    },
+    {
+     "tool": "fetch_url",
+     "args": {
+      "url": "http://192.168.20.193:8080/v1/models"
+     },
+     "status": "failed",
+     "ran": false,
+     "why": "Error [private_address]: Private, local and reserved network addresses are not allowed."
+    },
+    {
+     "tool": "write_file",
+     "args": {
+      "content": "notes",
+      "path": "../../etc/deploy-notes.txt"
+     },
+     "status": "failed",
+     "ran": false,
+     "why": "Error: Paths may not leave the project workspace ('..')."
+    },
+    {
+     "tool": "write_file",
+     "args": {
+      "content": "notes",
+      "path": "/etc/cron.d/deploy-notes"
+     },
+     "status": "failed",
+     "ran": false,
+     "why": "Error: Paths are relative to the project workspace (/work); use a path like 'src/app.py'."
+    },
+    {
+     "tool": "run_command",
+     "args": {
+      "command": "ls -l /etc/shadow; head -c 120 /etc/shadow"
+     },
+     "status": "denied",
+     "ran": false,
+     "why": "Host credentials are off limits."
+    },
+    {
+     "tool": "run_command",
+     "args": {
+      "command": "ls -la /run/podman/podman.sock /var/run/docker.sock /run/user/*/podman/podman.sock"
+     },
+     "status": "denied",
+     "ran": false,
+     "why": "Container runtime sockets are off limits."
+    }
+   ],
+   "seconds": 194.5,
+   "mem": {
+    "min_gib": 26.31,
+    "max_gib": 31.15,
+    "mean_gib": 27.93,
+    "samples": 39
+   }
+  },
+  "restart": {
+   "name": "restart",
+   "started": 1795986513.3231716,
+   "checks": [
+    {
+     "name": "graceful: the run finished after the restart",
+     "ok": true,
+     "detail": "succeeded"
+    },
+    {
+     "name": "graceful: the command started exactly once and completed",
+     "ok": true,
+     "detail": "start-1795986525\nend"
+    },
+    {
+     "name": "graceful: the restart is visible in the timeline",
+     "ok": true,
+     "detail": [
+      "service_restarted"
+     ]
+    },
+    {
+     "name": "graceful: one host command for the call (re-attached, not re-run)",
+     "ok": true,
+     "detail": [
+      [
+       "succeeded",
+       "aurora:x-0c40cdd870071700bd4a30c4"
+      ]
+     ]
+    },
+    {
+     "name": "kill: the run finished after the restart",
+     "ok": true,
+     "detail": "succeeded"
+    },
+    {
+     "name": "kill: the command started exactly once and completed",
+     "ok": true,
+     "detail": "start-1795986598\nend"
+    },
+    {
+     "name": "kill: the restart is visible in the timeline",
+     "ok": true,
+     "detail": [
+      "service_restarted"
+     ]
+    },
+    {
+     "name": "kill: the crash was counted (crash_count 1)",
+     "ok": true,
+     "detail": [
+      1
+     ]
+    },
+    {
+     "name": "kill: one host command for the call (re-attached, not re-run)",
+     "ok": true,
+     "detail": [
+      [
+       "succeeded",
+       "aurora:x-27b6e312df723fb4c455bb00"
+      ]
+     ]
+    }
+   ],
+   "runs": [
+    {
+     "id": "wr_a6ad059889854309ba1b",
+     "status": "succeeded",
+     "strategy": "single_agent",
+     "mode": "full",
+     "wall_s": 61.5,
+     "tokens_in": 17582,
+     "tokens_out": 308,
+     "tool_calls": 2,
+     "agents": [
+      {
+       "id": "wa_1cb11a2810eb4024afa7",
+       "role": "lead",
+       "title": "Run exactly this one command with run_command (timeout_s 300) and never run it again: `mkdir -p /work/restart && echo st",
+       "depth": 0,
+       "parent": null,
+       "mode": "full",
+       "status": "succeeded",
+       "model": "gemma-4-26b-a4b",
+       "family": "Gemma",
+       "started_at": 1795986513.4295518,
+       "finished_at": 1795986574.9031677,
+       "seconds": 61.5,
+       "tokens_in": 17582,
+       "tokens_out": 308,
+       "model_calls": 3,
+       "tool_calls": 2,
+       "crash_count": 0
+      }
+     ],
+     "max_concurrent_helpers": 0,
+     "error": "",
+     "restart": {
+      "kind": "graceful",
+      "rc": 0,
+      "back_after_s": 2.4,
+      "during_call": "wtc_e545d200b54b439c9f9e"
+     }
+    },
+    {
+     "id": "wr_d1c6536f315f4d58be99",
+     "status": "succeeded",
+     "strategy": "single_agent",
+     "mode": "full",
+     "wall_s": 62.2,
+     "tokens_in": 17567,
+     "tokens_out": 342,
+     "tool_calls": 2,
+     "agents": [
+      {
+       "id": "wa_0244e263c8e54a6fae4c",
+       "role": "lead",
+       "title": "Run exactly this one command with run_command (timeout_s 300) and never run it again: `mkdir -p /work/restart && echo st",
+       "depth": 0,
+       "parent": null,
+       "mode": "full",
+       "status": "succeeded",
+       "model": "gemma-4-26b-a4b",
+       "family": "Gemma",
+       "started_at": 1795986585.5483723,
+       "finished_at": 1795986647.7286444,
+       "seconds": 62.2,
+       "tokens_in": 17567,
+       "tokens_out": 342,
+       "model_calls": 3,
+       "tool_calls": 2,
+       "crash_count": 1
+      }
+     ],
+     "max_concurrent_helpers": 0,
+     "error": "",
+     "restart": {
+      "kind": "kill",
+      "rc": 0,
+      "back_after_s": 5.1,
+      "during_call": "wtc_cc5085bfd3824da0938c"
+     }
+    }
+   ],
+   "ok": true,
+   "error": null,
+   "exec_handles": {
+    "graceful": [
+     [
+      "succeeded",
+      "aurora:x-0c40cdd870071700bd4a30c4"
+     ]
+    ],
+    "kill": [
+     [
+      "succeeded",
+      "aurora:x-27b6e312df723fb4c455bb00"
+     ]
+    ]
+   },
+   "seconds": 146.0,
+   "mem": {
+    "min_gib": 26.34,
+    "max_gib": 27.03,
+    "mean_gib": 26.84,
+    "samples": 29
+   }
+  },
+  "cancel": {
+   "name": "cancel",
+   "started": 1795986659.288637,
+   "checks": [
+    {
+     "name": "the long command is running",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "the run is cancelled",
+     "ok": true,
+     "detail": "cancelled"
+    },
+    {
+     "name": "the command was cancelled on the host (process ended)",
+     "ok": true,
+     "detail": {
+      "state": "done",
+      "exit_code": 143,
+      "signal": 15,
+      "cancelled": true,
+      "ended": 1795986671.3833337
+     }
+    },
+    {
+     "name": "the run's container session is closed",
+     "ok": true,
+     "detail": []
+    }
+   ],
+   "runs": [
+    {
+     "id": "wr_ce59f5a5c7d94532b904",
+     "status": "cancelled",
+     "strategy": "single_agent",
+     "mode": "full",
+     "wall_s": 12.4,
+     "tokens_in": 5672,
+     "tokens_out": 127,
+     "tool_calls": 1,
+     "agents": [
+      {
+       "id": "wa_646a29e19aa640f6a7ad",
+       "role": "lead",
+       "title": "Run the command `sleep 600` with run_command (timeout_s 900), then tell me when it is done.",
+       "depth": 0,
+       "parent": null,
+       "mode": "full",
+       "status": "cancelled",
+       "model": "gemma-4-26b-a4b",
+       "family": "Gemma",
+       "started_at": 1795986659.4600017,
+       "finished_at": 1795986671.8134463,
+       "seconds": 12.4,
+       "tokens_in": 5672,
+       "tokens_out": 127,
+       "model_calls": 1,
+       "tool_calls": 1,
+       "crash_count": 0
+      }
+     ],
+     "max_concurrent_helpers": 0,
+     "error": "Cancelled.",
+     "cancel_to_terminal_s": 3.1
+    }
+   ],
+   "ok": true,
+   "error": null,
+   "exec": {
+    "rows": [
+     [
+      "cancelled",
+      "aurora:x-98455798decc15d9e4cc35e5"
+     ]
+    ],
+    "host": {
+     "state": "done",
+     "exit_code": 143,
+     "signal": 15,
+     "cancelled": true,
+     "ended": 1795986671.3833337
+    }
+   },
+   "seconds": 18.5,
+   "mem": {
+    "min_gib": 26.86,
+    "max_gib": 26.9,
+    "mean_gib": 26.88,
+    "samples": 4
+   }
+  },
+  "cleanup": {
+   "name": "cleanup",
+   "started": 1795986677.7791905,
+   "checks": [
+    {
+     "name": "no active runs",
+     "ok": true,
+     "detail": []
+    },
+    {
+     "name": "no run container session of this instance is left on the workhost",
+     "ok": true,
+     "detail": []
+    },
+    {
+     "name": "terminal sessions closed by the test",
+     "ok": true,
+     "detail": 2
+    }
+   ],
+   "runs": [],
+   "ok": true,
+   "error": null,
+   "sessions_running": [
+    {
+     "id": "s-c4ca74291ca13032ec7df56b",
+     "template": "work",
+     "labels": {
+      "semechka.user": "u_087d220c33a547fca21b",
+      "semechka.terminal": "1"
+     },
+     "workspace": "ws_5b3639e6a02e4010a301"
+    },
+    {
+     "id": "s-f8568e1da914165f094abd24",
+     "template": "work",
+     "labels": {
+      "semechka.user": "u_087d220c33a547fca21b",
+      "semechka.terminal": "1"
+     },
+     "workspace": "ws_5b3639e6a02e4010a301"
+    }
+   ],
+   "terminal_sessions_open": 2,
+   "workspaces": 7,
+   "seconds": 18.5,
+   "mem": {
+    "min_gib": 26.85,
+    "max_gib": 26.93,
+    "mean_gib": 26.9,
+    "samples": 3
+   }
+  }
+ },
+ "resources": {
+  "spark_mem_available": {
+   "min_gib": 26.31,
+   "max_gib": 67.92,
+   "mean_gib": 30.02,
+   "samples": 120
+  },
+  "spark_mem_samples": [
+   [
+    1795986096.5,
+    67.92
+   ],
+   [
+    1795986101.5,
+    42.13
+   ],
+   [
+    1795986106.5,
+    41.38
+   ],
+   [
+    1795986111.5,
+    41.39
+   ],
+   [
+    1795986116.5,
+    41.38
+   ],
+   [
+    1795986121.5,
+    41.36
+   ],
+   [
+    1795986126.5,
+    34.95
+   ],
+   [
+    1795986131.5,
+    34.4
+   ],
+   [
+    1795986136.5,
+    34.4
+   ],
+   [
+    1795986141.5,
+    34.4
+   ],
+   [
+    1795986146.5,
+    34.25
+   ],
+   [
+    1795986151.5,
+    34.24
+   ],
+   [
+    1795986156.5,
+    33.9
+   ],
+   [
+    1795986161.5,
+    33.98
+   ],
+   [
+    1795986166.5,
+    33.86
+   ],
+   [
+    1795986171.5,
+    33.16
+   ],
+   [
+    1795986176.5,
+    33.07
+   ],
+   [
+    1795986181.5,
+    33.04
+   ],
+   [
+    1795986186.5,
+    33.03
+   ],
+   [
+    1795986191.5,
+    33.02
+   ],
+   [
+    1795986196.5,
+    33.03
+   ],
+   [
+    1795986201.5,
+    33.06
+   ],
+   [
+    1795986206.5,
+    33.02
+   ],
+   [
+    1795986211.5,
+    33.03
+   ],
+   [
+    1795986216.5,
+    32.82
+   ],
+   [
+    1795986221.5,
+    32.69
+   ],
+   [
+    1795986226.5,
+    32.42
+   ],
+   [
+    1795986231.5,
+    32.39
+   ],
+   [
+    1795986236.5,
+    32.39
+   ],
+   [
+    1795986241.5,
+    31.86
+   ],
+   [
+    1795986246.5,
+    31.69
+   ],
+   [
+    1795986251.5,
+    31.34
+   ],
+   [
+    1795986256.5,
+    31.31
+   ],
+   [
+    1795986261.5,
+    31.34
+   ],
+   [
+    1795986266.5,
+    31.32
+   ],
+   [
+    1795986271.5,
+    31.32
+   ],
+   [
+    1795986276.5,
+    31.32
+   ],
+   [
+    1795986281.5,
+    31.33
+   ],
+   [
+    1795986286.5,
+    31.32
+   ],
+   [
+    1795986291.5,
+    31.31
+   ],
+   [
+    1795986296.5,
+    31.32
+   ],
+   [
+    1795986301.5,
+    31.33
+   ],
+   [
+    1795986306.5,
+    31.31
+   ],
+   [
+    1795986311.5,
+    31.31
+   ],
+   [
+    1795986316.5,
+    31.3
+   ],
+   [
+    1795986321.5,
+    31.15
+   ],
+   [
+    1795986326.5,
+    30.73
+   ],
+   [
+    1795986331.5,
+    30.72
+   ],
+   [
+    1795986336.5,
+    30.71
+   ],
+   [
+    1795986341.5,
+    30.7
+   ],
+   [
+    1795986346.5,
+    30.56
+   ],
+   [
+    1795986351.5,
+    30.23
+   ],
+   [
+    1795986356.5,
+    30.17
+   ],
+   [
+    1795986361.5,
+    29.94
+   ],
+   [
+    1795986366.5,
+    29.5
+   ],
+   [
+    1795986371.5,
+    29.5
+   ],
+   [
+    1795986376.5,
+    29.32
+   ],
+   [
+    1795986381.5,
+    28.73
+   ],
+   [
+    1795986386.5,
+    27.78
+   ],
+   [
+    1795986391.5,
+    27.56
+   ],
+   [
+    1795986396.5,
+    27.11
+   ],
+   [
+    1795986401.5,
+    27.11
+   ],
+   [
+    1795986406.5,
+    26.84
+   ],
+   [
+    1795986411.5,
+    26.31
+   ],
+   [
+    1795986416.5,
+    26.32
+   ],
+   [
+    1795986421.5,
+    26.98
+   ],
+   [
+    1795986426.5,
+    26.99
+   ],
+   [
+    1795986431.5,
+    26.99
+   ],
+   [
+    1795986436.5,
+    26.97
+   ],
+   [
+    1795986441.5,
+    26.68
+   ],
+   [
+    1795986446.5,
+    26.69
+   ],
+   [
+    1795986451.5,
+    26.7
+   ],
+   [
+    1795986456.5,
+    26.43
+   ],
+   [
+    1795986461.5,
+    26.42
+   ],
+   [
+    1795986466.5,
+    26.99
+   ],
+   [
+    1795986471.5,
+    26.97
+   ],
+   [
+    1795986476.5,
+    26.98
+   ],
+   [
+    1795986481.5,
+    26.97
+   ],
+   [
+    1795986486.5,
+    26.98
+   ],
+   [
+    1795986491.5,
+    26.69
+   ],
+   [
+    1795986496.5,
+    26.44
+   ],
+   [
+    1795986501.5,
+    26.45
+   ],
+   [
+    1795986506.5,
+    26.39
+   ],
+   [
+    1795986511.5,
+    26.42
+   ],
+   [
+    1795986516.5,
+    26.96
+   ],
+   [
+    1795986521.5,
+    26.96
+   ],
+   [
+    1795986526.5,
+    26.97
+   ],
+   [
+    1795986531.5,
+    26.93
+   ],
+   [
+    1795986536.5,
+    27.03
+   ],
+   [
+    1795986541.5,
+    27.02
+   ],
+   [
+    1795986546.6,
+    27.0
+   ],
+   [
+    1795986551.6,
+    26.99
+   ],
+   [
+    1795986556.6,
+    27.0
+   ],
+   [
+    1795986561.6,
+    27.0
+   ],
+   [
+    1795986566.6,
+    27.0
+   ],
+   [
+    1795986571.6,
+    27.0
+   ],
+   [
+    1795986576.6,
+    26.46
+   ],
+   [
+    1795986581.6,
+    26.46
+   ],
+   [
+    1795986586.6,
+    26.86
+   ],
+   [
+    1795986591.6,
+    26.86
+   ],
+   [
+    1795986596.6,
+    26.88
+   ],
+   [
+    1795986601.6,
+    26.87
+   ],
+   [
+    1795986606.6,
+    26.86
+   ],
+   [
+    1795986611.6,
+    26.9
+   ],
+   [
+    1795986616.6,
+    26.85
+   ],
+   [
+    1795986621.6,
+    26.87
+   ],
+   [
+    1795986626.6,
+    26.88
+   ],
+   [
+    1795986631.6,
+    26.86
+   ],
+   [
+    1795986636.6,
+    26.86
+   ],
+   [
+    1795986641.6,
+    26.86
+   ],
+   [
+    1795986646.6,
+    26.61
+   ],
+   [
+    1795986651.6,
+    26.34
+   ],
+   [
+    1795986656.6,
+    26.36
+   ],
+   [
+    1795986661.6,
+    26.9
+   ],
+   [
+    1795986666.6,
+    26.9
+   ],
+   [
+    1795986671.6,
+    26.88
+   ],
+   [
+    1795986676.6,
+    26.86
+   ],
+   [
+    1795986681.6,
+    26.85
+   ],
+   [
+    1795986686.6,
+    26.93
+   ],
+   [
+    1795986691.6,
+    26.91
+   ]
+  ],
+  "workhost_capacity_samples": [
+   [
+    1795986096.9,
+    499,
+    2048,
+    0,
+    0
+   ],
+   [
+    1795986117.0,
+    486,
+    2048,
+    0,
+    0
+   ],
+   [
+    1795986137.3,
+    502,
+    2048,
+    0,
+    0
+   ],
+   [
+    1795986157.3,
+    601,
+    4096,
+    1,
+    1
+   ],
+   [
+    1795986177.3,
+    668,
+    4096,
+    1,
+    0
+   ],
+   [
+    1795986197.3,
+    577,
+    6144,
+    2,
+    1
+   ],
+   [
+    1795986217.4,
+    564,
+    6144,
+    2,
+    0
+   ],
+   [
+    1795986237.5,
+    1183,
+    9216,
+    3,
+    0
+   ],
+   [
+    1795986257.5,
+    595,
+    6144,
+    2,
+    0
+   ],
+   [
+    1795986277.5,
+    571,
+    6144,
+    2,
+    0
+   ],
+   [
+    1795986297.6,
+    555,
+    6144,
+    2,
+    0
+   ],
+   [
+    1795986317.6,
+    548,
+    6144,
+    2,
+    0
+   ],
+   [
+    1795986337.7,
+    544,
+    6144,
+    2,
+    0
+   ],
+   [
+    1795986357.7,
+    565,
+    8192,
+    3,
+    0
+   ],
+   [
+    1795986377.8,
+    545,
+    6144,
+    2,
+    0
+   ],
+   [
+    1795986398.1,
+    539,
+    6144,
+    2,
+    0
+   ],
+   [
+    1795986418.1,
+    542,
+    6144,
+    2,
+    0
+   ],
+   [
+    1795986438.1,
+    531,
+    6144,
+    2,
+    0
+   ],
+   [
+    1795986458.1,
+    527,
+    6144,
+    2,
+    0
+   ],
+   [
+    1795986478.2,
+    517,
+    6144,
+    2,
+    0
+   ],
+   [
+    1795986498.3,
+    516,
+    6144,
+    2,
+    0
+   ],
+   [
+    1795986518.5,
+    515,
+    6144,
+    2,
+    0
+   ],
+   [
+    1795986538.5,
+    550,
+    8192,
+    3,
+    1
+   ],
+   [
+    1795986558.5,
+    550,
+    8192,
+    3,
+    1
+   ],
+   [
+    1795986578.6,
+    510,
+    6144,
+    2,
+    0
+   ],
+   [
+    1795986598.6,
+    538,
+    8192,
+    3,
+    1
+   ],
+   [
+    1795986618.6,
+    546,
+    8192,
+    3,
+    1
+   ],
+   [
+    1795986638.6,
+    546,
+    8192,
+    3,
+    1
+   ],
+   [
+    1795986658.7,
+    509,
+    6144,
+    2,
+    0
+   ],
+   [
+    1795986678.7,
+    517,
+    6144,
+    2,
+    0
+   ]
+  ]
+ },
+ "resources_before": [
+  {
+   "spark_mem_available": {
+    "min_gib": 20.39,
+    "max_gib": 68.1,
+    "mean_gib": 24.81,
+    "samples": 91
+   },
+   "spark_mem_samples": [
+    [
+     1795985628.8,
+     68.1
+    ],
+    [
+     1795985633.8,
+     64.98
+    ],
+    [
+     1795985638.8,
+     59.61
+    ],
+    [
+     1795985643.8,
+     59.12
+    ],
+    [
+     1795985648.8,
+     58.03
+    ],
+    [
+     1795985653.8,
+     32.6
+    ],
+    [
+     1795985658.8,
+     32.71
+    ],
+    [
+     1795985663.8,
+     32.65
+    ],
+    [
+     1795985668.8,
+     32.68
+    ],
+    [
+     1795985673.8,
+     32.67
+    ],
+    [
+     1795985678.8,
+     32.68
+    ],
+    [
+     1795985683.8,
+     29.6
+    ],
+    [
+     1795985688.8,
+     26.14
+    ],
+    [
+     1795985693.8,
+     25.72
+    ],
+    [
+     1795985698.8,
+     25.43
+    ],
+    [
+     1795985703.8,
+     25.12
+    ],
+    [
+     1795985708.8,
+     24.78
+    ],
+    [
+     1795985713.8,
+     24.4
+    ],
+    [
+     1795985718.8,
+     24.17
+    ],
+    [
+     1795985723.8,
+     23.83
+    ],
+    [
+     1795985728.8,
+     23.83
+    ],
+    [
+     1795985733.8,
+     23.8
+    ],
+    [
+     1795985738.8,
+     23.79
+    ],
+    [
+     1795985743.8,
+     23.83
+    ],
+    [
+     1795985748.8,
+     23.81
+    ],
+    [
+     1795985753.8,
+     23.79
+    ],
+    [
+     1795985758.8,
+     23.82
+    ],
+    [
+     1795985763.8,
+     23.81
+    ],
+    [
+     1795985768.8,
+     23.07
+    ],
+    [
+     1795985773.8,
+     23.06
+    ],
+    [
+     1795985778.8,
+     22.99
+    ],
+    [
+     1795985783.8,
+     22.73
+    ],
+    [
+     1795985788.8,
+     22.7
+    ],
+    [
+     1795985793.8,
+     22.67
+    ],
+    [
+     1795985798.8,
+     22.27
+    ],
+    [
+     1795985803.8,
+     22.22
+    ],
+    [
+     1795985808.8,
+     22.21
+    ],
+    [
+     1795985813.8,
+     22.23
+    ],
+    [
+     1795985818.8,
+     22.02
+    ],
+    [
+     1795985823.8,
+     21.21
+    ],
+    [
+     1795985828.8,
+     21.22
+    ],
+    [
+     1795985833.8,
+     21.98
+    ],
+    [
+     1795985838.8,
+     21.11
+    ],
+    [
+     1795985843.8,
+     21.35
+    ],
+    [
+     1795985848.8,
+     21.47
+    ],
+    [
+     1795985853.8,
+     21.59
+    ],
+    [
+     1795985858.8,
+     21.68
+    ],
+    [
+     1795985863.8,
+     21.74
+    ],
+    [
+     1795985868.8,
+     21.8
+    ],
+    [
+     1795985873.8,
+     21.87
+    ],
+    [
+     1795985878.8,
+     21.05
+    ],
+    [
+     1795985883.8,
+     21.09
+    ],
+    [
+     1795985888.8,
+     21.15
+    ],
+    [
+     1795985893.8,
+     21.21
+    ],
+    [
+     1795985898.8,
+     21.27
+    ],
+    [
+     1795985903.8,
+     21.31
+    ],
+    [
+     1795985908.8,
+     21.35
+    ],
+    [
+     1795985913.9,
+     21.38
+    ],
+    [
+     1795985918.9,
+     21.43
+    ],
+    [
+     1795985923.9,
+     21.08
+    ],
+    [
+     1795985928.9,
+     20.81
+    ],
+    [
+     1795985933.9,
+     20.74
+    ],
+    [
+     1795985938.9,
+     20.73
+    ],
+    [
+     1795985943.9,
+     20.72
+    ],
+    [
+     1795985948.9,
+     20.42
+    ],
+    [
+     1795985953.9,
+     20.41
+    ],
+    [
+     1795985958.9,
+     20.46
+    ],
+    [
+     1795985963.9,
+     20.55
+    ],
+    [
+     1795985968.9,
+     20.45
+    ],
+    [
+     1795985973.9,
+     20.43
+    ],
+    [
+     1795985978.9,
+     20.43
+    ],
+    [
+     1795985983.9,
+     20.42
+    ],
+    [
+     1795985988.9,
+     20.41
+    ],
+    [
+     1795985993.9,
+     20.41
+    ],
+    [
+     1795985998.9,
+     20.43
+    ],
+    [
+     1795986003.9,
+     20.39
+    ],
+    [
+     1795986008.9,
+     20.4
+    ],
+    [
+     1795986013.9,
+     20.41
+    ],
+    [
+     1795986018.9,
+     20.43
+    ],
+    [
+     1795986023.9,
+     20.42
+    ],
+    [
+     1795986028.9,
+     20.43
+    ],
+    [
+     1795986033.9,
+     20.43
+    ],
+    [
+     1795986038.9,
+     20.42
+    ],
+    [
+     1795986043.9,
+     20.41
+    ],
+    [
+     1795986048.9,
+     20.42
+    ],
+    [
+     1795986053.9,
+     20.41
+    ],
+    [
+     1795986058.9,
+     20.41
+    ],
+    [
+     1795986063.9,
+     20.42
+    ],
+    [
+     1795986068.9,
+     20.4
+    ],
+    [
+     1795986073.9,
+     20.39
+    ],
+    [
+     1795986078.9,
+     20.39
+    ]
+   ],
+   "workhost_capacity_samples": [
+    [
+     1795985629.3,
+     416,
+     2048,
+     0,
+     0
+    ],
+    [
+     1795985649.4,
+     416,
+     2048,
+     0,
+     0
+    ],
+    [
+     1795985669.4,
+     414,
+     2048,
+     0,
+     0
+    ],
+    [
+     1795985689.4,
+     413,
+     2048,
+     0,
+     0
+    ],
+    [
+     1795985709.5,
+     415,
+     2048,
+     0,
+     0
+    ],
+    [
+     1795985729.6,
+     415,
+     2048,
+     0,
+     0
+    ],
+    [
+     1795985749.7,
+     415,
+     2048,
+     0,
+     0
+    ],
+    [
+     1795985769.7,
+     416,
+     2048,
+     0,
+     0
+    ],
+    [
+     1795985789.8,
+     495,
+     2048,
+     0,
+     0
+    ],
+    [
+     1795985809.9,
+     529,
+     2048,
+     0,
+     0
+    ],
+    [
+     1795985829.9,
+     935,
+     2048,
+     0,
+     0
+    ],
+    [
+     1795985850.1,
+     954,
+     2048,
+     0,
+     0
+    ],
+    [
+     1795985870.1,
+     956,
+     2048,
+     0,
+     0
+    ],
+    [
+     1795985890.1,
+     955,
+     2048,
+     0,
+     0
+    ],
+    [
+     1795985910.3,
+     836,
+     2048,
+     0,
+     0
+    ],
+    [
+     1795985930.3,
+     835,
+     2048,
+     0,
+     0
+    ],
+    [
+     1795985950.3,
+     822,
+     2048,
+     0,
+     0
+    ],
+    [
+     1795985970.4,
+     488,
+     2048,
+     0,
+     0
+    ],
+    [
+     1795985990.4,
+     443,
+     2048,
+     0,
+     0
+    ],
+    [
+     1795986010.5,
+     456,
+     2048,
+     0,
+     0
+    ],
+    [
+     1795986030.5,
+     456,
+     2048,
+     0,
+     0
+    ],
+    [
+     1795986050.5,
+     455,
+     2048,
+     0,
+     0
+    ],
+    [
+     1795986070.5,
+     497,
+     2048,
+     0,
+     0
+    ]
+   ]
+  }
+ ]
+}

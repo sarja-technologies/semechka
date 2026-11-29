@@ -36,7 +36,7 @@ from sqlalchemy import select
 from .. import websafety as W
 from .. import sources as S
 from ..contracts import ExecUnavailable, SourceRef, ToolCtx, ToolResult, ToolSpec
-from ..models import WkExecSession, WorkFinding
+from ..models import WkExecSession, WkToolCall, WorkFinding
 from ..websafety import UrlRefused, check_url, envelope, prepare_untrusted, sha256_hex
 
 log = logging.getLogger("semechka.work.research")
@@ -258,6 +258,24 @@ def _page_markers(text: str) -> str:
 # web_search
 # ---------------------------------------------------------------------------------------------------------------------------
 
+SEARCH_STREAK_NUDGE = 3
+_READS = {"fetch_url", "read_pdf", "browser_extract", "browser_open", "browser_goto"}
+
+
+def _search_streak(s, agent_id: str) -> int:
+    """How many searches this agent ran since it last read a page (this call included). Live demo 2026-11-30: researchers
+    ran 12-16 searches in a row and read 1-2 pages, so a deep run had 4 sources after 35 minutes."""
+    tools = s.execute(select(WkToolCall.tool).where(WkToolCall.agent_id == agent_id)
+                      .order_by(WkToolCall.step_n.desc(), WkToolCall.idx.desc()).limit(30)).scalars()
+    n = 0
+    for tool in tools:
+        if tool in _READS:
+            break
+        if tool in ("web_search", "academic_search"):
+            n += 1
+    return n
+
+
 @_safe("web_search")
 async def _web_search(ctx: ToolCtx, a: dict) -> ToolResult:
     q = " ".join(str(a.get("q") or "").split())
@@ -308,6 +326,10 @@ async def _web_search(ctx: ToolCtx, a: dict) -> ToolResult:
     if not items:
         tail += "\nNo results. Try different words, a broader query, or another category."
     tail += "\nNothing is recorded as a source until you read a page with fetch_url, read_pdf or browser_extract."
+    streak = await _db(ctx, lambda s: _search_streak(s, ctx.agent_id))
+    if streak >= SEARCH_STREAK_NUDGE and items:
+        tail += (f"\n[Orchestrator] This is search {streak} in a row without reading a page. Search results are leads, not "
+                 "sources: open the 2-3 most relevant results above with fetch_url (or read_pdf) now, before searching again.")
     content = envelope(body, source=f"search:{q}", sha256=sha256_hex(body), reasons=reasons) + tail
     return ToolResult(content=content, summary=f"Searched the web for \"{q[:80]}\" ({len(items)} results)",
                       data={"query": q, "results": items, "engines_failed": failed, "degraded": degraded, **_notice(reasons)})

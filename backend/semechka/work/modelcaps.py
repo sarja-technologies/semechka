@@ -712,7 +712,12 @@ def choose(st, s, principal, role: str, *, prefs: dict, pool: list[str] | None =
         for i in infos:
             if explicit in (i.id, i.real_id) and ok(i):
                 return i
-    cands = [i for i in infos if ok(i)]
+    # Automatic choice stays within the catalogue's ENABLED models. A person holding models.use_all (owners, platform
+    # admins) may use a disabled model, but only by naming it: otherwise every router variant (--long, --max, ...) and
+    # every model the administrator switched off would be a candidate, and the router would load it next to the ones
+    # already resident (measured on the live test instance: 30 work-ready models for the owner, 4 enabled).
+    enabled = set(s.execute(select(Model.id).where(Model.enabled == True)).scalars())  # noqa: E712
+    cands = [i for i in infos if ok(i) and i.id in enabled]
     if not cands:
         return None
     in_run = [x for x in (prefs.get("in_run") or []) if isinstance(x, str)]

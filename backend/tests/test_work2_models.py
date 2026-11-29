@@ -436,6 +436,23 @@ def test_choose_caps_the_distinct_models_of_one_run(wapp, st):
     assert choose(st, "coding", need={"coding"}, prefs={"in_run": in_run, "max_models_per_run": 2}) == "qwen3.6-35b-a3b"
 
 
+def test_automatic_choice_never_picks_a_disabled_model_even_for_models_use_all(wapp, st):
+    """Live finding (w2live, 2026-11-30): the owner holds models.use_all, so Work listed every router variant; the automatic
+    orchestrator choice was a DISABLED --long profile, which the router would have loaded next to the base model."""
+    m = ids(st)
+    with st.db.session() as s:
+        s.get(Model, m["qwen3.6-35b-a3b--long"]).enabled = False
+        s.commit()
+    reset(st)
+    assert "qwen3.6-35b-a3b--long" in listing(st)                       # still listed (the owner may name it)
+    for role in ROLES:
+        assert choose(st, role) != "qwen3.6-35b-a3b--long"
+    assert choose(st, "orchestrator") == "qwen3.6-35b-a3b"
+    assert choose(st, "subagent", need={"ctx>=200000"}) is None          # the only model that fits is disabled
+    assert choose(st, "orchestrator", prefs={"orchestrator": "qwen3.6-35b-a3b--long"}) == "qwen3.6-35b-a3b--long"
+    assert not model_calls("load", "unload", "chat")
+
+
 # =========================================================================================================================
 # Scheduler: optional per-model cap
 # =========================================================================================================================
