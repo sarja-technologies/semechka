@@ -183,14 +183,19 @@ The differences this section used to list, and the ones the real backend showed 
   "database is locked (write queue timed out)". A lock-tracing wrapper showed the gate holder was a request's `get_db`
   session while the loop thread was blocked at `film_engine.py` `tick_once`. Both pumps now read first and only take the
   gate when there is work. The pattern is unchanged when films are active or media jobs are queued (see Not verified).
-  Before: 30 to 60 s stalls and failed fixtures in the Work browser suite, and "pump tick failed" / "media pump failed" /
-  "job pump iteration failed" lines in the 0.21.0 main e2e log. After: none in four runs.
-- **Two read-then-write transactions in shared code (`backends_svc.sync_models`, `routers/misc.save_image_asset`).** Both
-  read in a deferred transaction and then wrote (the upload after awaiting the file). SQLite fails such a write at once with "database is
-  locked" (the busy timeout does not apply) when another connection committed in between. In the main e2e suite this failed
-  the first-run wizard's `/api/setup/complete` once (`wizard.spec.ts`), and once a branding logo upload's audit entry
-  (`admin.spec.ts:215`, and then `smoke.spec.ts:4`, which saw the brand name that test never reverted). Both now take the write
-  lock first, on a worker thread, as `deps.abegin_write` does; neither waits for it on the event loop.
+  Before: 30 to 60 s stalls and failed fixtures in the Work browser suite; in the 0.21.0 logs, 5 pump failures and 10
+  "write queue timed out" in the main suite and 6 and 12 in the media suite. After: none in six main-suite, four Work-suite
+  and three media-suite runs. One more media run, made while the main suite ran on the same machine, had 8, all in media
+  uploads (`media_lib.ingest` waiting for the gate); the pumps had none.
+- **A read-then-write transaction in shared code (`routers/misc.save_image_asset`).** The image upload (branding logo,
+  model icons) read in a deferred transaction, awaited the file, then wrote its audit entry. SQLite fails such a write at
+  once with "database is locked" (the busy timeout does not apply) when another connection committed in between. It failed
+  `admin.spec.ts:215` once in the main e2e suite, and then `smoke.spec.ts:4`, which saw the brand name that test never
+  reverted. The upload now takes the write lock after the file is read, on a worker thread (`deps.abegin_write`).
+  The same pattern in `backends_svc.sync_models` failed the first-run wizard's `/api/setup/complete` once (see Evidence).
+  Taking the lock there too moved the failure to the caller's next read-then-write (the audit entry after
+  `POST /api/admin/backends/{id}/sync`, `outage.spec.ts`), so that change was reverted: the callers need the same treatment,
+  which is a change to setup and admin code beyond this workstream. It is left as it is at 0.21.0.
 - **Dev server for the browser suite.** `tests/work2_devserver.py --script web` runs `tests/work2_webscript.py`: the
   scripted run above, written so every screen has real content (a run in Ask mode with two approvals, files, a terminal
   command, a browser session, a chart and a report artifact). `--speed` scales it.
@@ -274,8 +279,9 @@ directory on the same machine.
 | `scripts/design-lint.sh` | rc 1, the same findings as 0.21.0 | rc 1 |
 | Work browser suite, real backend (`playwright.work2-real.config.ts`, 22 tests) | 22/22 (7.5 min); no "write queue timed out" | (it ran against a mock) |
 | Backend: `test_work2_status_gate`, `test_work2_engine`, `test_work2_devserver`, `test_work2_integration`, `test_film_orchestrator`, `test_video_queue` | 51 passed, 1 failed: baseline #1 (`test_vertical_slice_30s_film...`, ffmpeg "before EOF"; fails the same on 0.21.0) | |
-| Main e2e (`playwright.config.ts`) | MAINRESULT | 58 passed, 2 failed (`admin.spec.ts:95`, `auth.spec.ts:9`), 21 did not run |
-| Media e2e (`playwright.media.config.ts`) | MEDIARESULT | 117 passed, 9 failed, 73 did not run |
+| Backend: `test_work2_status_gate`, `test_security_hardening`, `test_settings_audit_ops`, `test_lifecycle`, `test_media_profiles`, `test_restart_sessions`, `test_media_chat` | 73 passed, 1 failed: baseline #8 (`/api/media/assets/{aid}/download` answers 422); the new `/status` route passes the anonymous-caller enumeration | |
+| Main e2e (`playwright.config.ts`, 81 tests) | 81/81 on the final tree, run alone. Earlier runs had one intermittent failure each (see below) | 58 passed, 2 failed (`admin.spec.ts:95`, `auth.spec.ts:9`), 21 did not run |
+| Media e2e (`playwright.media.config.ts`, 199 tests) | 120 passed, 8 failed, 4 skipped, 67 did not run. All 8 fail the same at 0.21.0; `admin-explorer.spec.ts:185`, failing at 0.21.0, passes | 117 passed, 9 failed, 73 did not run |
 
 Chat regressions the overhaul caused, and what was done:
 
@@ -286,13 +292,20 @@ Chat regressions the overhaul caused, and what was done:
   Chat has no such switch and keep the rest of their checks. Web 4 now opens `/work` and expects the server's reason and the
   way back to Chat. Unified 3 and web 14 and 15 are skipped with a note, as the web workstream did for web 11: they test
   Work inside Chat. `e2e_media/staging/unified.spec.ts` test 1 is updated the same way (staging only; not run here).
-- `e2e/wizard.spec.ts` (1 failure in 7 runs) and `admin.spec.ts:215` with `smoke.spec.ts:4` (1 in 3): "database is locked"
-  from a read-then-write transaction. The code is unchanged since 0.21.0; fixed anyway (see "Backend fixes").
+- Intermittent main-suite failures, one per run, none of them in Work code:
+  - `admin.spec.ts:215`, then `smoke.spec.ts:4`: "database is locked" in the logo upload. Fixed (see "Backend fixes").
+  - The first-run setup (`/api/setup/complete`, unchanged since 0.21.0) failed twice in about twelve setups: once "database
+    is locked" in `sync_models` (`wizard.spec.ts`), once a 500 in the suite's global setup after the models were synced
+    (nothing logged). Not fixed (see "Backend fixes").
+  - `wizard.spec.ts` once more and `outage.spec.ts` once, in runs made while another suite ran on the machine, or with the
+    `sync_models` change that was reverted.
 - Tests that fail at 0.21.0 too, and fail the same: `media.spec.ts:33`, `chat-attachments.spec.ts:65`, `h3-refs.spec.ts:65`,
   `resolution-screens.spec.ts:32`, `unified.spec.ts` "a picture and a video are made from the same composer",
   `video-settings.spec.ts:28`, `web.spec.ts` 7 "Videos: the length is seconds only" and 8 "Experiments lists every advanced
   tool" (checked on the 0.21.0 tree), `zz-oj-studio.spec.ts:165`. The suites run their files in serial mode, so a failure
-  hides the tests after it. The two changed files were also run without their 0.21.0 failures: RESTRESULT
+  hides the tests after it. The two changed files were also run without their 0.21.0 failures: unified 1 and
+  4 to 10 and web 1 to 6 and 10 pass; web 9 ("the four places sit in a bar", which expects four links where web 1 expects
+  two) and web 12 ("REA ... pan left") fail, and fail the same on the 0.21.0 tree; web 13 runs after 12 and was not reached.
 
 What the Work browser suite does in the real app (`web/e2e_work2/`):
 
@@ -342,6 +355,8 @@ AntiSlop audit (`antislop-audit.mjs web/src --url` on `/work`, a finished conver
 - The write-gate fix covers idle pumps only. With active films or queued media jobs, a pump still takes the gate on the event
   loop.
 - `e2e_media/staging/unified.spec.ts` (staging only).
+- `backends_svc.sync_models` and its callers' audit entries still read, then write, in deferred transactions: an
+  intermittent "database is locked" in the first-run wizard or a backend sync remains possible, as at 0.21.0.
 - That clean venv resolved FastAPI 0.165.0, newer than the 0.163.1 the tests run with. In 0.165.0, `app.routes` holds
   `_IncludedRouter` objects instead of flat routes. The routes work, but code that lists paths from `app.routes`, such as
   `test_security_hardening`'s route enumeration, would see none there. Deploys use `pip --no-deps` and keep the Spark

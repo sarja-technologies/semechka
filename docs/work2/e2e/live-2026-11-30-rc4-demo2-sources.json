@@ -1,0 +1,102 @@
+[
+ {
+  "id": "wks_de1874e56dbe40f3a686",
+  "n": 1,
+  "run_id": "wr_363ef99b8e364a219d13",
+  "agent_id": "wa_10ce15c3214c410b9a50",
+  "url": "https://models.litellm.ai/models",
+  "final_url": "https://models.litellm.ai/models",
+  "title": "AI Model API Pricing (Nov 2026): 2,404 Models Compared",
+  "site": "models.litellm.ai",
+  "kind": "web",
+  "retrieved_at": 1795986995.8649871,
+  "status_code": 200,
+  "content_sha256": "320a3ef8215c99273781fd49dff9b13a5d094ce5263d33217e3a236f2d75e964",
+  "meta": {
+   "published": "2026-05-30",
+   "byline": "",
+   "content_type": "text/html",
+   "bytes_sha256": "f14df792af06671ff9ac65df522ad516c25ad2bca5bc4c586d4ee33a306a130c",
+   "robots": "allowed",
+   "render": false,
+   "pages": null,
+   "truncated": false,
+   "n": 1
+  }
+ },
+ {
+  "id": "wks_79bced65d8e24ebe911c",
+  "n": 2,
+  "run_id": "wr_363ef99b8e364a219d13",
+  "agent_id": "wa_cca71b5ceb5240579ee6",
+  "url": "https://qwen.ai/blog?id=qwen3-coder-next",
+  "final_url": "https://qwen.ai/blog?id=qwen3-coder-next",
+  "title": "Qwen",
+  "site": "qwen.ai",
+  "kind": "web",
+  "retrieved_at": 1795987347.9856265,
+  "status_code": 200,
+  "content_sha256": "556d46293af74aa61d7f22acd4ec8ca70442d376f1d1f6223078a5d2c186cb5b",
+  "meta": {
+   "published": "",
+   "byline": "",
+   "content_type": "text/html",
+   "bytes_sha256": "b7e848f9bd10b7965b6122fe06d6d116732181cf2134ec500d7b71892844ea26",
+   "robots": "allowed",
+   "render": false,
+   "pages": null,
+   "truncated": false,
+   "n": 2
+  }
+ },
+ {
+  "id": "wks_4a930bd4e8a64adfb29d",
+  "n": 3,
+  "run_id": "wr_363ef99b8e364a219d13",
+  "agent_id": "wa_cca71b5ceb5240579ee6",
+  "url": "https://arxiv.org/pdf/2508.10925",
+  "final_url": "https://arxiv.org/pdf/2508.10925",
+  "title": "gpt-oss-120b & gpt-oss-20b Model Card",
+  "site": "arxiv.org",
+  "kind": "pdf",
+  "retrieved_at": 1795987771.829924,
+  "status_code": 200,
+  "content_sha256": "e21a33794dc6b56be8dc75579c676a2dffe47d1ab0a9cb767923c1883c70c0a4",
+  "meta": {
+   "published": "",
+   "byline": "OpenAI; :; Sandhini Agarwal; Lama Ahmad; Jason Ai; Sam Altman; Andy Applebaum; Edwin Arbus; Rahul K. Arora; Yu Bai; Bowen Baker; Haiming Bao; Boaz Barak; Ally Bennett; Tyler Bertao; Nivedita Brett; Eu",
+   "content_type": "application/pdf",
+   "bytes_sha256": "8839e1efdf835be08ad1d60bfa99c8c4fdde15c7ef49eda6a8b910575fb699a0",
+   "robots": "allowed",
+   "render": false,
+   "pages": 35,
+   "truncated": false,
+   "n": 3
+  }
+ },
+ {
+  "id": "wks_c1cc61bf72044d2a8b6d",
+  "n": 4,
+  "run_id": "wr_363ef99b8e364a219d13",
+  "agent_id": "wa_a96c911e193f45178ad2",
+  "url": "https://vibecoderjournal.com/rankings/gpt-oss-120b-high/",
+  "final_url": "https://vibecoderjournal.com/rankings/gpt-oss-120b-high/",
+  "title": "gpt-oss-120b (high) Benchmarks, Price & Specs (2026)",
+  "site": "vibecoderjournal.com",
+  "kind": "web",
+  "retrieved_at": 1795988727.4177566,
+  "status_code": 200,
+  "content_sha256": "c6026232fe9667b2a5de6ee09f307db9515a3d051aa996f7c9258d4031f5bb99",
+  "meta": {
+   "published": "2026-11-09",
+   "byline": "Abdullah Zulfiqar",
+   "content_type": "text/html",
+   "bytes_sha256": "627f06689f5ccb4470bc67505da6c5adca3f0df74987a97263115fee03f072d9",
+   "robots": "allowed",
+   "render": false,
+   "pages": null,
+   "truncated": false,
+   "n": 4
+  }
+ }
+]

@@ -414,6 +414,9 @@ class W2:
             return org.id
 
     def conversation(self, *, mode="auto", project=False, limits=None, prefs=None, tool_prefs=None, name=None) -> str:
+        # 0.22.1: runs get the administrator's mode (work2.max_mode); the person no longer chooses one. A test that wants a
+        # mode sets it there (the profile column is kept for older rows and is ignored by new runs).
+        setting(self.api, "work2.max_mode", mode)
         org = self.org_id()
         with self.st.db.session(write=True) as s:
             p = WorkProfile(org_id=org, owner_user_id=self.user_id, name=name or f"P{time.time_ns()}", permission_mode=mode,

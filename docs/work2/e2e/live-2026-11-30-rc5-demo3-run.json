@@ -1,0 +1,18 @@
+{
+ "id": "wr_03a833dc4b1c4923b469",
+ "org_id": "o_4d91be2009fa48f6adda",
+ "profile_id": "wp_81185bf110f54665a230",
+ "project_id": "wpj_762000a40eb44d9aa322",
+ "mode": "auto",
+ "status": "running",
+ "plan_version": 1,
+ "budget": "{\"tokens\": 2000000, \"wall_s\": 5400, \"tool_calls\": 300, \"agents\": 12, \"depth\": 2, \"strategy\": \"deep\", \"plan_approval\": false}",
+ "used_tokens_in": 794052,
+ "used_tokens_out": 22987,
+ "used_tool_calls": 97,
+ "used_agents": 6,
+ "max_parallel_agents": 4,
+ "created_at": 1795989751.9610856,
+ "started_at": 1795989751.9610856,
+ "updated_at": 1795990465.8724878
+}

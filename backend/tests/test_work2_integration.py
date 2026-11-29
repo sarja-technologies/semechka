@@ -105,6 +105,9 @@ class WI:
         return self.ok(self.api.patch(BASE + path, json=body))
 
     def profile(self, name, **kw):
+        # 0.22.1: runs get the administrator's mode (work2.max_mode), not the profile's; a test's mode is set there.
+        if kw.get("permission_mode"):
+            env.enable_work(self.api, max_mode=kw["permission_mode"])
         return self.post("/profiles", {"name": name, **kw})
 
     def project(self, pid, name, **kw):

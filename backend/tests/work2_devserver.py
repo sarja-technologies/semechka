@@ -7,7 +7,7 @@ directory, with the two external services replaced by the same doubles the integ
     injected through st.__dict__["work2_exec"] / ["work2_research"] (semechka/work/deps2.py), never through settings or env.
 
 Seeded: an owner account (platform owner, so it holds mode.work), its organisation, Work switched on (modes.work.enabled,
-work2.enabled, work2.max_mode = full), one llama.cpp backend pointing at the fake router with two work-ready models, and a
+work2.enabled, work2.max_mode = ask), one llama.cpp backend pointing at the fake router with two work-ready models, and a
 profile "Market research" (Ask mode) with a project "Heat pumps". Any message without a [[tag]] starts the scripted research
 run: the lead writes a plan of three research tasks (three subagents that run at the same time), each searches, reads a page and
 records a verified finding; the lead lists the sources, compiles a cited report, publishes it as an artifact, runs a terminal
@@ -100,7 +100,7 @@ def build(port: int, data: Path, *, host: str = "127.0.0.1", web_dir: Path | Non
     if web:
         _more_models(Path(opts["spark_llm_dir"]))
     env.complete_setup(api, st, router_url, fr.KEY, opts, email=EMAIL, password=password, name="Dev Owner")
-    env.enable_work(api)
+    env.enable_work(api, max_mode="ask")   # 0.22.1: the run's mode is the administrator's; the scripted run shows an approval
     if web:
         _enable_and_probe(api, st)
     fr.SCRIPT["fn"] = script   # after the probes: they talk to the router's built-in behaviour

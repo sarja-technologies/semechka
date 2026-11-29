@@ -228,8 +228,9 @@ async def chat(req: Request):
                 await asyncio.sleep(plan["delay"])
             wd = float(plan.get("word_delay") or 0.0)     # seconds between streamed words (a visibly streaming model)
             if think:
-                for part in (plan["reasoning"].split(" ") if plan.get("reasoning") else ["Let me", "work it out."]):
-                    yield ev({"reasoning_content": part + " "})
+                parts = plan["reasoning"].split(" ") if plan.get("reasoning") else ["Let me", "work it out."]
+                for i, part in enumerate(parts):
+                    yield ev({"reasoning_content": part + (" " if i < len(parts) - 1 else "")})
                     if wd:
                         await asyncio.sleep(wd)
             if "slow" in plan:

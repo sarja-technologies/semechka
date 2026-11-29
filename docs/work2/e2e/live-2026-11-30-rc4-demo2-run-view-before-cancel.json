@@ -1,0 +1,958 @@
+{
+ "id": "wr_363ef99b8e364a219d13",
+ "org_id": "o_4d91be2009fa48f6adda",
+ "profile_id": "wp_07a4ea45052547ed99a3",
+ "project_id": "wpj_c1274abaa5314527ae54",
+ "conversation_id": "wcv_6a6c4718c8da41adb1d8",
+ "trigger_message_id": "wcm_1a0f58cf20a040068b88",
+ "title": "Research question: which open-weight LLMs that fit on ONE machine with 128 GB of unified memory (for example an NVIDIA D",
+ "mode": "auto",
+ "status": "running",
+ "strategy": "deep",
+ "plan_version": 1,
+ "budget": {
+  "tokens": 2000000,
+  "wall_s": 5400,
+  "tool_calls": 300,
+  "agents": 12,
+  "depth": 2
+ },
+ "counters": {
+  "tokens_in": 625512,
+  "tokens_out": 101021,
+  "tool_calls": 74,
+  "agents": 9,
+  "wall_ms": 0
+ },
+ "max_parallel_agents": 3,
+ "cancel_requested": false,
+ "pause_requested": false,
+ "last_event_id": 2410,
+ "error": "",
+ "created_at": 1795986716.1361678,
+ "started_at": 1795986716.1361678,
+ "finished_at": null,
+ "updated_at": 1795989538.2335126,
+ "used_tokens_in": 625512,
+ "used_tokens_out": 101021,
+ "used_tool_calls": 74,
+ "used_agents": 9,
+ "used_wall_ms": 0,
+ "plan": {
+  "version": 1,
+  "author": "lead",
+  "created_at": 1795986878.5481882,
+  "tasks": [
+   {
+    "key": "model_existence_and_specs",
+    "title": "Model Discovery and Specification Research",
+    "brief": "Search for information on the specified models: Qwen3-Coder-Next, Qwen3-Coder, gpt-oss-120b, Qwen3.6-35B-A3B, Gemma 4, GLM-4.5-Air, GLM-4.6, and Devstral. Identify their release status, official documentation, and any available technical specs (params, license, context, tool calling). If models are not yet released, look for information on their predecessors (e.g., Qwen2.5, Gemma 2, GLM-4) to establish a baseline or find announcements. Use web_search and academic_search.",
+    "role": "research",
+    "depends_on": [],
+    "model": null,
+    "tools": [
+     "web_search",
+     "academic_search",
+     "fetch_url"
+    ],
+    "budget": {}
+   },
+   {
+    "key": "benchmark_and_detail_gathering",
+    "title": "Detailed Model Data Gathering",
+    "brief": "For each valid model (those that exist or have announced specs), find: 1) License, 2) Total and Active Parameters, 3) Context Length, 4) Native Tool Calling support, 5) Coding Benchmarks (SWE-bench Verified, LiveCodeBench, Aider polyglot or Terminal-Bench). Use web_search, fetch_url, and academic_search. If direct numbers aren't found, look for model cards or technical reports.",
+    "role": "research",
+    "depends_on": [
+     "model_existence_and_specs"
+    ],
+    "model": null,
+    "tools": [
+     "web_search",
+     "fetch_url",
+     "read_pdf",
+     "academic_search"
+    ],
+    "budget": {}
+   },
+   {
+    "key": "verification_and_review",
+    "title": "Data Verification and Quality Control",
+    "brief": "Review the gathered data for accuracy. Check if the 4-bit memory calculation is consistent. Verify benchmark numbers against multiple sources. Classify findings as verified, conflicting, assumption, or open. Use cross_reference and record_finding.",
+    "role": "review",
+    "depends_on": [
+     "benchmark_and_detail_gathering"
+    ],
+    "model": null,
+    "tools": [
+     "cross_reference",
+     "record_finding"
+    ],
+    "budget": {}
+   },
+   {
+    "key": "data_analysis_and_visualization",
+    "title": "Data Analysis and Chart Generation",
+    "brief": "1. Filter models that exceed 128GB at 4-bit (including context/KV cache overhead). 2. Create a CSV file with the benchmark data. 3. Write a Python script to generate a bar chart (PNG) of the benchmarks using matplotlib (Agg backend). 4. Run the script.",
+    "role": "coding",
+    "depends_on": [
+     "verification_and_review"
+    ],
+    "model": null,
+    "tools": [
+     "run_python",
+     "write_file",
+     "run_command"
+    ],
+    "budget": {}
+   },
+   {
+    "key": "final_report_compilation",
+    "title": "Final Report Compilation",
+    "brief": "Compile the final report using compile_report with sections: Summary, Comparison Table, Benchmarks, Verified/Conflicting/Assumptions/Open Questions, and Recommendation. Publish the report and the CSV/PNG artifacts.",
+    "role": "review",
+    "depends_on": [
+     "data_analysis_and_visualization"
+    ],
+    "model": null,
+    "tools": [
+     "compile_report",
+     "publish_artifact"
+    ],
+    "budget": {}
+   }
+  ],
+  "notes": "I am initializing the research plan. The core task is to evaluate a specific list of models (some of which appear to be future-dated or hypothetical) for agentic coding on 128GB hardware. I will first verify the existence and technical details of these models."
+ },
+ "tasks": [
+  {
+   "id": "wt_120554bb31d54d8285ad",
+   "key": "__lead__",
+   "title": "Research question: which open-weight LLMs that fit on ONE machine with 128 GB of unified memory (for example an NVIDIA D",
+   "brief": "Research question: which open-weight LLMs that fit on ONE machine with 128 GB of unified memory (for example an NVIDIA DGX Spark or an AMD Strix Halo box) are the best choice for agentic coding at the end of 2026? Candidates to consider include Qwen3-Coder-Next / Qwen3-Coder, gpt-oss-120b, Qwen3.6-35B-A3B, Gemma 4, GLM-4.5-Air / GLM-4.6, Devstral and similar models; drop any that do not fit in 128 GB at 4-bit. For each model find: licence, total and active parameters, the memory a 4-bit quantisation needs, the context length, whether it supports native tool calling, and measured coding benchmark results (SWE-bench Verified, LiveCodeBench, Aider polyglot or Terminal-Bench), each number with its source. Use many independent sources: model cards, official blogs and papers, benchmark leaderboards, independent evaluations. Then: verify the key numbers with a review task that checks them against the sources; record findings (verified, conflicting, assumption, open) with record_finding; make a comparison chart in the container (write a CSV of the benchmark numbers you found and a Python script that draws a bar chart PNG with matplotlib using the Agg backend, run it, publish the PNG and the CSV with publish_artifact); compile a cited report with compile_report (sections: summary, comparison table, benchmarks, verified / conflicting / assumptions / open questions, recommendation) and publish it with publish_artifact (report_id). Finish with a short recommendation that cites the sources as [n].",
+   "role": "lead",
+   "depth": 0,
+   "parent_task_id": null,
+   "spawned_by_agent_id": null,
+   "depends_on": [],
+   "model_pref": {},
+   "tools": [],
+   "budget": {},
+   "status": "running",
+   "attempt": 0,
+   "max_attempts": 1,
+   "last_error": "",
+   "result_summary": "",
+   "result_kind": "",
+   "created_at": 1795986716.143419,
+   "started_at": 1795986716.147637,
+   "finished_at": null
+  },
+  {
+   "id": "wt_5c995d12baf34176a00e",
+   "key": "model_existence_and_specs",
+   "title": "Model Discovery and Specification Research",
+   "brief": "Search for information on the specified models: Qwen3-Coder-Next, Qwen3-Coder, gpt-oss-120b, Qwen3.6-35B-A3B, Gemma 4, GLM-4.5-Air, GLM-4.6, and Devstral. Identify their release status, official documentation, and any available technical specs (params, license, context, tool calling). If models are not yet released, look for information on their predecessors (e.g., Qwen2.5, Gemma 2, GLM-4) to establish a baseline or find announcements. Use web_search and academic_search.",
+   "role": "research",
+   "depth": 1,
+   "parent_task_id": "wt_120554bb31d54d8285ad",
+   "spawned_by_agent_id": "wa_50a90c4421b543d99f6c",
+   "depends_on": [],
+   "model_pref": {},
+   "tools": [
+    "web_search",
+    "academic_search",
+    "fetch_url"
+   ],
+   "budget": {},
+   "status": "succeeded",
+   "attempt": 0,
+   "max_attempts": 2,
+   "last_error": "",
+   "result_summary": "The following technical specifications and release statuses for the requested models have been compiled based on available documentation and model catalogs. \n\n### **Model Specification Summary**\n\n| Model | Release Status | Release Date | Official Documentation/Source | Params (Total / Active) | License | Context Window | Tool Calling |\n| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n| **Qwen3-Coder-Next** | Released | Feb 2026 | [Qwen GitHub](https://githu\n[... 2894 characters cut ...]",
+   "result_kind": "final",
+   "created_at": 1795986878.5481882,
+   "started_at": 1795986878.5599287,
+   "finished_at": 1795988833.2353227
+  },
+  {
+   "id": "wt_5cb32bad024d4fa4b57e",
+   "key": "benchmark_and_detail_gathering",
+   "title": "Detailed Model Data Gathering",
+   "brief": "For each valid model (those that exist or have announced specs), find: 1) License, 2) Total and Active Parameters, 3) Context Length, 4) Native Tool Calling support, 5) Coding Benchmarks (SWE-bench Verified, LiveCodeBench, Aider polyglot or Terminal-Bench). Use web_search, fetch_url, and academic_search. If direct numbers aren't found, look for model cards or technical reports.",
+   "role": "research",
+   "depth": 1,
+   "parent_task_id": "wt_120554bb31d54d8285ad",
+   "spawned_by_agent_id": "wa_50a90c4421b543d99f6c",
+   "depends_on": [
+    "model_existence_and_specs"
+   ],
+   "model_pref": {},
+   "tools": [
+    "web_search",
+    "fetch_url",
+    "read_pdf",
+    "academic_search"
+   ],
+   "budget": {},
+   "status": "running",
+   "attempt": 0,
+   "max_attempts": 2,
+   "last_error": "",
+   "result_summary": "",
+   "result_kind": "",
+   "created_at": 1795986878.5481882,
+   "started_at": 1795988833.2478538,
+   "finished_at": null
+  },
+  {
+   "id": "wt_714643ad93754e41b104",
+   "key": "verification_and_review",
+   "title": "Data Verification and Quality Control",
+   "brief": "Review the gathered data for accuracy. Check if the 4-bit memory calculation is consistent. Verify benchmark numbers against multiple sources. Classify findings as verified, conflicting, assumption, or open. Use cross_reference and record_finding.",
+   "role": "review",
+   "depth": 1,
+   "parent_task_id": "wt_120554bb31d54d8285ad",
+   "spawned_by_agent_id": "wa_50a90c4421b543d99f6c",
+   "depends_on": [
+    "benchmark_and_detail_gathering"
+   ],
+   "model_pref": {},
+   "tools": [
+    "cross_reference",
+    "record_finding"
+   ],
+   "budget": {},
+   "status": "pending",
+   "attempt": 0,
+   "max_attempts": 2,
+   "last_error": "",
+   "result_summary": "",
+   "result_kind": "",
+   "created_at": 1795986878.5481882,
+   "started_at": null,
+   "finished_at": null
+  },
+  {
+   "id": "wt_95593178b0a340a59e8b",
+   "key": "data_analysis_and_visualization",
+   "title": "Data Analysis and Chart Generation",
+   "brief": "1. Filter models that exceed 128GB at 4-bit (including context/KV cache overhead). 2. Create a CSV file with the benchmark data. 3. Write a Python script to generate a bar chart (PNG) of the benchmarks using matplotlib (Agg backend). 4. Run the script.",
+   "role": "coding",
+   "depth": 1,
+   "parent_task_id": "wt_120554bb31d54d8285ad",
+   "spawned_by_agent_id": "wa_50a90c4421b543d99f6c",
+   "depends_on": [
+    "verification_and_review"
+   ],
+   "model_pref": {},
+   "tools": [
+    "run_python",
+    "write_file",
+    "run_command"
+   ],
+   "budget": {},
+   "status": "pending",
+   "attempt": 0,
+   "max_attempts": 2,
+   "last_error": "",
+   "result_summary": "",
+   "result_kind": "",
+   "created_at": 1795986878.5481882,
+   "started_at": null,
+   "finished_at": null
+  },
+  {
+   "id": "wt_e8284f8ce69943bdaca9",
+   "key": "final_report_compilation",
+   "title": "Final Report Compilation",
+   "brief": "Compile the final report using compile_report with sections: Summary, Comparison Table, Benchmarks, Verified/Conflicting/Assumptions/Open Questions, and Recommendation. Publish the report and the CSV/PNG artifacts.",
+   "role": "review",
+   "depth": 1,
+   "parent_task_id": "wt_120554bb31d54d8285ad",
+   "spawned_by_agent_id": "wa_50a90c4421b543d99f6c",
+   "depends_on": [
+    "data_analysis_and_visualization"
+   ],
+   "model_pref": {},
+   "tools": [
+    "compile_report",
+    "publish_artifact"
+   ],
+   "budget": {},
+   "status": "pending",
+   "attempt": 0,
+   "max_attempts": 2,
+   "last_error": "",
+   "result_summary": "",
+   "result_kind": "",
+   "created_at": 1795986878.5481882,
+   "started_at": null,
+   "finished_at": null
+  },
+  {
+   "id": "wt_e81508c1868c4382aebf",
+   "key": "model_existence_search",
+   "title": "Model Existence and Spec Research",
+   "brief": "Search for information on the following models: Qwen3-Coder-Next, Qwen3-Coder, gpt-oss-120b, Qwen3.6-35B-A3B, Gemma 4, GLM-4.5-Air, GLM-4.6, and Devstral. \n\nIdentify:\n1. Existence/Release status (are they real, announced, or hypothetical?).\n2. Official documentation or model cards.\n3. Technical specifications if available (parameters, context length, license).\n4. If any do not exist, find the most recent versions (e.g., Qwen2.5, Gemma 2, GLM-4) to use as a baseline.\n\nUse web_search and academic_search. Return a summary of what was found for each model.",
+   "role": "research",
+   "depth": 1,
+   "parent_task_id": "wt_120554bb31d54d8285ad",
+   "spawned_by_agent_id": "wa_50a90c4421b543d99f6c",
+   "depends_on": [],
+   "model_pref": {
+    "digest": "a19aef24af27"
+   },
+   "tools": [
+    "web_search",
+    "academic_search",
+    "fetch_url"
+   ],
+   "budget": {},
+   "status": "succeeded",
+   "attempt": 0,
+   "max_attempts": 2,
+   "last_error": "",
+   "result_summary": "Based on the research conducted, the models listed appear to belong to a future-dated or simulated model landscape (with search results dated between 2025 and 2026). Within the context of the provided search data, the following details were identified.\n\n### **Model Summary**\n\n| Model | Status/Release | Key Technical Specifications | License/Provider |\n| :--- | :--- | :--- | :--- |\n| **Qwen3-Coder-Next** | Announced/Available | Mentioned in model catalogs [3]. | Qwen\n[... 2418 characters cut ...]",
+   "result_kind": "final",
+   "created_at": 1795986922.7920957,
+   "started_at": 1795986922.8172853,
+   "finished_at": 1795987430.4229445
+  },
+  {
+   "id": "wt_4db5eef13f084888bcc8",
+   "key": "model_research_agent",
+   "title": "Model Specification Research Agent",
+   "brief": "Research and compile technical specifications for the following AI models:\n1. Qwen3-Coder-Next\n2. Qwen3-Coder (including various sizes like 480B-A35B and 30B-A3B)\n3. gpt-oss-120b\n4. Qwen3.6-35B-A3B\n5. Gemma 4 (specifically versions like 26B)\n6. GLM-4.5-Air\n7. GLM-4.6 (and GLM-4.6V)\n8. Devstral (specifically Devstral-Small-2-24B)\n\nFor each model, identify:\n- Release status (Released/Not Released)\n- Release date (if known)\n- Official documentation/source (URLs)\n- Technical specs:\n    - Parameter count (total and activated if MoE)\n    - License (e.g., Apache 2.0, Proprietary, etc.)\n    - Context window size\n    - Tool calling capabilities/support\n\nIf a model is not released, find information on its predecessor (e.g., Qwen2.5, Gemma 2, GLM-4) to establish a baseline.\n\nUse web_search and fetch_url to find these details. Provide a structured summary.",
+   "role": "research",
+   "depth": 2,
+   "parent_task_id": "wt_5c995d12baf34176a00e",
+   "spawned_by_agent_id": "wa_10ce15c3214c410b9a50",
+   "depends_on": [],
+   "model_pref": {
+    "digest": "d09177f98795"
+   },
+   "tools": [
+    "web_search",
+    "fetch_url"
+   ],
+   "budget": {},
+   "status": "succeeded",
+   "attempt": 0,
+   "max_attempts": 2,
+   "last_error": "",
+   "result_summary": "Below are the technical specifications for the requested AI models, based on available documentation and release data.\n\n### **Technical Specifications Summary**\n\n| Model | Release Status | Release Date | Documentation/Source | Params (Total / Active) | License | Context Window | Tool Calling |\n| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n| **Qwen3-Coder-Next** | Released | Feb 2026 | [Qwen Blog](https://qwen.ai/blog?id=qwen3-coder-next) | 80B / 3B | Apa\n[... 3035 characters cut ...]",
+   "result_kind": "final",
+   "created_at": 1795987191.046149,
+   "started_at": 1795987191.0664077,
+   "finished_at": 1795988640.4997835
+  },
+  {
+   "id": "wt_4dc9e7d10adb40469122",
+   "key": "benchmark_gathering_agent",
+   "title": "Detailed Model Data Gathering",
+   "brief": "For the following models, find:\n1. License (specifically for gpt-oss-120b and Qwen3.6-35B-A3B).\n2. Total parameters and Active parameters (if MoE).\n3. Context length.\n4. Native Tool Calling support (Yes/No/Details).\n5. Coding Benchmark Results (Specifically: SWE-bench Verified, LiveCodeBench, Aider polyglot, or Terminal-Bench).\n\nModels:\n- Qwen3-Coder-Next\n- Qwen3-Coder (30B-A3B and 480B-A35B versions)\n- gpt-oss-120b\n- Qwen3.6-35B-A3B\n- Gemma 4 (26B-A4B, 12B, and 31B versions)\n- GLM-4.5-Air\n- GLM-4.6\n- Devstral (Small 2 24B and Large 2 123B)\n\nNote: If exact numbers for a specific benchmark aren't available, look for the most relevant coding benchmark (e.g., HumanEval, MBPP) but prioritize the ones listed. Use web_search, fetch_url, and academic_search. \n\nReturn format: A structured summary for each model.",
+   "role": "research",
+   "depth": 1,
+   "parent_task_id": "wt_120554bb31d54d8285ad",
+   "spawned_by_agent_id": "wa_50a90c4421b543d99f6c",
+   "depends_on": [
+    "model_existence_search"
+   ],
+   "model_pref": {
+    "digest": "ce1fae3708ef"
+   },
+   "tools": [
+    "web_search",
+    "fetch_url",
+    "read_pdf",
+    "academic_search"
+   ],
+   "budget": {},
+   "status": "running",
+   "attempt": 0,
+   "max_attempts": 2,
+   "last_error": "",
+   "result_summary": "",
+   "result_kind": "",
+   "created_at": 1795987537.9835556,
+   "started_at": 1795987538.0073047,
+   "finished_at": null
+  },
+  {
+   "id": "wt_184a89d8edb44738a838",
+   "key": "model_data_gatherer",
+   "title": "Detailed Model Data Gatherer",
+   "brief": "Find technical details for the following models:\n1. gpt-oss-120b: License, Total/Active parameters, Context length, Native Tool Calling (Yes/No/Details), and Coding Benchmarks (SWE-bench Verified, LiveCodeBench, Aider polyglot, or Terminal-Bench).\n2. Qwen3.6-35B-A3B: License, Total/Active parameters, Context length, Native Tool Calling (Yes/No/Details), and Coding Benchmarks (SWE-bench Verified, LiveCodeBench, Aider polyglot, or Terminal-Bench).\n3. Gemma 4 (26B-A4B, 12B, 31B): Total/Active parameters, Context length, Native Tool Calling (Yes/No/Details), and Coding Benchmarks (SWE-bench Verified, LiveCodeBench, Aider polyglot, or Terminal-Bench).\n4. GLM-4.5-Air: Total/Active parameters, Context length, Native Tool Calling (Yes/No/Details), and Coding Benchmarks (SWE-bench Verified, LiveCodeBench, Aider polyglot, or Terminal-Bench).\n5. GLM-4.6: Total/Active parameters, Context length, Native Tool Calling (Yes/No/Details), and Coding Benchmarks (SWE-bench Verified, LiveCodeBench, Aider polyglot, or Terminal-Bench).\n6. Devstral (Small 2 24B, Large 2 123B): Total/Active parameters, Context length, Native Tool Calling (Yes/No/Details), and Coding Benchmarks (SWE-bench Verified, LiveCodeBench, Aider polyglot, or Terminal-Bench).\n\nNote: The context of this research is a future/simulated model landscape (dated 2025-2026). Use the provided search results from the previous task as a baseline if available, but perform new searches to fill the gaps. Prioritize SWE-bench Verified, LiveCodeBench, Aider polyglot, or Terminal-Bench. If not found, use HumanEval or MBPP.",
+   "role": "research",
+   "depth": 2,
+   "parent_task_id": "wt_4dc9e7d10adb40469122",
+   "spawned_by_agent_id": "wa_12710879404e42aeaa6c",
+   "depends_on": [],
+   "model_pref": {
+    "digest": "7d87ee88f3ee"
+   },
+   "tools": [
+    "web_search",
+    "fetch_url",
+    "read_pdf"
+   ],
+   "budget": {},
+   "status": "succeeded",
+   "attempt": 0,
+   "max_attempts": 2,
+   "last_error": "",
+   "result_summary": "Based on technical documentation and benchmark reports from the 2025\u20132026 simulated model landscape, here are the technical details for the requested models:\n\n| Model | License | Total / Active Params | Context Length | Native Tool Calling | Coding Benchmarks |\n| :--- | :--- | :--- | :--- | :--- | :--- |\n| **gpt-oss-120b** | Apache-2.0 [4, 6] | 117B / 5.1B [2, 6] | 131K [4] | Yes (Native) [6] | SWE-bench Ver: 12.6%; Terminal-Bench: 11.5%; Aider Polyglot: 12.0%; Live\n[... 961 characters cut ...]",
+   "result_kind": "final",
+   "created_at": 1795987786.2832532,
+   "started_at": 1795987786.3264322,
+   "finished_at": 1795988939.0805912
+  },
+  {
+   "id": "wt_bd82af967a574906ae58",
+   "key": "final_data_gatherer",
+   "title": "Final Data Gatherer",
+   "brief": "Provide a complete technical summary table for the following models:\n1. Qwen3-Coder-Next\n2. Qwen3-Coder (30B-A3B)\n3. Qwen3-Coder (480B-A35B)\n4. gpt-oss-120b\n5. Qwen3.6-35B-A3B\n6. Gemma 4 (26B-A4B)\n7. Gemma 4 (12B)\n8. Gemma 4 (31B)\n9. GLM-4.5-Air\n10. GLM-4.6\n11. Devstral (Small 2 24B)\n12. Devstral (Large 2 123B)\n\nFor each model, include:\n- License (Note: specifically check gpt-oss-120b and Qwen3.6-35B-A3B)\n- Total Parameters\n- Active Parameters (if MoE)\n- Context Length\n- Native Tool Calling (Yes/No + brief detail)\n- Coding Benchmark (Prioritize: SWE-bench Verified, LiveCodeBench, Aider polyglot, or Terminal-Bench. If unavailable, use HumanEval or MBPP)\n\nFormat: A single Markdown table. Keep text in cells very concise to avoid truncation.",
+   "role": "research",
+   "depth": 2,
+   "parent_task_id": "wt_4dc9e7d10adb40469122",
+   "spawned_by_agent_id": "wa_12710879404e42aeaa6c",
+   "depends_on": [],
+   "model_pref": {
+    "digest": "07eb8e146531"
+   },
+   "tools": [
+    "web_search",
+    "fetch_url",
+    "read_pdf"
+   ],
+   "budget": {},
+   "status": "running",
+   "attempt": 0,
+   "max_attempts": 2,
+   "last_error": "",
+   "result_summary": "",
+   "result_kind": "",
+   "created_at": 1795989101.9083588,
+   "started_at": 1795989101.9276469,
+   "finished_at": null
+  },
+  {
+   "id": "wt_8deaf7014ed84e3a98f3",
+   "key": "benchmark_and_spec_search",
+   "title": "Benchmark and Specification Detail Search",
+   "brief": "For each of the following models, find their Coding Benchmark scores (specifically SWE-bench Verified, LiveCodeBench, Aider polyglot, or Terminal-Bench):\n1. Qwen3-Coder (30B-A3B)\n2. gpt-oss-120b\n3. Gemma 4 (26B)\n4. GLM-4.5-Air\n5. GLM-4.6\n6. GLM-4.6V\n7. Devstral-Small-2-24B\n\nAlso, if possible, find:\n- The exact License for GLM-4.5-Air and GLM-4.6V.\n- The Active Parameter count for GLM-4.6V.\n- The exact License for the Qwen3-Coder series (30B-A3B and 480B-A35B).\n\nReturn the data in a clear format.",
+   "role": "research",
+   "depth": 2,
+   "parent_task_id": "wt_5cb32bad024d4fa4b57e",
+   "spawned_by_agent_id": "wa_4bd1e0eadf0541bd92f3",
+   "depends_on": [],
+   "model_pref": {
+    "digest": "e7ff36db5509"
+   },
+   "tools": [],
+   "budget": {},
+   "status": "running",
+   "attempt": 0,
+   "max_attempts": 2,
+   "last_error": "",
+   "result_summary": "",
+   "result_kind": "",
+   "created_at": 1795989538.2155054,
+   "started_at": 1795989538.2343519,
+   "finished_at": null
+  }
+ ],
+ "agents": [
+  {
+   "id": "wa_50a90c4421b543d99f6c",
+   "run_id": "wr_363ef99b8e364a219d13",
+   "task_id": "wt_120554bb31d54d8285ad",
+   "parent_agent_id": null,
+   "depth": 0,
+   "attempt": 0,
+   "role": "lead",
+   "title": "Research question: which open-weight LLMs that fit on ONE machine with 128 GB of unified memory (for example an NVIDIA D",
+   "model_id": "m_dcf48c1847d94301b0dd",
+   "model_fallbacks": [],
+   "tools": [
+    "web_search",
+    "fetch_url",
+    "read_pdf",
+    "academic_search",
+    "browser_open",
+    "browser_goto",
+    "browser_click",
+    "browser_type",
+    "browser_press",
+    "browser_scroll",
+    "browser_screenshot",
+    "browser_extract",
+    "browser_close",
+    "record_finding",
+    "list_sources",
+    "cross_reference",
+    "compile_report",
+    "list_files",
+    "read_file",
+    "write_file",
+    "edit_file",
+    "delete_file",
+    "run_command",
+    "run_python",
+    "publish_artifact",
+    "search_knowledge",
+    "remember",
+    "propose_decision",
+    "plan_get",
+    "plan_revise",
+    "spawn_agent",
+    "wait_for",
+    "get_result",
+    "message_agent",
+    "cancel_agent",
+    "finish"
+   ],
+   "mode": "auto",
+   "status": "waiting_children",
+   "step_n": 9,
+   "budget": {
+    "tokens": 2000000,
+    "tool_calls": 300,
+    "steps": 80,
+    "wall_s": 5400
+   },
+   "used": {
+    "tokens_in": 60108,
+    "tokens_out": 4920,
+    "model_calls": 7,
+    "tool_calls": 4,
+    "wall_ms": 381478
+   },
+   "waiting_on": {
+    "call": "wtc_41ac9cb74bad453089ca",
+    "tasks": [
+     "wt_4dc9e7d10adb40469122"
+    ],
+    "mode": "all",
+    "until": 1795991205.5362096
+   },
+   "result_summary": "",
+   "error": "",
+   "crash_count": 0,
+   "created_at": 1795986716.1451657,
+   "started_at": 1795986716.147637,
+   "finished_at": null,
+   "used_tokens_in": 60108,
+   "used_tokens_out": 4920,
+   "used_model_calls": 7,
+   "used_tool_calls": 4,
+   "used_wall_ms": 381478
+  },
+  {
+   "id": "wa_10ce15c3214c410b9a50",
+   "run_id": "wr_363ef99b8e364a219d13",
+   "task_id": "wt_5c995d12baf34176a00e",
+   "parent_agent_id": "wa_50a90c4421b543d99f6c",
+   "depth": 1,
+   "attempt": 0,
+   "role": "research",
+   "title": "Model Discovery and Specification Research",
+   "model_id": "m_dcf48c1847d94301b0dd",
+   "model_fallbacks": [],
+   "tools": [
+    "web_search",
+    "fetch_url",
+    "academic_search",
+    "spawn_agent",
+    "wait_for",
+    "get_result",
+    "message_agent",
+    "cancel_agent",
+    "finish"
+   ],
+   "mode": "auto",
+   "status": "succeeded",
+   "step_n": 8,
+   "budget": {
+    "tokens": 995518,
+    "tool_calls": 150,
+    "steps": 40,
+    "wall_s": 5400
+   },
+   "used": {
+    "tokens_in": 53148,
+    "tokens_out": 7849,
+    "model_calls": 6,
+    "tool_calls": 4,
+    "wall_ms": 549827
+   },
+   "waiting_on": {},
+   "result_summary": "The following technical specifications and release statuses for the requested models have been compiled based on available documentation and model catalogs. \n\n### **Model Specification Summary**\n\n| Model | Release Status | Release Date | Official Documentation/Source | Params (Total / Active) | License | Context Window | Tool Calling |\n| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n| **Qwen3-Coder-Next** | Released | Feb 2026 | [Qwen GitHub](https://githu\n[... 2894 characters cut ...]",
+   "error": "",
+   "crash_count": 0,
+   "created_at": 1795986878.5949528,
+   "started_at": 1795986878.5599287,
+   "finished_at": 1795988833.2353227,
+   "used_tokens_in": 53148,
+   "used_tokens_out": 7849,
+   "used_model_calls": 6,
+   "used_tool_calls": 4,
+   "used_wall_ms": 549827
+  },
+  {
+   "id": "wa_f431fd410afe4ac39507",
+   "run_id": "wr_363ef99b8e364a219d13",
+   "task_id": "wt_e81508c1868c4382aebf",
+   "parent_agent_id": "wa_50a90c4421b543d99f6c",
+   "depth": 1,
+   "attempt": 0,
+   "role": "research",
+   "title": "Model Existence and Spec Research",
+   "model_id": "m_dcf48c1847d94301b0dd",
+   "model_fallbacks": [],
+   "tools": [
+    "web_search",
+    "fetch_url",
+    "academic_search",
+    "spawn_agent",
+    "wait_for",
+    "get_result",
+    "message_agent",
+    "cancel_agent",
+    "finish"
+   ],
+   "mode": "auto",
+   "status": "succeeded",
+   "step_n": 6,
+   "budget": {
+    "tokens": 991494,
+    "tool_calls": 150,
+    "steps": 40,
+    "wall_s": 5400
+   },
+   "used": {
+    "tokens_in": 17592,
+    "tokens_out": 7231,
+    "model_calls": 4,
+    "tool_calls": 3,
+    "wall_ms": 507047
+   },
+   "waiting_on": {},
+   "result_summary": "Based on the research conducted, the models listed appear to belong to a future-dated or simulated model landscape (with search results dated between 2025 and 2026). Within the context of the provided search data, the following details were identified.\n\n### **Model Summary**\n\n| Model | Status/Release | Key Technical Specifications | License/Provider |\n| :--- | :--- | :--- | :--- |\n| **Qwen3-Coder-Next** | Announced/Available | Mentioned in model catalogs [3]. | Qwen\n[... 2418 characters cut ...]",
+   "error": "",
+   "crash_count": 0,
+   "created_at": 1795986922.809293,
+   "started_at": 1795986922.8172853,
+   "finished_at": 1795987430.4229445,
+   "used_tokens_in": 17592,
+   "used_tokens_out": 7231,
+   "used_model_calls": 4,
+   "used_tool_calls": 3,
+   "used_wall_ms": 507047
+  },
+  {
+   "id": "wa_cca71b5ceb5240579ee6",
+   "run_id": "wr_363ef99b8e364a219d13",
+   "task_id": "wt_4db5eef13f084888bcc8",
+   "parent_agent_id": "wa_10ce15c3214c410b9a50",
+   "depth": 2,
+   "attempt": 0,
+   "role": "research",
+   "title": "Model Specification Research Agent",
+   "model_id": "m_dcf48c1847d94301b0dd",
+   "model_fallbacks": [],
+   "tools": [
+    "web_search",
+    "fetch_url",
+    "finish"
+   ],
+   "mode": "auto",
+   "status": "succeeded",
+   "step_n": 20,
+   "budget": {
+    "tokens": 481548,
+    "tool_calls": 75,
+    "steps": 40,
+    "wall_s": 5400
+   },
+   "used": {
+    "tokens_in": 194158,
+    "tokens_out": 22091,
+    "model_calls": 18,
+    "tool_calls": 17,
+    "wall_ms": 1447529
+   },
+   "waiting_on": {},
+   "result_summary": "Below are the technical specifications for the requested AI models, based on available documentation and release data.\n\n### **Technical Specifications Summary**\n\n| Model | Release Status | Release Date | Documentation/Source | Params (Total / Active) | License | Context Window | Tool Calling |\n| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n| **Qwen3-Coder-Next** | Released | Feb 2026 | [Qwen Blog](https://qwen.ai/blog?id=qwen3-coder-next) | 80B / 3B | Apa\n[... 3035 characters cut ...]",
+   "error": "",
+   "crash_count": 0,
+   "created_at": 1795987191.0629394,
+   "started_at": 1795987191.0664077,
+   "finished_at": 1795988640.4997835,
+   "used_tokens_in": 194158,
+   "used_tokens_out": 22091,
+   "used_model_calls": 18,
+   "used_tool_calls": 17,
+   "used_wall_ms": 1447529
+  },
+  {
+   "id": "wa_12710879404e42aeaa6c",
+   "run_id": "wr_363ef99b8e364a219d13",
+   "task_id": "wt_4dc9e7d10adb40469122",
+   "parent_agent_id": "wa_50a90c4421b543d99f6c",
+   "depth": 1,
+   "attempt": 0,
+   "role": "research",
+   "title": "Detailed Model Data Gathering",
+   "model_id": "m_dcf48c1847d94301b0dd",
+   "model_fallbacks": [],
+   "tools": [
+    "web_search",
+    "fetch_url",
+    "read_pdf",
+    "academic_search",
+    "spawn_agent",
+    "wait_for",
+    "get_result",
+    "message_agent",
+    "cancel_agent",
+    "finish"
+   ],
+   "mode": "auto",
+   "status": "waiting_children",
+   "step_n": 8,
+   "budget": {
+    "tokens": 977451,
+    "tool_calls": 150,
+    "steps": 40,
+    "wall_s": 5400
+   },
+   "used": {
+    "tokens_in": 35452,
+    "tokens_out": 7557,
+    "model_calls": 6,
+    "tool_calls": 4,
+    "wall_ms": 462554
+   },
+   "waiting_on": {
+    "call": "wtc_cad68c49f95d478aa602",
+    "tasks": [
+     "wt_bd82af967a574906ae58"
+    ],
+    "mode": "all",
+    "until": 1795990929.775444
+   },
+   "result_summary": "",
+   "error": "",
+   "crash_count": 0,
+   "created_at": 1795987538.0027003,
+   "started_at": 1795987538.0073047,
+   "finished_at": null,
+   "used_tokens_in": 35452,
+   "used_tokens_out": 7557,
+   "used_model_calls": 6,
+   "used_tool_calls": 4,
+   "used_wall_ms": 462554
+  },
+  {
+   "id": "wa_a96c911e193f45178ad2",
+   "run_id": "wr_363ef99b8e364a219d13",
+   "task_id": "wt_184a89d8edb44738a838",
+   "parent_agent_id": "wa_12710879404e42aeaa6c",
+   "depth": 2,
+   "attempt": 0,
+   "role": "research",
+   "title": "Detailed Model Data Gatherer",
+   "model_id": "m_dcf48c1847d94301b0dd",
+   "model_fallbacks": [],
+   "tools": [
+    "web_search",
+    "fetch_url",
+    "read_pdf",
+    "finish"
+   ],
+   "mode": "auto",
+   "status": "succeeded",
+   "step_n": 16,
+   "budget": {
+    "tokens": 482323,
+    "tool_calls": 75,
+    "steps": 40,
+    "wall_s": 5400
+   },
+   "used": {
+    "tokens_in": 123964,
+    "tokens_out": 18460,
+    "model_calls": 14,
+    "tool_calls": 13,
+    "wall_ms": 1151169
+   },
+   "waiting_on": {},
+   "result_summary": "Based on technical documentation and benchmark reports from the 2025\u20132026 simulated model landscape, here are the technical details for the requested models:\n\n| Model | License | Total / Active Params | Context Length | Native Tool Calling | Coding Benchmarks |\n| :--- | :--- | :--- | :--- | :--- | :--- |\n| **gpt-oss-120b** | Apache-2.0 [4, 6] | 117B / 5.1B [2, 6] | 131K [4] | Yes (Native) [6] | SWE-bench Ver: 12.6%; Terminal-Bench: 11.5%; Aider Polyglot: 12.0%; Live\n[... 961 characters cut ...]",
+   "error": "",
+   "crash_count": 0,
+   "created_at": 1795987786.3006887,
+   "started_at": 1795987786.3264322,
+   "finished_at": 1795988939.0805912,
+   "used_tokens_in": 123964,
+   "used_tokens_out": 18460,
+   "used_model_calls": 14,
+   "used_tool_calls": 13,
+   "used_wall_ms": 1151169
+  },
+  {
+   "id": "wa_4bd1e0eadf0541bd92f3",
+   "run_id": "wr_363ef99b8e364a219d13",
+   "task_id": "wt_5cb32bad024d4fa4b57e",
+   "parent_agent_id": "wa_50a90c4421b543d99f6c",
+   "depth": 1,
+   "attempt": 0,
+   "role": "research",
+   "title": "Detailed Model Data Gathering",
+   "model_id": "m_dcf48c1847d94301b0dd",
+   "model_fallbacks": [],
+   "tools": [
+    "web_search",
+    "fetch_url",
+    "read_pdf",
+    "academic_search",
+    "spawn_agent",
+    "wait_for",
+    "get_result",
+    "message_agent",
+    "cancel_agent",
+    "finish"
+   ],
+   "mode": "auto",
+   "status": "waiting_children",
+   "step_n": 13,
+   "budget": {
+    "tokens": 972542,
+    "tool_calls": 150,
+    "steps": 40,
+    "wall_s": 5400
+   },
+   "used": {
+    "tokens_in": 77992,
+    "tokens_out": 12847,
+    "model_calls": 11,
+    "tool_calls": 10,
+    "wall_ms": 742124
+   },
+   "waiting_on": {
+    "call": "wtc_17a38a724d7243e6a2ac",
+    "tasks": [
+     "wt_8deaf7014ed84e3a98f3"
+    ],
+    "mode": "all",
+    "until": 1795991376.8287609
+   },
+   "result_summary": "",
+   "error": "",
+   "crash_count": 0,
+   "created_at": 1795988833.2764096,
+   "started_at": 1795988833.2478538,
+   "finished_at": null,
+   "used_tokens_in": 77992,
+   "used_tokens_out": 12847,
+   "used_model_calls": 11,
+   "used_tool_calls": 10,
+   "used_wall_ms": 742124
+  },
+  {
+   "id": "wa_61eee761ac31406993e9",
+   "run_id": "wr_363ef99b8e364a219d13",
+   "task_id": "wt_bd82af967a574906ae58",
+   "parent_agent_id": "wa_12710879404e42aeaa6c",
+   "depth": 2,
+   "attempt": 0,
+   "role": "research",
+   "title": "Final Data Gatherer",
+   "model_id": "m_dcf48c1847d94301b0dd",
+   "model_fallbacks": [],
+   "tools": [
+    "web_search",
+    "fetch_url",
+    "read_pdf",
+    "finish"
+   ],
+   "mode": "auto",
+   "status": "running",
+   "step_n": 11,
+   "budget": {
+    "tokens": 471251,
+    "tool_calls": 75,
+    "steps": 40,
+    "wall_s": 5400
+   },
+   "used": {
+    "tokens_in": 53297,
+    "tokens_out": 9767,
+    "model_calls": 9,
+    "tool_calls": 9,
+    "wall_ms": 573100
+   },
+   "waiting_on": {},
+   "result_summary": "",
+   "error": "",
+   "crash_count": 0,
+   "created_at": 1795989101.9248378,
+   "started_at": 1795989101.9276469,
+   "finished_at": null,
+   "used_tokens_in": 53297,
+   "used_tokens_out": 9767,
+   "used_model_calls": 9,
+   "used_tool_calls": 9,
+   "used_wall_ms": 573100
+  },
+  {
+   "id": "wa_5eaca008776f491fbeeb",
+   "run_id": "wr_363ef99b8e364a219d13",
+   "task_id": "wt_8deaf7014ed84e3a98f3",
+   "parent_agent_id": "wa_4bd1e0eadf0541bd92f3",
+   "depth": 2,
+   "attempt": 0,
+   "role": "research",
+   "title": "Benchmark and Specification Detail Search",
+   "model_id": "m_dcf48c1847d94301b0dd",
+   "model_fallbacks": [],
+   "tools": [
+    "web_search",
+    "fetch_url",
+    "read_pdf",
+    "academic_search",
+    "finish"
+   ],
+   "mode": "auto",
+   "status": "running",
+   "step_n": 5,
+   "budget": {
+    "tokens": 445888,
+    "tool_calls": 75,
+    "steps": 40,
+    "wall_s": 5400
+   },
+   "used": {
+    "tokens_in": 9801,
+    "tokens_out": 2107,
+    "model_calls": 3,
+    "tool_calls": 3,
+    "wall_ms": 180450
+   },
+   "waiting_on": {},
+   "result_summary": "",
+   "error": "",
+   "crash_count": 0,
+   "created_at": 1795989538.2317455,
+   "started_at": 1795989538.2343519,
+   "finished_at": null,
+   "used_tokens_in": 9801,
+   "used_tokens_out": 2107,
+   "used_model_calls": 3,
+   "used_tool_calls": 3,
+   "used_wall_ms": 180450
+  }
+ ],
+ "pending_approvals": 0,
+ "approvals": []
+}
