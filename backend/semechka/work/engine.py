@@ -22,7 +22,7 @@ import uuid
 
 from sqlalchemy import func, select, update
 
-from . import deps2, runs
+from . import deps2, hostgc, runs
 from .journal import (AGENT_LIVE, AGENT_TERMINAL, CALL_TERMINAL, HEARTBEAT_S, LEAD_KEY, LEASE_S, RUN_TERMINAL, Limits, dec,
                       enc, in_db, limits, read, run_in, write)
 from .models import WkAgent, WkExecSession, WkInbox, WkRun, WkTask, WkToolCall
@@ -62,6 +62,7 @@ class Supervisor:
                 self.background(self.cancel_exec(h))
         self._tasks = [self.loop.create_task(self._pump(), name="work2-supervisor"),
                        self.loop.create_task(self._heartbeat(), name="work2-heartbeat")]
+        hostgc.maybe_drain(self)        # host workspaces of removed Work data still waiting (work/hostgc.py)
         self.kick()
 
     async def stop(self, timeout: float = 20.0) -> None:
@@ -191,6 +192,7 @@ class Supervisor:
     async def tick(self) -> None:
         self.stats["ticks"] += 1
         now = time.time()
+        hostgc.maybe_drain(self)
         active = await in_db(read, self.st, _anything_to_do)
         self._idle = not active and not self.runners
         if self._idle:
