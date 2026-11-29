@@ -7,11 +7,16 @@
   import { roleLabel, leadId, type RunFold } from '$lib/work2/fold';
   import { duration, when } from '$lib/work2/format';
   import { cancelCommand, execsFor, forget, runCommand } from '$lib/work2/term.svelte';
-  import type { WsOwner } from '$lib/work2/client';
+  import { toolResult, type WsOwner } from '$lib/work2/client';
+  import { execOutput } from '$lib/work2/format';
 
   let { owner, runs }: { owner: WsOwner; runs: RunFold[] } = $props();
-  const EXEC = /^(exec|shell|bash|run|run_command|terminal|command)$/i;
-  type Entry = { key: string; who: string; command: string; status: string; exit?: number | null; output: string; error?: string; at: number; seconds?: number; mine?: string };
+  const EXEC = /^(exec|shell|bash|run|run_command|run_python|terminal|command)$/i;
+  type Entry = { key: string; who: string; command: string; status: string; exit?: number | null; output: string; error?: string; at: number; seconds?: number; mine?: string; agent?: boolean };
+  // an agent's command streams its output only while the page watches that agent; a finished one's output is its saved
+  // result (GET /tool_calls/{id}/result), read once
+  let saved = $state<Record<string, { output: string; exit: number | null }>>({});
+  const asked = new Set<string>();
   const entries = $derived.by<Entry[]>(() => {
     const out: Entry[] = [];
     for (const f of runs) {
@@ -20,12 +25,19 @@
         if (!EXEC.test(t.tool)) continue;
         const a = t.agent_id ? f.agents[t.agent_id] : null;
         out.push({ key: t.id, who: !a || a.id === lead ? 'Lead' : roleLabel(a.role), command: String(t.args?.command ?? t.args?.cmd ?? t.args?.shell ?? t.title), status: t.status,
-          exit: t.exit_code, output: t.output, error: t.error, at: t.ts ?? 0, seconds: t.seconds });
+          exit: t.exit_code ?? saved[t.id]?.exit, output: t.output || saved[t.id]?.output || '', error: t.error, at: t.ts ?? 0, seconds: t.seconds, agent: true });
       }
     }
     for (const x of execsFor(owner)) out.push({ key: x.id, who: 'You', command: x.command, status: x.state === 'done' ? (x.exit_code ? 'failed' : 'succeeded') : x.state === 'starting' ? 'running' : x.state,
       exit: x.exit_code, output: x.output, error: x.error, at: x.started, seconds: x.ended ? x.ended - x.started : undefined, mine: x.state === 'running' ? x.id : undefined });
     return out.sort((a, b) => a.at - b.at);
+  });
+  $effect(() => {
+    for (const e of entries) {
+      if (!e.agent || e.output || asked.has(e.key) || !['succeeded', 'failed'].includes(e.status)) continue;
+      asked.add(e.key);
+      toolResult(e.key).then((r) => { saved[e.key] = execOutput(String(r.content ?? r.output ?? '')); }).catch(() => { /* the row keeps saying there is no output */ });
+    }
   });
   let open = $state<Record<string, boolean>>({});
   const isOpen = (e: Entry) => open[e.key] ?? (e.status === 'running' || e.key === entries[entries.length - 1]?.key);
@@ -76,7 +88,7 @@
   <form class="in" onsubmit={(e) => { e.preventDefault(); run(); }}>
     <label class="sr-only" for="wk-cmd">Command to run in the workspace</label>
     <span class="pr" aria-hidden="true">$</span>
-    <input id="wk-cmd" bind:this={input} bind:value={cmd} onkeydown={key} autocomplete="off" spellcheck="false" placeholder="Run a command in the workspace" />
+    <input id="wk-cmd" bind:this={input} bind:value={cmd} onkeydown={key} autocomplete="off" spellcheck="false" placeholder="Run a command" />
     <button class="btn sm" type="submit" disabled={!cmd.trim() || sending}>Run</button>
     {#if execsFor(owner).some((x) => x.state !== 'running' && x.state !== 'starting')}<button class="btn ghost sm" type="button" onclick={() => forget(owner)} title="Remove your finished commands from this list">Clear mine</button>{/if}
   </form>

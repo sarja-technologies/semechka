@@ -9,6 +9,7 @@
   import AgentTree from './AgentTree.svelte';
   import StatusMark from './StatusMark.svelte';
   import ToolRow from './ToolRow.svelte';
+  import StepReasoning from './StepReasoning.svelte';
   import { agentActive, isDone, leadId, roleLabel, tokens, type RunFold } from '$lib/work2/fold';
   import { duration, elapsed, tokensText } from '$lib/work2/format';
   import { modelLabel } from '$lib/work2/store.svelte';
@@ -63,15 +64,16 @@
 
         <div class="items">
           {#each sel.items as it (it.key)}
-            {#if it.k === 'step' && it.final}<details class="fin"><summary><span class="chev"><Icon name="chevdown" size={12} /></span>Wrote the answer</summary><div class="step"><Markdown text={it.text} /></div></details>
-            {:else if it.k === 'step'}<div class="step"><Markdown text={it.text} /></div>
-            {:else if it.k === 'tool' && f.tools[it.id]}<ToolRow t={f.tools[it.id]} onterminal={() => showTab('terminal')} />
+            {#if it.k === 'step' && it.final}<details class="fin"><summary><span class="chev"><Icon name="chevdown" size={12} /></span>Wrote the answer</summary><div class="step">
+              {#if it.has_reasoning || it.reasoning}<StepReasoning {view} rid={f.run.id} aid={it.agent_id} n={it.n} text={it.reasoning ?? ''} />{/if}<Markdown text={it.text} /></div></details>
+            {:else if it.k === 'step'}<div class="step">{#if it.has_reasoning || it.reasoning}<StepReasoning {view} rid={f.run.id} aid={it.agent_id} n={it.n} text={it.reasoning ?? ''} />{/if}<Markdown text={it.text} /></div>
+            {:else if it.k === 'tool' && f.tools[it.id]}<ToolRow t={f.tools[it.id]} onterminal={() => showTab('terminal')} {view} rid={f.run.id} why={f.why[it.id]} />
             {:else if it.k === 'notice'}<p class="note {it.level}"><Icon name="info" size={13} />{it.text}</p>
             {/if}
           {/each}
           {#if !sel.items.length && tx?.for === sel.id}
             {#if tx.error}<p class="small err">{tx.error}</p>
-            {:else}{#each tx.steps as s, i (i)}{#if s.content || s.text}<div class="step"><Markdown text={s.content ?? s.text} /></div>{/if}{/each}{/if}
+            {:else}{#each tx.steps as s, i (i)}{#if s.kind === 'assistant' && (s.content || s.reasoning)}<div class="step">{#if s.reasoning}<StepReasoning {view} rid={f.run.id} aid={sel.id} n={s.n} text={s.reasoning} />{/if}{#if s.content}<Markdown text={s.content} />{/if}</div>{/if}{/each}{/if}
           {/if}
           {#if agentActive(sel) && !isDone(f)}
             {#if sel.live.reasoning}<Thinking text={sel.live.reasoning} live />{/if}

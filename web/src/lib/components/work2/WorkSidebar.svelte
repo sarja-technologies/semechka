@@ -307,5 +307,5 @@
     .scrim { display: block; position: fixed; inset: 0; background: rgba(10, 12, 12, 0.5); z-index: 55; }
   }
   @media (prefers-reduced-motion: no-preference) { .side { transition: transform 160ms ease-out, visibility 160ms; } }
-  @media (pointer: coarse) { .ci, .row-btn, .search { min-height: 44px; } .more { width: 40px; height: 40px; } .kb { display: none; } }
+  @media (pointer: coarse) { .ci, .row-btn, .search { min-height: 44px; } .search input { height: 44px; } .more { width: 40px; height: 40px; } .kb { display: none; } }
 </style>

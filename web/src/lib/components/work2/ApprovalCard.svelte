@@ -2,6 +2,7 @@
   // An agent is parked until a person decides. Nothing runs before Approve; Deny tells the agent no (it can try another way).
   // Once decided, the card folds to one line that says what happened.
   import Icon from '$lib/components/Icon.svelte';
+  import { MAIN_ARG } from '$lib/work2/format';
   import type { ApprovalView } from '$lib/work2/fold';
   let { a, who, ondecide, disabled = false }: { a: ApprovalView; who: string; ondecide: (id: string, d: 'approve' | 'deny', note?: string) => Promise<boolean>; disabled?: boolean } = $props();
 
@@ -11,7 +12,8 @@
     record: 'wants to save this to memory', external: 'wants to do something outside the workspace'
   };
   const verb = $derived(VERB[a.effect ?? ''] ?? `asks to use ${a.tool}`);
-  const detail = $derived(a.args ? Object.entries(a.args).filter(([, v]) => v !== '' && v != null).map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`).join('\n') : '');
+  // what it will do: the title (the command, the file) and the other arguments; the one the title shows is not repeated
+  const detail = $derived(a.args ? Object.entries(a.args).filter(([k, v]) => v !== '' && v != null && k !== MAIN_ARG[a.tool]).map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`).join('\n') : '');
   const done: Record<string, string> = { approve: 'Approved', deny: 'Denied', expired: 'Denied: nobody answered in time', cancelled: 'Cancelled with the run' };
   let busy = $state(false), noting = $state(false), note = $state('');
   async function go(d: 'approve' | 'deny') { busy = true; try { if (await ondecide(a.id, d, note.trim() || undefined)) { noting = false; } } finally { busy = false; } }

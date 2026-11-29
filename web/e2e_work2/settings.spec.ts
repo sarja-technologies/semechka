@@ -1,15 +1,23 @@
-// Profile and project settings: plain forms saved together, then knowledge, memory review (accept, edit, delete),
-// decisions and archiving, each acting at once. Also the sidebar: profile switcher, new project, rename and delete.
-import { expect, test } from '@playwright/test';
-import { reset, shot } from './support';
+// Profile and project settings on the real backend: plain forms saved together, then knowledge, memory review (a memory the
+// run proposed, accept, edit, delete), decisions, findings, history and archiving, each acting at once. Also the sidebar:
+// profile switcher, new project, rename and delete a conversation.
+import { expect, test, TOPIC } from './support';
 
-test.beforeEach(async ({ request }) => { await reset(request); });
+const W = '/api/work/v2';
 
-test('profile settings: save the form, knowledge note, memory accept, edit and delete', async ({ page }) => {
+test('profile settings: save the form, knowledge note, memory accept, edit and delete', async ({ page, person }) => {
+  const p = await person.profile('Market research', { mode: 'auto' });
+  const j = await person.project(p.id, 'Heat pumps 2026');
+  // a finished run: the memory proposer suggests what to remember from it
+  await person.finishedRun({ pid: p.id, prj: j.id, text: TOPIC });
+  const tables = await person.api.post(`${W}/profiles/${p.id}/memories`, { text: 'Prefers tables for comparisons.', kind: 'preference' });
+  await person.api.post(`${W}/profiles/${p.id}/memories`, { text: 'Ground-source pumps are out of scope.', kind: 'context' });
+  expect(tables.status).toBe('active');
+
   await page.goto('/work');
   await page.getByTestId('profile-switcher').click();
   await page.getByRole('menuitem', { name: 'Profile settings' }).click();
-  await expect(page.getByRole('heading', { name: 'Northwind research', level: 1 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Market research', level: 1 })).toBeVisible();
   const save = page.getByRole('button', { name: 'Save changes' });
   await expect(save).toHaveCount(0); // the save bar appears only once something changed
   await page.getByLabel('Instructions').fill('Answer in plain English. Cite every claim with its source.');
@@ -21,36 +29,45 @@ test('profile settings: save the form, knowledge note, memory accept, edit and d
   await expect(page.getByLabel('Instructions')).toHaveValue('Answer in plain English. Cite every claim with its source.');
   await expect(page.getByLabel('Depth')).toHaveValue('deep');
 
-  // knowledge: a note
+  // knowledge: a note, indexed by the server
   await page.getByRole('button', { name: 'Add a note' }).click();
   const dlg = page.getByRole('dialog', { name: 'Add a note' });
   await dlg.getByLabel('Title').fill('Price policy');
   await dlg.getByLabel('Text').fill('List prices include installation.');
   await dlg.getByRole('button', { name: 'Add note' }).click();
-  await expect(page.locator('#knowledge').getByText('Price policy')).toBeVisible();
+  const note = page.locator('#knowledge li', { hasText: 'Price policy' });
+  await expect(note).toBeVisible();
+  await expect(note).toContainText(/Indexed|Indexing/);
 
-  // memory review
+  // memory review: the run's proposal is accepted; another memory is edited, a third deleted
   const memory = page.locator('#memory');
   const proposed = memory.locator('[data-testid="memory"][data-status="proposed"]');
-  await expect(proposed).toHaveCount(2);
-  await proposed.filter({ hasText: 'Skatteverket' }).getByRole('button', { name: 'Accept' }).click();
-  await expect(memory.locator('[data-status="active"]', { hasText: 'Skatteverket' })).toBeVisible();
   await expect(proposed).toHaveCount(1);
-  const tables = memory.locator('[data-testid="memory"]', { hasText: 'Prefers tables' });
-  await tables.getByRole('button', { name: 'Edit this memory' }).click();
+  await expect(proposed).toContainText('Prefers sources from 2026 or later.');
+  await proposed.getByRole('button', { name: 'Accept' }).click();
+  await expect(memory.locator('[data-status="active"]', { hasText: 'Prefers sources from 2026 or later.' })).toBeVisible();
+  await expect(proposed).toHaveCount(0);
+  await memory.locator('[data-testid="memory"]', { hasText: 'Prefers tables' }).getByRole('button', { name: 'Edit this memory' }).click();
   await memory.getByLabel('Memory text').fill('Prefers tables for comparisons of more than two items.');
   await memory.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(memory.getByText('Prefers tables for comparisons of more than two items.')).toBeVisible();
-  await memory.locator('[data-testid="memory"]', { hasText: 'ground-source' }).getByRole('button', { name: 'Delete this memory' }).click();
+  await memory.locator('[data-testid="memory"]', { hasText: 'Ground-source' }).getByRole('button', { name: 'Delete this memory' }).click();
   await page.getByRole('dialog', { name: 'Delete this memory?' }).getByRole('button', { name: 'Delete memory' }).click();
-  await expect(memory.getByText('ground-source')).toHaveCount(0);
-  await page.evaluate(() => scrollTo(0, 0));
-  await shot(page, 'profile-settings-1440-light');
+  await expect(memory.getByText('Ground-source')).toHaveCount(0);
+  // what the server now holds
+  const mem = await person.api.get(`${W}/profiles/${p.id}/memories`);
+  expect(mem.map((m: any) => [m.text, m.status]).sort()).toEqual([['Prefers sources from 2026 or later.', 'active'], ['Prefers tables for comparisons of more than two items.', 'active']]);
 });
 
-test('project settings: brief, permission mode, decisions, findings, history; archive', async ({ page }) => {
-  await page.goto('/work/p/wpj_heat');
-  await expect(page.getByRole('heading', { name: 'Heat pump market 2026', level: 1 })).toBeVisible();
+test('project settings: brief, permission mode, decisions, findings, history; archive', async ({ page, person }) => {
+  const p = await person.profile('Market research', { mode: 'auto' });
+  const j = await person.project(p.id, 'Heat pumps 2026');
+  await person.finishedRun({ pid: p.id, prj: j.id, text: TOPIC });
+  await person.api.post(`${W}/projects/${j.id}/decisions`, { title: 'Currency', decision: 'All amounts in euros.' });
+  await person.api.post(`${W}/projects/${j.id}/knowledge`, { title: 'Installer list', text: 'Twelve installers in the Helsinki region.' });
+
+  await page.goto(`/work/p/${j.id}`);
+  await expect(page.getByRole('heading', { name: 'Heat pumps 2026', level: 1 })).toBeVisible();
   await page.getByLabel('Objectives').fill('Rank the three markets, with evidence.');
   await page.getByRole('radio', { name: /^Ask/ }).check();
   await page.getByRole('button', { name: 'Save changes' }).click();
@@ -60,6 +77,7 @@ test('project settings: brief, permission mode, decisions, findings, history; ar
   await expect(page.getByRole('radio', { name: /^Ask/ })).toBeChecked();
   // Full is more than the profile (Automatic) allows
   await expect(page.getByRole('radio', { name: /^Full Workspace Access/ })).toBeDisabled();
+  expect((await person.api.get(`${W}/projects/${j.id}`)).permission_mode).toBe('ask');
 
   await page.getByRole('button', { name: 'Record a decision' }).click();
   const dlg = page.getByRole('dialog', { name: 'Record a decision' });
@@ -67,23 +85,32 @@ test('project settings: brief, permission mode, decisions, findings, history; ar
   await dlg.getByLabel('Decision').fill('One page per country.');
   await dlg.getByRole('button', { name: 'Record decision' }).click();
   await expect(page.locator('#decisions').getByText('Report format', { exact: true })).toBeVisible();
-  await page.getByLabel('Status of Currency').selectOption('active');
-  await expect(page.getByLabel('Status of Currency')).toHaveValue('active');
+  const status = page.getByLabel('Status of Currency');
+  const next = (await status.inputValue()) === 'superseded' ? 'active' : 'superseded';
+  await status.selectOption(next);
+  await expect.poll(async () => (await person.api.get(`${W}/projects/${j.id}/decisions`)).find((d: any) => d.title === 'Currency')?.status).toBe(next);
 
   for (const h of ['Verified', 'Conflicting', 'Assumptions', 'Open questions']) await expect(page.locator('#findings').getByRole('heading', { name: h })).toBeVisible();
-  await expect(page.locator('#history').getByRole('link', { name: /Compare heat pump subsidies/ })).toBeVisible();
-  await expect(page.locator('#knowledge').getByText('Not indexed')).toBeVisible();
-  await page.evaluate(() => scrollTo(0, 0));
-  await shot(page, 'project-settings-1440-light');
+  await expect(page.locator('#history').getByRole('link', { name: /Size up the European heat pump market/ })).toBeVisible();
+  await expect(page.locator('#knowledge li', { hasText: 'Installer list' })).toContainText(/Indexed|Indexing/);
+  await expect(page.locator('#artifacts').getByText('European heat pumps 2026')).toBeVisible();
 
   await page.getByRole('button', { name: 'Archive project…' }).click();
   await page.getByRole('dialog', { name: 'Archive this project?' }).getByRole('button', { name: 'Archive project' }).click();
   await page.waitForURL(/\/work(\?|$)/);
-  await expect(page.getByRole('button', { name: 'Heat pump market 2026', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Heat pumps 2026', exact: true })).toHaveCount(0);
+  expect((await person.api.get(`${W}/projects/${j.id}`)).status).toBe('archived');
 });
 
-test('sidebar: switch profile, new project, rename and delete a conversation', async ({ page }) => {
+test('sidebar: switch profile, new project, rename and delete a conversation', async ({ page, person }) => {
+  const work = await person.profile('Market research', { mode: 'auto' });
+  const j = await person.project(work.id, 'Heat pumps 2026');
+  await person.conversation(work.id, 'Clean up the installer price list', j.id);
+  const home = await person.profile('Personal', { mode: 'ask' });
+  await person.conversation(home.id, 'Plan a weekend in Turku');
+
   await page.goto('/work');
+  await expect(page.getByTestId('profile-switcher')).toContainText('Market research');
   await page.getByTestId('profile-switcher').click();
   await page.getByRole('menuitemradio', { name: 'Personal' }).click();
   await expect(page.getByTestId('profile-switcher')).toContainText('Personal');
@@ -96,6 +123,7 @@ test('sidebar: switch profile, new project, rename and delete a conversation', a
   await dlg.getByRole('button', { name: 'Create project' }).click();
   await expect(page.getByRole('heading', { name: 'Summer house' })).toBeVisible();
   await expect(page.getByTestId('project-chip')).toContainText('Summer house');
+  expect((await person.api.get(`${W}/profiles/${home.id}/projects`)).map((x: any) => x.name)).toContain('Summer house');
 
   const row = page.getByRole('link', { name: 'Plan a weekend in Turku' });
   await row.hover();
@@ -109,4 +137,5 @@ test('sidebar: switch profile, new project, rename and delete a conversation', a
   await page.getByRole('menuitem', { name: 'Delete…' }).click();
   await page.getByRole('dialog', { name: 'Delete this conversation?' }).getByRole('button', { name: 'Delete conversation' }).click();
   await expect(page.getByRole('link', { name: 'Weekend in Turku, June' })).toHaveCount(0);
+  expect((await person.api.get(`${W}/conversations?profile_id=${home.id}`)).length).toBe(0);
 });

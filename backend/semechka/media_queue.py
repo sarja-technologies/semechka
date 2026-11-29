@@ -413,6 +413,11 @@ async def dispatch_once(st) -> int:
     lock = _dispatch_lock(st)
     if lock.locked():
         return 0
+    # Nothing waiting to be dispatched (the usual case): no write transaction. The write below waits for the database's write
+    # gate on the event loop, and a request handler that holds the gate needs the event loop to finish (see film_engine.tick_once).
+    with st.db.session() as s:
+        if s.execute(select(MediaJob.id).where(MediaJob.status == "queued", MediaJob.remote_id == None).limit(1)).first() is None:  # noqa: E711
+            return 0
     dispatched = 0
     async with lock:
         # 1. Finalize any pending jobs that were cancelled before dispatch.

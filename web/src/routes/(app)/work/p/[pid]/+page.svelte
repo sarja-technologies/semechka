@@ -151,7 +151,7 @@
         {#if listErr.artifacts}<p class="small err">{listErr.artifacts}</p>
         {:else if !artifacts.length}<p class="small muted">Reports, documents and data produced in this project appear here.</p>
         {:else}<ul class="rows">{#each artifacts as a (a.id)}<li><Icon name="file" size={15} /><span class="nm">{a.title}</span><span class="small muted">{[a.size != null ? bytes(a.size) : '', day(a.created_at)].filter(Boolean).join(', ')}</span>
-          <a class="btn ghost icon sm" href={W.artifactContentUrl(a.id, true)} download aria-label={`Download ${a.title}`} title="Download"><Icon name="download" size={14} /></a></li>{/each}</ul>{/if}
+          <a class="btn ghost icon sm" href={W.artifactContentUrl(a.id)} download aria-label={`Download ${a.title}`} title="Download"><Icon name="download" size={14} /></a></li>{/each}</ul>{/if}
       </section>
 
       <section id="memory"><h2>Memory</h2><MemoryList profileId={p.profile_id} projectId={p.id} /></section>

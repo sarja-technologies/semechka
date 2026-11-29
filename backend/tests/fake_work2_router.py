@@ -226,15 +226,23 @@ async def chat(req: Request):
         try:
             if plan.get("delay"):
                 await asyncio.sleep(plan["delay"])
+            wd = float(plan.get("word_delay") or 0.0)     # seconds between streamed words (a visibly streaming model)
             if think:
-                yield ev({"reasoning_content": "Let me "})
-                yield ev({"reasoning_content": "work it out."})
+                for part in (plan["reasoning"].split(" ") if plan.get("reasoning") else ["Let me", "work it out."]):
+                    yield ev({"reasoning_content": part + " "})
+                    if wd:
+                        await asyncio.sleep(wd)
             if "slow" in plan:
                 for i in range(plan["slow"]):
                     yield ev({"content": f"w{i} "})
                     await asyncio.sleep(0.05)
                 yield ev({}, "stop")
             elif "tool_calls" in plan:
+                if plan.get("content"):                            # a sentence before the calls, as real models often do
+                    for w in plan["content"].split(" "):
+                        yield ev({"content": w + " "})
+                        if wd:
+                            await asyncio.sleep(wd)
                 tag = uuid.uuid4().hex[:8] if scripted else ""     # a real router's ids differ on every turn
                 for i, (name, args) in enumerate(plan["tool_calls"]):
                     raw = json.dumps(args)
@@ -247,6 +255,8 @@ async def chat(req: Request):
                 words = plan["content"].split(" ")
                 for i, w in enumerate(words):
                     yield ev({"content": w + (" " if i < len(words) - 1 else "")})
+                    if wd:
+                        await asyncio.sleep(wd)
                 yield ev({}, "stop")
             yield "data: " + json.dumps({"choices": [], "usage": {"prompt_tokens": 20, "completion_tokens": 7},
                                          "timings": {"prompt_per_second": 900.0, "predicted_per_second": 70.0}}) + "\n\n"

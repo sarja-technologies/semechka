@@ -3,19 +3,30 @@
   // The person watches; the agents drive (their browser actions follow the permission mode like any other tool).
   import Icon from '$lib/components/Icon.svelte';
   import { browserSessions, screenshotUrl, errMsg } from '$lib/work2/client';
-  import { roleLabel, leadId, type RunFold, type BrowserView } from '$lib/work2/fold';
+  import { isDone, roleLabel, leadId, type RunFold, type BrowserView } from '$lib/work2/fold';
   import { safeUrl, when } from '$lib/work2/format';
 
   let { f }: { f: RunFold | null } = $props();
+  // the run's sessions as the server lists them (with their state: open or closed), read when the run is opened here and
+  // again when it ends; the stream adds what each session did
   let fetched = $state<{ for: string; list: BrowserView[]; error: string } | null>(null);
   $effect(() => {
     const run = f;
-    if (!run || Object.keys(run.browser).length || fetched?.for === run.run.id) return;
-    fetched = { for: run.run.id, list: [], error: '' };
-    browserSessions(run.run.id).then((l) => { if (fetched?.for === run.run.id) fetched = { for: run.run.id, list: l.map((s) => ({ ...s, actions: [] })), error: '' }; })
-      .catch((e) => { if (fetched?.for === run.run.id) fetched = { for: run.run.id, list: [], error: errMsg(e) }; });
+    if (!run) return;
+    const key = `${run.run.id}:${isDone(run)}`;
+    if (fetched?.for === key) return;
+    fetched = { for: key, list: fetched?.for.startsWith(`${run.run.id}:`) ? fetched.list : [], error: '' };
+    browserSessions(run.run.id).then((l) => { if (fetched?.for === key) fetched = { for: key, list: l.map((s) => ({ ...s, actions: [] })), error: '' }; })
+      .catch((e) => { if (fetched?.for === key) fetched = { ...fetched, error: errMsg(e) }; });
   });
-  const sessions = $derived(f && Object.keys(f.browser).length ? Object.values(f.browser) : fetched?.for === f?.run.id ? fetched?.list ?? [] : []);
+  const sessions = $derived.by<BrowserView[]>(() => {
+    const listed = fetched && f && fetched.for.startsWith(`${f.run.id}:`) ? fetched.list : [];
+    const live = f ? Object.values(f.browser) : [];
+    const byId = new Map(listed.map((s) => [s.id, s]));
+    const out: BrowserView[] = live.map((s) => ({ ...s, state: byId.get(s.id)?.state ?? s.state }));
+    for (const s of listed) if (!out.some((x) => x.id === s.id)) out.push(s);
+    return out;
+  });
   let pick = $state<string | null>(null);
   const cur = $derived(sessions.find((s) => s.id === pick) ?? sessions[sessions.length - 1] ?? null);
   const who = (s: BrowserView) => { if (!f || !s.agent_id) return ''; const a = f.agents[s.agent_id]; return !a ? '' : a.id === leadId(f) ? 'Lead' : roleLabel(a.role); };
@@ -38,9 +49,10 @@
       {#if safeUrl(cur.url)}<a class="btn ghost icon sm" href={cur.url} target="_blank" rel="noopener noreferrer nofollow" aria-label="Open this page in a new tab" title="Open in a new tab"><Icon name="external" size={14} /></a>{/if}
     </div>
     {#if cur.title}<p class="ttl">{cur.title}</p>{/if}
+    {#if cur.state === 'closed'}<p class="tiny muted pad0">The agent has closed this browser; this is the last screenshot it took.</p>{/if}
     <div class="shot">
       {#if shotErr}<p class="small muted">{shotErr}</p>
-      {:else}<img src={screenshotUrl(cur.id, cur.shot || cur.updated_at)} alt={`Screenshot of ${cur.title || cur.url}`} onerror={() => (shotErr = 'No screenshot yet.')} />{/if}
+      {:else}<img src={screenshotUrl(cur.id, cur.shot || cur.updated_at)} alt={`Screenshot of ${cur.title || cur.url}`} onerror={() => (shotErr = cur.state === 'closed' ? 'The agent closed the browser without taking a screenshot.' : 'No screenshot yet.')} />{/if}
     </div>
     {#if cur.updated_at}<p class="tiny muted pad0">Updated {when(cur.updated_at)}</p>{/if}
     <h3 class="lh">What it did</h3>

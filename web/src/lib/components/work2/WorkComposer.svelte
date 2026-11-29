@@ -140,5 +140,6 @@
   .x:hover { background: var(--hover); color: var(--fg); } .x:focus-visible { outline: 2px solid var(--accent); }
   @media (pointer: coarse) { .round { width: 40px; height: 40px; } .chipb { height: 36px; } }
   /* phones: the chips get their own row above the buttons, so neither is squeezed into an unreadable stub */
-  @media (max-width: 560px) { .ctl { order: -1; flex-basis: 100%; margin-left: 4px; } }
+  /* on a phone the chips wrap rather than shrink: the permission mode in particular must stay readable */
+  @media (max-width: 560px) { .ctl { order: -1; flex-basis: 100%; margin-left: 4px; flex-wrap: wrap; row-gap: 6px; } .ctl > :global(*) { flex: 0 0 auto; } }
 </style>

@@ -77,7 +77,10 @@ class ProfilePatch(BaseModel):
 
 @router.get("/profiles")
 def list_profiles(archived: int = 0, ctx: Ctx = Depends(current)):
-    return [P.profile_view(ctx.st, ctx.s, p, detail=False) for p in P.list_profiles(ctx.st, ctx.s, ctx.principal, include_archived=bool(archived))]
+    # The web composer names the lead model from the active profile's list row, so the row carries the model choices too
+    # (ids only: no prompts, keys or counts).
+    return [{**P.profile_view(ctx.st, ctx.s, p, detail=False), "model_prefs": p.model_prefs or {}}
+            for p in P.list_profiles(ctx.st, ctx.s, ctx.principal, include_archived=bool(archived))]
 
 
 @router.post("/profiles")

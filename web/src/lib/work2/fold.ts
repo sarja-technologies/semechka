@@ -6,6 +6,7 @@
 // that the next complete `step` / `tool_result` replaces. Updates are immutable (the store keeps the fold in $state.raw), and a
 // batch that changes nothing returns the very same object.
 import type { AgentRec, ArtifactRec, BrowserSession, Message, RunRec, SourceRec, TaskRec, WorkEvent } from './types';
+import { toolTitle } from './format.ts';
 
 export const OUTPUT_CAP = 64 * 1024;
 
@@ -19,7 +20,7 @@ export type ApprovalView = {
   risk?: string; elevated?: boolean; decision?: string; decided_by?: string | null; note?: string; ts?: number;
 };
 export type Item =
-  | { k: 'step'; key: string; agent_id: string; n?: number; text: string; reasoning?: string; final?: boolean; ts?: number }
+  | { k: 'step'; key: string; agent_id: string; n?: number; text: string; reasoning?: string; has_reasoning?: boolean; final?: boolean; ts?: number }
   | { k: 'tool'; key: string; id: string; agent_id: string }
   | { k: 'approval'; key: string; id: string; agent_id: string }
   | { k: 'notice'; key: string; text: string; level: string; agent_id?: string | null; ts?: number }
@@ -42,6 +43,10 @@ export type RunFold = {
   browser: Record<string, BrowserView>;
   final: Message | null;
   delivered: string[];
+  /** the model step that made each tool call (step events name their calls): its reasoning explains the call */
+  why: Record<string, { agent_id: string; n?: number; reasoning?: string; has_reasoning?: boolean }>;
+  /** messages the person queued while this run worked (they start the next run; until then they belong to this one) */
+  queued: string[];
 };
 
 export const DONE = new Set(['succeeded', 'partial_success', 'failed', 'cancelled']);
@@ -50,7 +55,7 @@ const WAITING = new Set(['waiting_approval', 'waiting_children', 'waiting_input'
 export const agentActive = (a: { status: string }) => a.status === 'running' || a.status === 'cancelling' || WAITING.has(a.status);
 
 export function emptyRun(id: string): RunFold {
-  return { run: { id }, lastId: 0, agents: {}, order: [], tools: {}, approvals: {}, timeline: [], tasks: [], sources: [], artifacts: [], browser: {}, final: null, delivered: [] };
+  return { run: { id }, lastId: 0, agents: {}, order: [], tools: {}, approvals: {}, timeline: [], tasks: [], sources: [], artifacts: [], browser: {}, final: null, delivered: [], why: {}, queued: [] };
 }
 
 /** The lead is the root of the tree: no parent (depth 0). With several roots the first one started is the lead. */
@@ -63,6 +68,7 @@ const str = (v: unknown) => (typeof v === 'string' ? v : v == null ? '' : String
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
 const capTail = (s: string) => (s.length > OUTPUT_CAP ? s.slice(s.length - OUTPUT_CAP) : s);
 const COUNTERS = ['used_tokens_in', 'used_tokens_out', 'used_tool_calls', 'used_model_calls', 'used_wall_ms', 'used_agents', 'step_n'] as const;
+const DECIDED = new Set(['approved', 'denied', 'running', 'succeeded', 'failed', 'cancelled', 'interrupted']);
 function counters(src: Record<string, any>): Record<string, number> {
   const o: Record<string, number> = {};
   for (const k of COUNTERS) { const v = num(src[k]); if (v !== undefined) o[k] = v; }
@@ -71,15 +77,33 @@ function counters(src: Record<string, any>): Record<string, number> {
 
 /** Seed (or refresh) the fold from GET /runs/{rid}: run fields, counters, tasks and the agent tree. Events still apply on top. */
 export function seed(f: RunFold, r: RunRec): RunFold {
-  const d: RunFold = { ...f, run: { ...f.run, ...stripRun(r) }, agents: { ...f.agents }, order: f.order.slice() };
-  for (const a of r.agents ?? []) upsertAgent(d, a.id, a);
+  const d: RunFold = { ...f, run: { ...f.run, ...stripRun(r) }, agents: { ...f.agents }, order: f.order.slice(), approvals: { ...f.approvals } };
+  if (num(r.used_tokens_in) !== undefined || num(r.used_tokens_out) !== undefined) d.run.used_tokens = (r.used_tokens_in ?? 0) + (r.used_tokens_out ?? 0);
+  for (const a of r.agents ?? []) upsertAgent(d, a.id, flatAgent(a));
   const tasks = r.tasks ?? r.plan?.tasks;
   if (tasks?.length) d.tasks = tasks.map((t) => ({ ...t }));
+  // approvals that wait now (the snapshot lists them: a page opened mid-run shows them before the events replay)
+  for (const c of r.approvals ?? []) {
+    if (!c?.id || d.approvals[c.id]?.decision || DECIDED.has(String(c.status ?? ''))) continue;
+    d.approvals[c.id] = { ...(d.approvals[c.id] ?? {}), ...approvalOf(c, c.agent_id ?? ''), ts: num(c.created_at) };
+  }
   return d;
 }
 function stripRun(r: RunRec): Partial<RunRec> {
-  const { agents: _a, tasks: _t, plan: _p, ...rest } = r;
+  const { agents: _a, tasks: _t, plan: _p, approvals: _x, ...rest } = r;
   return rest;
+}
+/** An agent record's counters come nested (used.tokens_in) and flat (used_tokens_in); the flat ones are what the screen reads. */
+function flatAgent(a: AgentRec & Record<string, any>): Partial<AgentRec> {
+  const u = a.used && typeof a.used === 'object' ? a.used : {};
+  const o: Record<string, unknown> = { ...a };
+  for (const k of ['tokens_in', 'tokens_out', 'tool_calls', 'model_calls', 'wall_ms'] as const) if (o[`used_${k}`] === undefined && num(u[k]) !== undefined) o[`used_${k}`] = u[k];
+  return o as Partial<AgentRec>;
+}
+function approvalOf(ev: Record<string, any>, agent: string): ApprovalView {
+  const tool = str(ev.tool), args = (ev.args && typeof ev.args === 'object' ? ev.args : null) as Record<string, unknown> | null;
+  return { id: str(ev.tool_call_id ?? ev.id), agent_id: agent, tool, title: str(ev.title) || toolTitle(tool, args), reason: str(ev.reason ?? ev.approval_reason) || undefined,
+    effect: ev.effect, args, risk: ev.risk || undefined, elevated: !!(ev.elevated ?? ev.risk) };
 }
 
 function upsertAgent(d: RunFold, id: string, patch: Partial<AgentRec>) {
@@ -104,7 +128,7 @@ const isLead = (d: RunFold, agent: string | null | undefined) => !agent || !d.ag
 export function apply(f: RunFold, events: WorkEvent[]): RunFold {
   let d: RunFold | null = null;
   const draft = () => (d ??= { ...f, run: { ...f.run }, agents: { ...f.agents }, order: f.order.slice(), tools: { ...f.tools }, approvals: { ...f.approvals },
-    timeline: f.timeline.slice(), tasks: f.tasks.slice(), sources: f.sources.slice(), artifacts: f.artifacts.slice(), browser: { ...f.browser }, delivered: f.delivered.slice() });
+    timeline: f.timeline.slice(), tasks: f.tasks.slice(), sources: f.sources.slice(), artifacts: f.artifacts.slice(), browser: { ...f.browser }, delivered: f.delivered.slice(), why: { ...f.why }, queued: f.queued.slice() });
   let last = f.lastId;
   for (const ev of events) {
     if (!ev || !ev.type) continue;
@@ -140,7 +164,11 @@ function durable(d: RunFold, ev: WorkEvent) {
   switch (t) {
     case 'run_status': {
       const s = str(ev.status);
-      if (s) d.run.status = s;
+      // A finished run's replay starts with its old statuses. Applied, they made the run look running again for a moment
+      // (and the conversation opened the panel on it), so a status older than the snapshot never undoes a final one.
+      const snap = num((d.run as Record<string, unknown>).last_event_id), eid = num(ev.id);
+      const stale = DONE.has(str(d.run.status)) && !DONE.has(s) && snap !== undefined && eid !== undefined && eid <= snap;
+      if (s && !stale) d.run.status = s;
       for (const k of ['error', 'title'] as const) if (ev[k] !== undefined) (d.run as any)[k] = ev[k];
       for (const k of ['started_at', 'finished_at'] as const) if (num(ev[k]) !== undefined) (d.run as any)[k] = ev[k];
       if (s === 'cancelling' || DONE.has(s)) for (const id of Object.keys(d.approvals)) if (!d.approvals[id].decision) d.approvals[id] = { ...d.approvals[id], decision: 'cancelled' };
@@ -182,9 +210,15 @@ function durable(d: RunFold, ev: WorkEvent) {
     case 'step': {
       const a = touchAgent(d, agent);
       const text = str(ev.text ?? ev.content);
+      // the step event names its reasoning (has_reasoning) but does not carry it: what streamed live is kept, the rest is in
+      // the agent's transcript
+      const reasoning = str(ev.reasoning) || a?.live.reasoning || '';
+      const has = !!ev.has_reasoning || !!reasoning;
       if (a) a.live = { text: '', reasoning: '' };
-      if (!text.trim() && !ev.reasoning) return;
-      pushItem(d, { k: 'step', key: `s${ev.id ?? `${agent}:${ev.n}`}`, agent_id: agent ?? '', n: num(ev.n), text, reasoning: str(ev.reasoning) || undefined, final: !!ev.final, ts }, isLead(d, agent));
+      const calls = Array.isArray(ev.tool_calls) ? ev.tool_calls : [];
+      for (const c of calls) { const id = str(c?.id); if (id) d.why[id] = { agent_id: agent ?? '', n: num(ev.n), reasoning: reasoning || undefined, has_reasoning: has }; }
+      if (!text.trim()) return;   // a step that only called tools: its reasoning is shown with those calls
+      pushItem(d, { k: 'step', key: `s${ev.id ?? `${agent}:${ev.n}`}`, agent_id: agent ?? '', n: num(ev.n), text, reasoning: reasoning || undefined, has_reasoning: has, final: !!ev.final, ts }, isLead(d, agent));
       return;
     }
     case 'tool_call': {
@@ -192,8 +226,9 @@ function durable(d: RunFold, ev: WorkEvent) {
       if (!id) return;
       const known = !!d.tools[id];
       const cur = d.tools[id] ?? { id, agent_id: agent ?? '', tool: '', title: '', status: 'requested', output: '' };
-      d.tools[id] = { ...cur, tool: str(ev.tool) || cur.tool, title: str(ev.title ?? ev.summary) || cur.title || str(ev.tool), effect: ev.effect ?? cur.effect,
-        args: ev.args ?? cur.args ?? null, status: str(ev.status) || (cur.status === 'requested' ? 'running' : cur.status), risk: ev.risk ?? cur.risk, ts: cur.ts ?? ts };
+      const tool = str(ev.tool ?? ev.call?.tool) || cur.tool, args = ev.args ?? ev.call?.args ?? cur.args ?? null;
+      d.tools[id] = { ...cur, tool, title: str(ev.title) || cur.title || toolTitle(tool, args), effect: ev.effect ?? ev.call?.effect ?? cur.effect,
+        args, status: str(ev.status) || (cur.status === 'requested' ? 'running' : cur.status), risk: ev.risk || cur.risk || undefined, ts: cur.ts ?? ts };
       if (!known) pushItem(d, { k: 'tool', key: `t${id}`, id, agent_id: agent ?? '' }, isLead(d, agent));
       return;
     }
@@ -201,7 +236,7 @@ function durable(d: RunFold, ev: WorkEvent) {
       const id = str(ev.tool_call_id ?? ev.call?.id);
       if (!id) return;
       const known = !!d.tools[id];
-      const cur = d.tools[id] ?? { id, agent_id: agent ?? '', tool: str(ev.tool), title: str(ev.title ?? ev.tool), status: 'running', output: '' };
+      const cur = d.tools[id] ?? { id, agent_id: agent ?? '', tool: str(ev.tool), title: str(ev.title) || toolTitle(str(ev.tool), null), status: 'running', output: '' };
       const out = ev.output ?? ev.output_tail;
       d.tools[id] = { ...cur, status: str(ev.status) || (ev.error ? 'failed' : 'succeeded'), summary: ev.summary ?? cur.summary, error: ev.error ?? cur.error,
         seconds: num(ev.seconds) ?? cur.seconds, exit_code: ev.exit_code ?? cur.exit_code, output: typeof out === 'string' ? capTail(out) : cur.output, diff: ev.diff ?? cur.diff };
@@ -211,12 +246,13 @@ function durable(d: RunFold, ev: WorkEvent) {
     case 'approval_request': {
       const id = str(ev.tool_call_id ?? ev.call?.id);
       if (!id) return;
-      const known = !!d.approvals[id];
-      d.approvals[id] = { ...(d.approvals[id] ?? {}), id, agent_id: agent ?? '', tool: str(ev.tool), title: str(ev.title ?? ev.summary ?? ev.tool), reason: ev.reason,
-        effect: ev.effect, args: ev.args ?? null, risk: ev.risk, elevated: !!(ev.elevated ?? ev.risk), ts };
-      if (d.tools[id]) d.tools[id] = { ...d.tools[id], status: 'awaiting_approval' };
-      // approvals are always in the main timeline, whichever agent asked: the person must see them
-      if (!known) { const it: Item = { k: 'approval', key: `a${id}`, id, agent_id: agent ?? '' }; pushItem(d, it, false); d.timeline.push(it); }
+      const prev = d.approvals[id];
+      d.approvals[id] = { ...(prev ?? {}), ...approvalOf(ev, agent ?? prev?.agent_id ?? ''), id, ts, ...(prev?.decision ? { decision: prev.decision } : {}) };
+      if (d.tools[id] && !prev?.decision) d.tools[id] = { ...d.tools[id], status: 'awaiting_approval' };
+      // approvals are always in the main timeline, whichever agent asked: the person must see them (a snapshot may have
+      // listed this one already, without its place in the timeline)
+      const key = `a${id}`;
+      if (!d.timeline.some((x) => x.key === key)) { const it: Item = { k: 'approval', key, id, agent_id: agent ?? '' }; pushItem(d, it, false); d.timeline.push(it); }
       return;
     }
     case 'approval_resolved': {
@@ -234,8 +270,22 @@ function durable(d: RunFold, ev: WorkEvent) {
       return;
     }
     case 'budget': {
-      const c = counters(ev);
-      if (agent && d.agents[agent]) upsertAgent(d, agent, c); else Object.assign(d.run, c, ev.budget ? { budget: ev.budget } : {});
+      // The flat counters are the agent's; the run's totals are under `run` ({tokens, tool_calls, agents, budget}). Those
+      // totals jump while several agents work (measured on one run: 27, 8246, 4204, 216, 8543 ... ending at the true 729),
+      // so the screen sums the agents' own counters, which only grow; the finished record equals that sum.
+      if (agent) upsertAgent(d, agent, counters(ev));
+      const r = ev.run && typeof ev.run === 'object' ? ev.run : null;
+      const all = Object.values(d.agents);
+      if (all.length) {
+        d.run.used_tokens = Math.max(d.run.used_tokens ?? 0, all.reduce((n, a) => n + tokens(a), 0));
+        d.run.used_tool_calls = Math.max(d.run.used_tool_calls ?? 0, all.reduce((n, a) => n + (a.used_tool_calls ?? 0), 0));
+        d.run.used_agents = Math.max(d.run.used_agents ?? 0, all.length);
+      } else if (r) {
+        if (num(r.tokens) !== undefined) d.run.used_tokens = r.tokens;
+        if (num(r.tool_calls) !== undefined) d.run.used_tool_calls = r.tool_calls;
+        if (num(r.agents) !== undefined) d.run.used_agents = r.agents;
+      }
+      if (r?.budget && typeof r.budget === 'object') d.run.budget = r.budget;
       return;
     }
     case 'source_added': {
@@ -259,14 +309,16 @@ function durable(d: RunFold, ev: WorkEvent) {
       const s = { ...(ev.session ?? {}) } as BrowserSession & Record<string, any>;
       const id = str(s.id ?? ev.browser_id ?? ev.session_id);
       if (!id) return;
-      const cur = d.browser[id] ?? { id, url: '', actions: [] };
+      const cur: BrowserView = d.browser[id] ?? { id, url: '', actions: [] };
       const act = ev.action;
       const actions = act ? [...cur.actions, { text: typeof act === 'string' ? act : describeAction(act), ts, url: act?.url }] : cur.actions;
       d.browser[id] = { ...cur, ...s, id, agent_id: s.agent_id ?? cur.agent_id ?? agent, url: str(s.url ?? ev.url) || cur.url, title: s.title ?? ev.title ?? cur.title,
-        updated_at: num(s.updated_at) ?? ts ?? cur.updated_at, actions: actions.slice(-200), shot: ev.screenshot ? (cur.shot ?? 0) + 1 : cur.shot ?? 0 };
+        state: str(s.state ?? ev.state) || cur.state, updated_at: num(s.updated_at) ?? ts ?? cur.updated_at, actions: actions.slice(-200), shot: ev.screenshot ? (cur.shot ?? 0) + 1 : cur.shot ?? 0 };
       return;
     }
     case 'notice': {
+      // the server confirms each message sent while the run works; a queued one waits for the next run
+      if (ev.kind === 'message_received' && ev.delivery === 'queue' && ev.message_id && !d.queued.includes(str(ev.message_id))) d.queued.push(str(ev.message_id));
       const text = str(ev.text ?? ev.message);
       if (text) pushItem(d, { k: 'notice', key: `n${ev.id ?? d.timeline.length}`, text, level: str(ev.level) || 'info', agent_id: agent, ts }, isLead(d, agent));
       return;
@@ -335,4 +387,5 @@ export function tree(f: RunFold): Tree {
 
 export const pendingApprovals = (f: RunFold) => Object.values(f.approvals).filter((a) => !a.decision);
 export const activeAgents = (f: RunFold) => f.order.map((id) => f.agents[id]).filter((a) => agentActive(a));
-export const tokens = (x: { used_tokens_in?: number; used_tokens_out?: number }) => (x.used_tokens_in ?? 0) + (x.used_tokens_out ?? 0);
+/** Tokens used: the run's own total when the server sent one (budget events), else input plus output. */
+export const tokens = (x: { used_tokens?: number; used_tokens_in?: number; used_tokens_out?: number }) => x.used_tokens ?? (x.used_tokens_in ?? 0) + (x.used_tokens_out ?? 0);

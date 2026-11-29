@@ -1,8 +1,8 @@
 # Work 0.22.0, workstream "web" (W6)
 
 Branch `work2/web` (from `feature/work-overhaul`). It contains the new Work screens in the SvelteKit app, built against the
-PLAN 5.1 contract (`/api/work/v2`), a mock of that contract, and a browser test suite that runs against the mock. No
-backend code was changed.
+PLAN 5.1 contract (`/api/work/v2`), and a browser test suite. The suite first ran against a mock of the contract; the
+integration-web workstream (W7, see `integration.md`) removed the mock and runs it against the real backend.
 
 ## What was built
 
@@ -107,9 +107,9 @@ backend code was changed.
 | `src/lib/work2/fold.test.ts` | node:test unit tests for fold, frames and format |
 | `src/lib/components/work2/*.svelte` | `WorkSidebar`, `WorkConversation`, `RunBlock`, `AgentTree`, `StatusMark`, `ToolRow`, `ApprovalCard`, `WorkComposer`, `ComposerControls`, `ChipMenu`, `ModelPicker`, `ModeMenu`, `RightPanel`, `AgentsPanel`, `FilesPanel`, `FileViewer`, `TerminalPanel`, `BrowserPanel`, `ArtifactsPanel`, `SourcesPanel`, `KnowledgeList`, `MemoryList` |
 | `src/routes/(app)/work/**` | `+layout.svelte`, `+page.svelte`, `c/[cid]`, `p/[pid]`, `profile/[id]` |
-| `dev/work2-mock/server.mjs` | Mock of `/api/work/v2` (node only, no dependencies) that also serves `build/` |
-| `playwright.work2.config.ts`, `e2e_work2/*.spec.ts` | Browser tests against the mock, plus the screenshots |
-| `docs/work2/screenshots/web/*.png` | Screenshots at 1440x900 and 390x844, light and dark |
+| `playwright.work2-real.config.ts` (and `playwright.work2.config.ts`, which re-exports it), `e2e_work2/*.spec.ts` | Browser tests against the real backend (`backend/tests/work2_devserver.py --script web`), plus the screenshots |
+| `docs/work2/screenshots/integration/*.png` | Screenshots against the real backend (`e2e_work2/shots.spec.ts`), 1440x900 and 390x844, light and dark |
+| `docs/work2/screenshots/web/*.png` | The earlier set, taken against the mock |
 
 The edits to shared files are all marked with a `---- work2:web ----` comment:
 
@@ -188,11 +188,12 @@ npx svelte-kit sync && npx svelte-check --tsconfig ./tsconfig.json --threshold e
 node --test src/lib/work2/fold.test.ts
 npx vite build
 bash ../scripts/design-lint.sh
-WORK2_SHOTS=<dir> npx playwright test -c playwright.work2.config.ts     # system Chrome; starts the mock on :8793 serving build/
+WORK2_E2E_PORT=89xx SEMECHKA_PY=~/work/semechka-h3refs/.venv/bin/python WORK2_SHOTS=<dir> \
+  npx playwright test -c playwright.work2-real.config.ts   # system Chrome; starts the real dev server serving build/
 ```
 
-The mock can be run by hand with `node dev/work2-mock/server.mjs --port 8793 --static build`. A POST to `/__mock/reset`
-with `{empty, speed, maxMode}` resets it, and `GET /__mock/log` returns the requests it received.
+The config starts `backend/tests/work2_devserver.py --script web` on `WORK2_E2E_PORT` (default 8793) with a fresh data
+directory (`WORK2_E2E_DATA`, default `web/.e2e-work2-real`). `WORK2_E2E_SPEED` scales the scripted model's pace.
 
 `node_modules` on Aurora must be a real copy (`cp -a`), not a symlink. Through a symlink, SvelteKit resolves `$lib` from
 the generated `node_modules/$app/tsconfig.json` relative to the source checkout, so svelte-check fails on every `$lib`
@@ -215,7 +216,7 @@ Logs are in `.ci/` there.
 The AS033 items are the scanner looking for React `onClick`, while Svelte 5 uses `onclick` with a delegated listener. The
 rendered pass confirms the delegated listener. The browser suite clicks every one of these controls.
 
-The browser suite drives, through the real built app against the mock:
+At that commit the browser suite drove, through the real built app against the mock:
 
 - send in Ask mode:
   - the activity line and a tree of 4 agents;
@@ -262,7 +263,8 @@ The browser suite drives, through the real built app against the mock:
 - phone at 390x844: the sidebar and the panel are sheets (390 px wide, full height); no sideways overflow.
 - screenshots at 1440x900 and 390x844, light and dark, checked for sideways overflow and for console or page errors.
 
-Screenshots (`docs/work2/screenshots/web/`), reviewed by eye:
+Screenshots taken against the mock at the time (`docs/work2/screenshots/web/`), reviewed by eye. The current set, against
+the real backend, is `docs/work2/screenshots/integration/` (listed in `integration.md`):
 
 - `new-{1440,390}-{light,dark}.png`
 - `run-approval-{1440,390}-{light,dark}.png`
@@ -291,8 +293,8 @@ Fixed after looking at them:
 
 ## Known limitations and things not verified
 
-- Everything was verified against the mock only, never against the real `/api/work/v2` backend: that is W7. Payload
-  shapes the contract leaves open are read tolerantly, and the integrator should check them:
+- (Superseded by W7: the suite now runs against the real backend, and the differences it found are fixed; see
+  `integration.md`.) At the time, everything was verified against the mock only. The open shapes were:
   - event payloads may be flat or nested under `payload`;
   - a delta's `offset`, when present, keeps replays idempotent;
   - exec stream frames are read as `event: output {text}` and `event: exit {exit_code}`; `chunk`, `stdout`, `stderr` and
@@ -317,4 +319,4 @@ Fixed after looking at them:
 - Exec output: `GET /exec/{id}/stream` should send `exit` with `exit_code` at the end, or a frame with `state: 'lost'`.
 - The gate: `GET /api/work/v2/status` is asked only by holders of `mode.work` (or `*`). Its `modes[].allowed` gives the
   administrator ceiling used for the effective mode.
-- Pass `MOCK_SPEED` to make the scripted run faster or slower in the tests (default 2).
+- Pass `WORK2_E2E_SPEED` to make the scripted run faster or slower in the tests (the mock's `MOCK_SPEED` is gone).

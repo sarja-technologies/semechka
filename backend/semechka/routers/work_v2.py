@@ -23,12 +23,16 @@ from .. import audit
 from ..deps import Ctx, abegin_write, current, require
 from ..work import deps2, engine, events, policy, runs
 from ..work.contracts import ExecUnavailable
-from ..work.gate import WorkError, ceiling, work2_gate
+from ..work.gate import WorkError, ceiling, check, work2_gate
 from ..work.journal import limits
 from ..work.models import WkAgent, WkExecSession, WkRun
 from ..work.tools import core
 
 router = APIRouter(prefix="/api/work/v2", dependencies=[Depends(work2_gate)])
+# GET /status runs the same gate itself: a person who holds `mode.work` asks it on every page load, and while Work is
+# switched off that answer is {enabled: false} with the reason, not a 403 the browser logs as a failed request on every page
+# of a server without Work. Without the permission it is still the gate's 403, so nobody else learns how Work is configured.
+status_router = APIRouter(prefix="/api/work/v2")
 
 SSE_HEADERS = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
 NO_STORE = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
@@ -55,9 +59,15 @@ def _err(code: str, message: str, status: int) -> HTTPException:
 
 
 # ---- status and models ---------------------------------------------------------------------------------------------------
-@router.get("/status")
+@status_router.get("/status")
 def status(ctx: Ctx = Depends(current)):
     st, s = ctx.st, ctx.s
+    try:
+        check(st, s, ctx.principal)
+    except WorkError as e:
+        if e.code == "disabled" and ctx.principal.can("mode.work"):
+            return {"enabled": False, "code": e.code, "message": e.message}
+        raise e.http() from None
     L = limits(st, s)
     problems: list[str] = []
     try:

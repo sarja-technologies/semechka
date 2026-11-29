@@ -21,7 +21,9 @@ export async function loadGate(me: any, force = false) {
   if (!me || !holds(me)) { Object.assign(gate, { checked: true, enabled: false, status: null, why: { kind: 'denied', message: 'Your group has no access to Work.' } }); return; }
   try {
     const s = await get<Status>('/api/work/v2/status');
-    Object.assign(gate, { checked: true, enabled: !!s.enabled, status: s, why: s.enabled ? null : { kind: 'disabled', message: 'Semechka Work is not switched on for this server.' } });
+    // while Work is switched off the server answers {enabled: false, message} (the reason) instead of an error
+    const off = (s as Status & { message?: string }).message;
+    Object.assign(gate, { checked: true, enabled: !!s.enabled, status: s.enabled ? s : null, why: s.enabled ? null : { kind: 'disabled', message: off || 'Semechka Work is not switched on for this server.' } });
   } catch (e) {
     let why: NonNullable<typeof gate.why> = { kind: 'error', message: 'Something unexpected happened. Try again.' };
     if (e instanceof ApiError) {
