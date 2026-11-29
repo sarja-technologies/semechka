@@ -20,7 +20,7 @@ from sqlalchemy import select
 from . import profiles
 from .contracts import ModelClient
 from .gate import WorkError
-from .models import WkRun, WorkConversation, WorkMessage, WorkProfile, WorkProject
+from .models import WkRun, WorkConversation, WorkMemory, WorkMessage, WorkProfile, WorkProject
 
 log = logging.getLogger("semechka.work.memory")
 MAX_PROPOSALS = 5
@@ -102,7 +102,10 @@ def _store(st, g: dict, props: dict) -> dict:
     prov = {"run_id": g["run_id"], "conversation_id": g["conversation_id"], "message_id": g["message_id"], "model": g["model_id"]}
     made = {"memories": [], "decisions": []}
     budget = MAX_PROPOSALS
+    from .models import WorkDecision
     with st.db.session(write=True) as s:
+        known = {i for (i,) in s.execute(select(WorkMemory.id).where(WorkMemory.profile_id == g["profile_id"])).all()}
+        known |= {i for (i,) in s.execute(select(WorkDecision.id).where(WorkDecision.profile_id == g["profile_id"])).all()}
         for m in props["memories"]:
             if budget <= 0:
                 break
@@ -113,7 +116,7 @@ def _store(st, g: dict, props: dict) -> dict:
                                               text=m["text"], provenance=prov)
             except WorkError:
                 continue          # a secret, a duplicate of a rejected one, a full store: skipped, not fatal
-            if row.status == "proposed" and row.id not in made["memories"]:
+            if row.id not in known and row.id not in made["memories"]:
                 made["memories"].append(row.id)
             budget -= 1
         for d in props["decisions"]:
@@ -125,7 +128,7 @@ def _store(st, g: dict, props: dict) -> dict:
                                                 provenance=prov)
             except WorkError:
                 continue
-            if row.status == "proposed" and row.id not in made["decisions"]:
+            if row.id not in known and row.id not in made["decisions"]:
                 made["decisions"].append(row.id)
             budget -= 1
     return made
