@@ -51,8 +51,7 @@ What you return to the lead (the lead's context is small; your full transcript i
 def lead_playbook(depth: str = "standard", *, max_sources: int | None = None, academic: bool = True, code_analysis: bool = True) -> str:
     """The research procedure for the lead (orchestrator) agent. depth: quick | standard | deep (profile research_prefs.depth)."""
     depth = depth if depth in ("quick", "standard", "deep") else "standard"
-    target = {"quick": (5, 1), "standard": (12, 3), "deep": (30, 5)}[depth]
-    sources = max_sources or target[0] * (2 if depth == "deep" else 1)
+    sources = max_sources or {"quick": 5, "standard": 12, "deep": 30}[depth]
     steps = [
         "1. Frame. Restate the question, the audience and what a good answer contains. Establish a taxonomy: 3-8 topics or "
         "sub-questions that together cover it, each with the evidence that would settle it. Note the time frame and any region/language scope.",

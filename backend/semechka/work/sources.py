@@ -239,14 +239,15 @@ def find_support(st, s, *, run_id: str, profile_id: str, claim: str, limit: int 
     """Search the texts stored for this run's sources for sentences that support or mention the claim.
 
     Returns {"terms": [...], "hits": [{n, source_id, url, title, sentence, page, score, matched}], "searched": int,
-    "without_text": [n...]}. A hit needs at least half of the key terms (min 2) in one sentence; numbers count double because
-    a changed figure is the usual way a claim goes wrong. Purely lexical: it finds evidence to read, it does not judge it."""
+    "without_text": [n...]}. A hit needs at least half of the key terms (min 2) in one sentence; every number of the claim must appear in
+    the sentence (a changed figure is the usual way a claim goes wrong) and counts double. Purely lexical: it finds evidence to read, it does not judge it."""
     terms = key_terms(claim)
     rows = list_sources(st, s, run_id=run_id, profile_id=profile_id)
     hits: list[dict] = []
     missing: list[int] = []
     if not terms:
         return {"terms": [], "hits": [], "searched": len(rows), "without_text": []}
+    numeric = [t for t in terms if any(c.isdigit() for c in t)]
     need = max(2, (len(terms) + 1) // 2) if len(terms) >= 2 else 1
     for r in rows:
         text = source_text(st, s, r)
@@ -260,6 +261,8 @@ def find_support(st, s, *, run_id: str, profile_id: str, claim: str, limit: int 
                 if len(sl) < 20:
                     continue
                 matched = [t for t in terms if t in sl]
+                if any(t not in matched for t in numeric):      # a different figure or year is not support
+                    continue
                 score = sum(2 if any(c.isdigit() for c in t) else 1 for t in matched)
                 if len(matched) >= need:
                     found.append({"n": citation_number(r), "source_id": r.id, "url": r.final_url or r.url, "title": r.title,

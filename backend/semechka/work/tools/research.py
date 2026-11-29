@@ -482,6 +482,8 @@ def parse_arxiv(xml_text: str) -> list[dict]:
     if re.search(r"<!(DOCTYPE|ENTITY)", xml_text, re.I):
         raise ValueError("unexpected DTD in Atom feed")
     root = ET.fromstring(xml_text)
+    if root.tag != f"{{{_ATOM['a']}}}feed":
+        raise ValueError("not an Atom feed")
     out: list[dict] = []
     for e in root.findall("a:entry", _ATOM):
         raw_id = (e.findtext("a:id", "", _ATOM) or "").strip()

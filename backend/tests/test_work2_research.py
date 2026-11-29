@@ -576,10 +576,10 @@ async def test_academic_search_end_to_end_with_failures_and_record(st):
     # recorded abstract text is searchable by cross_reference
     cr = await run(ctx, "cross_reference", {"claim": "The dominant sequence transduction models are based on recurrent networks"})
     assert cr.data["supported"] is True
-    # second call is a cache replay: no new HTTP requests
+    # second call replays the successful providers from the cache; only the failed one (429) is retried
     n_before = len(fr.calls)
     await run(ctx, "academic_search", {"q": "attention transformer", "providers": ["arxiv", "crossref", "openalex"], "record": True})
-    assert len(fr.calls) == n_before
+    assert len(fr.calls) == n_before + 1 and "api.crossref.org" in fr.calls[-1][1]
 
 
 async def test_academic_unparseable_provider_does_not_fail_the_call(st):
@@ -676,6 +676,11 @@ async def test_read_pdf_from_workspace_path(st):
 # Findings, cross_reference, list_sources, compile_report
 # ---------------------------------------------------------------------------------------------------------------------------
 
+def fresh(ctx):
+    """A new tool call in the same run (own idempotency key), like the engine makes for every call."""
+    return make_ctx(ctx.st, research=ctx.research, exec_=ctx.exec, run_id=ctx.run_id, agent_id=ctx.agent_id)
+
+
 async def seeded_run(st):
     pages = {
         "https://a.example/boiling": page("Water boils at 100 degrees Celsius at sea level. At altitude the boiling point drops "
@@ -729,15 +734,15 @@ async def test_record_finding_rules_and_idempotency(st):
         assert len(fs) == 1 and fs[0].status == "verified" and fs[0].claim_enc != "Water boils at 100 degrees Celsius at sea level"
         assert st.vault.decrypt(fs[0].claim_enc, f"wp:{PROFILE}:content").startswith("Water boils")
         assert len(fs[0].source_ids) == 2 and fs[0].profile_id == PROFILE
-    no_src = await run(ctx, "record_finding", {"claim": "A claim with nothing behind it", "status": "verified"})
+    no_src = await run(fresh(ctx), "record_finding", {"claim": "A claim with nothing behind it", "status": "verified"})
     assert no_src.is_error and no_src.data["error"]["code"] == "needs_sources"
-    unknown = await run(ctx, "record_finding", {"claim": "Something odd", "status": "conflicting", "sources": [42]})
+    unknown = await run(fresh(ctx), "record_finding", {"claim": "Something odd", "status": "conflicting", "sources": [42]})
     assert unknown.is_error and unknown.data["error"]["code"] == "unknown_source"
-    assume = await run(ctx, "record_finding", {"claim": "It probably also boils lower on Mars", "status": "assumption"})
+    assume = await run(fresh(ctx), "record_finding", {"claim": "It probably also boils lower on Mars", "status": "assumption"})
     assert not assume.is_error
-    bad_status = await run(ctx, "record_finding", {"claim": "x y z", "status": "certain"})
+    bad_status = await run(fresh(ctx), "record_finding", {"claim": "x y z", "status": "certain"})
     assert bad_status.is_error
-    weak = await run(ctx, "record_finding", {"claim": "Cats boil water at 100 degrees Celsius", "status": "verified", "sources": [3]})
+    weak = await run(fresh(ctx), "record_finding", {"claim": "Cats boil water at 100 degrees Celsius", "status": "verified", "sources": [3]})
     assert "Warning" in weak.content and weak.data["cited_without_support"] == [3]
 
 
