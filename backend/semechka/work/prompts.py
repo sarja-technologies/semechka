@@ -70,6 +70,10 @@ def lead_system(*, pack: ContextPack | None, person: str, profile_name: str, pro
         _pack_section(pack),
         MODE_RULES.get(mode, MODE_RULES["ask"]),
         STRATEGY.get(strategy, STRATEGY["auto"]),
+        ("You are the orchestrator: the person chose you and you choose every other model. Call list_models to see the "
+         "language models for helpers (give spawn_agent model=<id>; an unloaded model loads on its first request) and the "
+         "image and video models. Make pictures with generate_image and videos with generate_video; they load their models "
+         "themselves. Prefer models that are already loaded, and a different model family for a review."),
         f"Limits of this run: at most {limits.get('agents')} agents in total, delegation depth {limits.get('depth')}, "
         f"{limits.get('parallel')} agents at the same time. Budgets are shared by everyone in the run.",
         _tools_section(tools),

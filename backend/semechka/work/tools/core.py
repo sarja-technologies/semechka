@@ -686,11 +686,11 @@ def core_tools() -> list[ToolSpec]:
                      "depends_on": {"type": "array", "items": S}, "model": S, "tools": {"type": "array", "items": S}},
                      ["title", "brief"])}, "notes": S}, ["tasks"]), "orchestrate", _plan_revise, roles={"lead"}, timeout_s=60),
         ToolSpec("spawn_agent", "Start a helper agent for an independent part of the work. Returns at once; collect the result "
-                                "with wait_for. The brief must be self-contained (the helper does not see this conversation).",
+                                "with wait_for. The brief must be self-contained (the helper does not see this conversation). "
+                                "model: a language model id from list_models (it loads on first use); left out, one is chosen.",
                  _obj({"title": S, "brief": S, "role": {"type": "string", "enum": ["subagent", "research", "coding", "review"]},
                        "model": S, "tools": {"type": "array", "items": S}, "key": S,
-                       "depends_on": {"type": "array", "items": S},
-                       "mode": {"type": "string", "enum": ["ask", "auto", "full"]}}, ["title", "brief"]),
+                       "depends_on": {"type": "array", "items": S}}, ["title", "brief"]),
                  "orchestrate", _spawn_agent, timeout_s=60),
         ToolSpec("wait_for", "Wait until agents you started finish (default: all your unfinished ones; mode any = the first). "
                              "Returns their compact results.",
@@ -710,7 +710,9 @@ def core_tools() -> list[ToolSpec]:
 # ---- registry and offering ---------------------------------------------------------------------------------------------------
 def registry(st) -> dict[str, ToolSpec]:
     """Core tools plus the research workstream's tools (a research tool never replaces a core one)."""
+    from .media import media_tools
     out = {t.name: t for t in deps2.research_tools(st)}
+    out.update({t.name: t for t in media_tools()})
     out.update({t.name: t for t in core_tools()})
     return out
 

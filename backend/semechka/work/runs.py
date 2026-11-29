@@ -172,12 +172,14 @@ def _prefs(s, run_or_conv) -> tuple[dict, list | None, WorkProfile | None, WorkP
     prof = s.get(WorkProfile, run_or_conv.profile_id)
     proj = s.get(WorkProject, run_or_conv.project_id) if run_or_conv.project_id else None
     conv = run_or_conv if isinstance(run_or_conv, WorkConversation) else s.get(WorkConversation, run_or_conv.conversation_id)
+    # 0.22.1: the person chooses ONE model, the orchestrator (conversation, else project, else profile). The orchestrator
+    # chooses every other model itself (spawn_agent model=..., list_models); no per-role choices and no model pool.
     prefs: dict = {}
     for src in ((prof.model_prefs if prof else None), (proj.model_prefs if proj else None), (conv.model_overrides if conv else None)):
-        prefs.update({k: v for k, v in (src or {}).items() if v not in (None, "")})
-    pool = (proj.model_prefs or {}).get("pool") if proj and proj.model_prefs else None
-    pool = pool or ((prof.model_prefs or {}).get("pool") if prof else None) or None
-    return prefs, (list(pool) if pool else None), prof, proj, conv
+        v = (src or {}).get("orchestrator")
+        if v not in (None, ""):
+            prefs["orchestrator"] = v
+    return prefs, None, prof, proj, conv
 
 
 def _ok_model(info: ModelInfo | None, pool: list | None) -> str | None:
@@ -250,8 +252,9 @@ def new_run(st, s, *, user, principal, conv: WorkConversation, goal: str, strate
     if prof is None or prof.owner_user_id != user.id:
         raise _nf("profile")
     proj = s.get(WorkProject, conv.project_id) if conv.project_id else None
-    mode = gate.effective_mode(st, s, principal, profile_mode=prof.permission_mode,
-                               project_mode=proj.permission_mode if proj else None, conversation_mode=conv.permission_mode)
+    # 0.22.1: the person does not choose a permission mode; every run gets the administrator's setting (work2.max_mode).
+    # Host isolation, the network policy and credential protection apply in every mode.
+    mode = gate.ceiling(st, s, principal)
     if strategy not in STRATEGIES:
         strategy = "deep" if (prof.research_prefs or {}).get("depth") == "deep" else "auto"
     pl = prof.limits or {}

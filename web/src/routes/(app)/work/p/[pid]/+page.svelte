@@ -1,20 +1,19 @@
 <script lang="ts">
-  // Project settings: the brief, objectives and instructions, the permission mode and model choices (saved together); then
+  // Project settings: the brief, objectives and instructions (saved together); then
   // what the project holds, each managed in place: knowledge, workspace files, decisions, findings, artifacts, memories and
   // the history of its runs.
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import Icon from '$lib/components/Icon.svelte';
   import Modal from '$lib/components/Modal.svelte';
-  import ModelPicker from '$lib/components/work2/ModelPicker.svelte';
   import KnowledgeList from '$lib/components/work2/KnowledgeList.svelte';
   import MemoryList from '$lib/components/work2/MemoryList.svelte';
   import FilesPanel from '$lib/components/work2/FilesPanel.svelte';
   import StatusMark from '$lib/components/work2/StatusMark.svelte';
   import * as W from '$lib/work2/client';
   import { ApiError } from '$lib/api';
-  import { MODE_HINT, MODE_LABEL, dropProject, effectiveMode, modeAllowed, upsertProject, w2 } from '$lib/work2/store.svelte';
-  import { MODES, MODE_ORDER, type ArtifactRec, type DecisionRec, type FindingRec, type Mode, type ModelPrefs, type Project, type RunRec } from '$lib/work2/types';
+  import { dropProject, upsertProject, w2 } from '$lib/work2/store.svelte';
+  import type { ArtifactRec, DecisionRec, FindingRec, Mode, ModelPrefs, Project, RunRec } from '$lib/work2/types';
   import { bytes, day, duration, elapsed } from '$lib/work2/format';
   import { toast } from '$lib/toast.svelte';
 
@@ -46,11 +45,9 @@
   async function save(e: SubmitEvent) {
     e.preventDefault(); if (!p) return;
     saving = true; saveErr = '';
-    try { const n = await W.updateProject(p.id, { ...f, name: f.name.trim(), permission_mode: mode, model_prefs: models }); fill({ ...p, ...n }); upsertProject(p!); toast('Project saved'); }
+    try { const n = await W.updateProject(p.id, { ...f, name: f.name.trim(), model_prefs: models }); fill({ ...p, ...n }); upsertProject(p!); toast('Project saved'); }
     catch (x) { saveErr = W.errMsg(x); } finally { saving = false; }
   }
-  const eff = $derived(effectiveMode({ profile: profile?.permission_mode ?? null, project: mode }));
-  const profMode = $derived<Mode>(profile?.permission_mode ?? 'ask');
 
   // ---- decisions ---------------------------------------------------------------------------------------------------
   let dOpen = $state(false), dT = $state(''), dD = $state(''), dR = $state(''), dErr = $state('');
@@ -74,7 +71,7 @@
     try { await W.updateProject(p.id, { status: 'archived' }); dropProject(p.id); toast(`${p.name} archived`); goto('/work'); } catch (x) { toast(W.errMsg(x), 'bad'); }
     archive = false;
   }
-  const SECTIONS = [['about', 'Brief'], ['permissions', 'Permissions'], ['models', 'Models'], ['knowledge', 'Knowledge'], ['files', 'Files'], ['decisions', 'Decisions'], ['findings', 'Findings'], ['artifacts', 'Artifacts'], ['memory', 'Memory'], ['history', 'Task history'], ['archive', 'Archive']];
+  const SECTIONS = [['about', 'Brief'], ['knowledge', 'Knowledge'], ['files', 'Files'], ['decisions', 'Decisions'], ['findings', 'Findings'], ['artifacts', 'Artifacts'], ['memory', 'Memory'], ['history', 'Task history'], ['archive', 'Archive']];
 </script>
 
 <div class="set">
@@ -92,23 +89,6 @@
           <div class="field"><label for="pj-brief">Brief</label><textarea id="pj-brief" class="input" rows="4" bind:value={f.brief} placeholder="What the project is for"></textarea></div>
           <div class="field"><label for="pj-obj">Objectives</label><textarea id="pj-obj" class="input" rows="4" bind:value={f.objectives} placeholder="What done looks like"></textarea></div>
           <div class="field"><label for="pj-ins">Instructions</label><textarea id="pj-ins" class="input" rows="5" bind:value={f.instructions} placeholder="Added to the profile's instructions for every conversation in this project"></textarea></div>
-        </section>
-        <section id="permissions">
-          <h2>Permission mode</h2>
-          <p class="hint">The profile allows up to {MODE_LABEL[profMode]}; conversations here can only choose this mode or a more careful one.</p>
-          <div class="modes" role="radiogroup" aria-label="Permission mode">
-            <label class="ck mode"><input type="radio" name="jmode" value={null} bind:group={mode} /><span><strong>Same as the profile</strong><span class="hint">{MODE_LABEL[profMode]}</span></span></label>
-            {#each MODES as m (m)}
-              {@const ok = MODE_ORDER[m] <= MODE_ORDER[profMode] && modeAllowed(m)}
-              <label class="ck mode" class:off={!ok}><input type="radio" name="jmode" value={m} bind:group={mode} disabled={!ok} />
-                <span><strong>{MODE_LABEL[m]}</strong><span class="hint">{ok ? MODE_HINT[m] : 'More than the profile allows.'}</span></span></label>
-            {/each}
-          </div>
-          {#if eff.cappedBy}<p class="small cap"><Icon name="lock" size={13} /> Runs use {MODE_LABEL[eff.mode]}: the {eff.cappedBy} allows no more.</p>{/if}
-        </section>
-        <section id="models">
-          <h2>Models</h2>
-          <ModelPicker scope="project" overrides={models} profile={profile?.model_prefs ?? null} onchange={async (next) => { models = next; }} />
         </section>
       </form>
       <!-- the bar appears once something changed, and stays while it saves or shows an error -->

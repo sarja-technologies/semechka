@@ -9,8 +9,8 @@
   import KnowledgeList from '$lib/components/work2/KnowledgeList.svelte';
   import MemoryList from '$lib/components/work2/MemoryList.svelte';
   import * as W from '$lib/work2/client';
-  import { MODE_HINT, MODE_LABEL, modeAllowed, selectProfile, upsertProfile, w2, loadProfiles } from '$lib/work2/store.svelte';
-  import { MODES, type ExecPrefs, type Mode, type ModelPrefs, type Profile, type ResearchPrefs } from '$lib/work2/types';
+  import { selectProfile, upsertProfile, w2, loadProfiles } from '$lib/work2/store.svelte';
+  import type { ExecPrefs, Mode, ModelPrefs, Profile, ResearchPrefs } from '$lib/work2/types';
   import { toast } from '$lib/toast.svelte';
   import { ApiError } from '$lib/api';
 
@@ -41,12 +41,10 @@
     e.preventDefault(); if (!p) return;
     saving = true; saveErr = '';
     try {
-      const n = await W.updateProfile(p.id, { ...f, name: f.name.trim(), model_prefs: models, research_prefs: research, exec_prefs: exec, permission_mode: mode });
+      const n = await W.updateProfile(p.id, { ...f, name: f.name.trim(), model_prefs: models, research_prefs: research, exec_prefs: exec });
       fill({ ...p, ...n }); upsertProfile(p!); toast('Profile saved');
     } catch (x) { saveErr = W.errMsg(x); } finally { saving = false; }
   }
-  const pool = $derived(new Set(models.pool ?? []));
-  function togglePool(id: string, on: boolean) { const s = new Set(models.pool ?? []); if (on) s.add(id); else s.delete(id); models = { ...models, pool: [...s] }; }
 
   let confirm = $state<'archive' | 'purge' | null>(null), removing = $state(false);
   async function remove() {
@@ -59,7 +57,7 @@
       goto('/work');
     } catch (x) { toast(W.errMsg(x), 'bad'); } finally { removing = false; }
   }
-  const SECTIONS = [['about', 'About'], ['models', 'Models'], ['research', 'Research'], ['execution', 'Execution'], ['permissions', 'Permissions'], ['knowledge', 'Knowledge'], ['memory', 'Memory'], ['archive', 'Archive']];
+  const SECTIONS = [['about', 'About'], ['models', 'Model'], ['research', 'Research'], ['execution', 'Execution'], ['knowledge', 'Knowledge'], ['memory', 'Memory'], ['archive', 'Archive']];
 </script>
 
 <div class="set">
@@ -81,21 +79,9 @@
         </section>
 
         <section id="models">
-          <h2>Models</h2>
-          <p class="hint">The model each role uses unless a project or conversation chooses another.</p>
-          <ModelPicker scope="profile" overrides={models} onchange={async (next) => { models = { ...next, pool: models.pool, max_models_per_run: models.max_models_per_run }; }} />
-          {#if w2.models.some((m) => m.work_ready)}
-            <fieldset class="fs">
-              <legend>Models the lead may assign to its agents</legend>
-              <p class="hint">None ticked: the lead may use any model that can do Work.</p>
-              {#each w2.models.filter((m) => m.work_ready) as m (m.id)}
-                <label class="ck"><input type="checkbox" checked={pool.has(m.id)} onchange={(e) => togglePool(m.id, (e.currentTarget as HTMLInputElement).checked)} />{m.label}{#if m.state === 'unavailable'}<span class="muted"> (unavailable now)</span>{/if}</label>
-              {/each}
-            </fieldset>
-            <div class="field narrow"><label for="pf-maxm">Most different models in one run</label>
-              <input id="pf-maxm" class="input" type="number" min="1" max="8" value={models.max_models_per_run ?? ''} placeholder="No limit"
-                oninput={(e) => { const v = (e.currentTarget as HTMLInputElement).valueAsNumber; models = { ...models, max_models_per_run: Number.isFinite(v) ? v : undefined }; }} /></div>
-          {/if}
+          <h2>Model</h2>
+          <p class="hint">The model that runs your Work. It chooses and loads every other model it needs itself: helpers, pictures and videos.</p>
+          <ModelPicker scope="profile" overrides={models} onchange={async (next) => { models = { ...next }; }} />
         </section>
 
         <section id="research">
@@ -124,16 +110,6 @@
           <label class="ck"><input type="checkbox" bind:checked={exec.browser} />Agents may use a browser</label>
         </section>
 
-        <section id="permissions">
-          <h2>Default permission mode</h2>
-          <p class="hint">Projects and conversations of this profile can only choose this mode or a more careful one.</p>
-          <div role="radiogroup" aria-label="Default permission mode" class="modes">
-            {#each MODES as m (m)}
-              <label class="ck mode" class:off={!modeAllowed(m)}><input type="radio" name="pmode" value={m} bind:group={mode} disabled={!modeAllowed(m)} />
-                <span><strong>{MODE_LABEL[m]}</strong><span class="hint">{modeAllowed(m) ? MODE_HINT[m] : 'Not allowed by your administrator.'}</span></span></label>
-            {/each}
-          </div>
-        </section>
       </form>
       <!-- the bar appears once something changed, and stays while it saves or shows an error -->
       {#if dirty || saving || saveErr}
