@@ -13,6 +13,8 @@ export type FollowOpts = {
   onGiveUp?: (e: ApiError) => void;
   /** true once the stream has nothing more to say (a finished run): a closed connection is then not reopened */
   done?: () => boolean;
+  /** for streams whose frames carry no type (exec output): the type to give them, and plain-text frames become {text} */
+  defaultType?: string;
 };
 
 /** Backoff after `fails` consecutive failures, in ms: 0.5, 1, 2, 4, 8, then 10 s. */
@@ -38,12 +40,14 @@ export function frames(buf: string): { out: { id?: string; event?: string; data:
 
 /** Turn one frame into an event: the JSON body, with `type` from `event:` and `id` from `id:` when the body omits them. A
  *  nested payload ({data: {...}} or {payload: {...}}) is merged in so readers see one flat object. */
-export function toEvent(f: { id?: string; event?: string; data: string }): WorkEvent | null {
+export function toEvent(f: { id?: string; event?: string; data: string }, fallback?: string): WorkEvent | null {
   let body: any;
-  try { body = JSON.parse(f.data); } catch { return null; }   // a malformed frame is skipped, never guessed at
+  try { body = JSON.parse(f.data); } catch { body = fallback ? { text: f.data } : null; }   // a malformed run frame is skipped, never guessed at
+  if (fallback && typeof body === 'string') body = { text: body };
   if (!body || typeof body !== 'object') return null;
   for (const k of ['payload', 'data']) if (body[k] && typeof body[k] === 'object' && !Array.isArray(body[k])) body = { ...body[k], ...body, [k]: undefined };
   if (!body.type && f.event) body.type = f.event;
+  if (!body.type && fallback) body.type = fallback;
   if (body.id === undefined && f.id && /^\d+$/.test(f.id)) body.id = Number(f.id);
   if (typeof body.id === 'string' && /^\d+$/.test(body.id)) body.id = Number(body.id);
   return body.type ? (body as WorkEvent) : null;
@@ -75,7 +79,7 @@ export function follow(url: string, onEvent: (e: WorkEvent) => void, o: FollowOp
           buf += dec.decode(value, { stream: true });
           const { out, rest } = frames(buf); buf = rest;
           for (const f of out) {
-            const ev = toEvent(f);
+            const ev = toEvent(f, o.defaultType);
             if (!ev) continue;
             if (typeof ev.id === 'number') { if (ev.id <= last) continue; last = ev.id; }
             onEvent(ev);

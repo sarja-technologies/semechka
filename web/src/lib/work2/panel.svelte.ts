@@ -23,7 +23,9 @@ export const panel = $state({
   /** the source to scroll to and mark in Sources */
   source: null as number | null,
   artifact: null as string | null,
-  file: null as string | null
+  file: null as string | null,
+  /** the run the panel shows (a citation of an older answer opens that run's sources); null = the conversation's latest */
+  run: null as string | null
 });
 
 const key = () => `sem.work2.panel.${app.me?.user?.id ?? 'anon'}`;
@@ -46,7 +48,7 @@ export function savePanel() {
 }
 export const clampWidth = (w: number) => Math.round(Math.max(PANEL_MIN, Math.min(PANEL_MAX, w)));
 
-export function showTab(t: Tab, sel: Partial<Pick<typeof panel, 'agent' | 'source' | 'artifact' | 'file'>> = {}) {
+export function showTab(t: Tab, sel: Partial<Pick<typeof panel, 'agent' | 'source' | 'artifact' | 'file' | 'run'>> = {}) {
   panel.tab = t; panel.open = true;
   Object.assign(panel, sel);
   savePanel();

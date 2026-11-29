@@ -63,8 +63,11 @@ registerSource({
     const chat = app.me.ui.modes?.chat?.enabled;
     if (chat) {
       out.push({ id: 'act:new', group: 'Actions', label: 'New chat', keywords: 'start conversation', run: () => goto(`/chat?new=${Date.now()}`) });
-      out.push({ id: 'act:new-work', group: 'Actions', label: 'New Work conversation', keywords: 'work agent files terminal task', run: () => goto(`/chat?new=${Date.now()}&mode=work`) });
       if (app.me.ui.composer?.ephemeral) out.push({ id: 'act:new-nosave', group: 'Actions', label: 'New no-save chat', hint: 'Nothing is stored', keywords: 'private ephemeral temporary', run: () => goto(`/chat?new=${Date.now()}&nosave=1`) });
+    }
+    // ---- work2:web ---- Semechka Work has its own screen
+    if (gate.enabled) {
+      out.push({ id: 'act:new-work', group: 'Actions', label: 'New Work conversation', keywords: 'work agent files terminal task research', run: () => goto(`/work?new=${Date.now()}`) });
     }
     if (app.me.ui.theme?.user_choice) for (const [v, label] of THEMES) if (v === 'system' || app.me.ui.theme.choices.includes(v)) out.push({ id: `theme:${v}`, group: 'Appearance', label: `Theme: ${label}`, keywords: 'dark light appearance', run: () => setPref({ theme: v }) });
     for (const v of ['comfortable', 'compact']) out.push({ id: `dens:${v}`, group: 'Appearance', label: `Density: ${v}`, run: () => setPref({ density: v }) });

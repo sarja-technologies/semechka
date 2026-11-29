@@ -16,10 +16,9 @@
   import ProtectionPanel from '$lib/components/ProtectionPanel.svelte';
   import ThreadView from '$lib/components/chat/ThreadView.svelte';
   import Composer from '$lib/components/chat/Composer.svelte';
-  import WorkPane from '$lib/components/workmode/WorkPane.svelte';
 
-  // One conversation, one composer: text, attachments, pictures and videos are made in the same thread, and the Chat | Work switch above it turns the
-  // same conversation into an agent at work.
+  // One conversation, one composer: text, attachments, pictures and videos are made in the same thread.
+  // ---- work2:web ---- the Chat | Work switch is gone: Semechka Work (0.22.0) has its own screen at /work.
   let { workspace = 'chat', base = '/chat' }: { workspace?: 'chat' | 'code'; base?: string } = $props();
   const ui = $derived(app.me.ui);
   const flags = $derived(ui.ui ?? {});
@@ -27,23 +26,6 @@
   const routeId = $derived(page.params.id);
 
   const thread = new Thread(untrack(() => workspace));
-  // Chat | Work: the same conversation, seen as a conversation or as an agent at work. Remembered per conversation in this browser.
-  let mode = $state<'chat' | 'work'>('chat');
-  // Work is mounted the first time it is opened and then kept (hidden, not destroyed): switching never drops a draft, an attachment or a running agent.
-  let workSeen = $state(false);
-  $effect(() => { if (mode === 'work') workSeen = true; });
-  const modeKey = (id: string) => `sem.mode.${id}`;
-  function readMode(id: string | null | undefined): 'chat' | 'work' { try { return id && localStorage.getItem(modeKey(id)) === 'work' ? 'work' : 'chat'; } catch { return 'chat'; } }
-  function setMode(m: 'chat' | 'work') {
-    if (m === mode || thread.busy) return;
-    mode = m;
-    if (thread.id) { try { localStorage.setItem(modeKey(thread.id), m); } catch { /* storage unavailable */ } }
-    if (m === 'chat' && thread.id) thread.reload(); // what the agent said and did while in Work is mirrored into the conversation
-    else if (m === 'chat') tick().then(() => composer?.focus());
-  }
-  /** Work needs a saved conversation: the agent's session belongs to it. */
-  const workWhy = $derived(thread.ephemeral ? 'Work Mode needs a saved conversation. Start a new conversation without the no-save option.' : '');
-  async function ensureConversation() { return thread.ensure('', { assistantId, collectionIds }, created); }
   let composer: Composer | undefined = $state();
   let assistantId = $state<string | null>(null), collectionIds = $state<string[]>([]);
   let protOpen = $state(false), selected = $state<string | null>(null);
@@ -52,12 +34,11 @@
   function onRoute(id: string | undefined) {
     if (id && id === thread.skipLoad) { thread.skipLoad = ''; return; }
     selected = null;
-    if (id) mode = readMode(id);
     if (id) thread.open(id).then(() => {
       const c = thread.head?.context; assistantId = c?.assistant_id ?? null; collectionIds = c?.collection_ids ?? [];
       composer?.prefer(thread.head?.model_id, workspace === 'code' ? 'code' : 'text');
     });
-    else if (thread.id || thread.messages.length) { thread.reset(false); assistantId = null; collectionIds = []; mode = 'chat'; }
+    else if (thread.id || thread.messages.length) { thread.reset(false); assistantId = null; collectionIds = []; }
   }
   $effect(() => { const id = routeId; untrack(() => onRoute(id)); });
   $effect(() => { list.title = thread.id || thread.ephemeral ? thread.title : ''; });
@@ -70,7 +51,7 @@
     untrack(() => {
       if (stamp && stamp !== lastNew) {
         lastNew = stamp;
-        mode = sp.get('mode') === 'work' ? 'work' : 'chat';
+        if (sp.get('mode') === 'work') { goto('/work', { replaceState: true }); return; } // ---- work2:web ---- old Work Mode links
         thread.reset(sp.get('nosave') === '1' && !!ui.composer.ephemeral);
         assistantId = asst; collectionIds = []; selected = null;
         if (want) composer?.prefer(want, workspace === 'code' ? 'code' : 'text');
@@ -157,19 +138,12 @@
 {:else}
   <div class="chat" class:drawer={techOn}>
     <section class="conv" aria-label="Conversation">
-      <div class="convbar">
-        <span class="cb-l"></span>
-        <div class="modes" role="radiogroup" aria-label="Mode of this conversation" data-testid="mode-switch">
-          <button type="button" role="radio" aria-checked={mode === 'chat'} class:on={mode === 'chat'} disabled={thread.busy && mode !== 'chat'} onclick={() => setMode('chat')}><Icon name="chat" size={14} /> Chat</button>
-          <button type="button" role="radio" aria-checked={mode === 'work'} class:on={mode === 'work'} disabled={thread.busy && mode !== 'work'} onclick={() => setMode('work')}
-            title={thread.busy ? 'Wait for the reply to finish' : 'The agent works in a sandbox with files and a terminal'}><Icon name="work" size={14} /> Work</button>
+      {#if ui.tech.drawer}
+        <div class="convbar">
+          <span class="cb-r"><button class="btn ghost sm" aria-pressed={techOn} onclick={toggleTech} title="Technical details for replies"><Icon name="cpu" size={15} /> {techOn ? 'Hide details' : 'Details'}</button></span>
         </div>
-        <span class="cb-r">{#if ui.tech.drawer && mode === 'chat'}<button class="btn ghost sm" aria-pressed={techOn} onclick={toggleTech} title="Technical details for replies"><Icon name="cpu" size={15} /> {techOn ? 'Hide details' : 'Details'}</button>{/if}</span>
-      </div>
-      {#if workSeen}
-        <div class="pane" class:off={mode !== 'work'}><WorkPane cid={thread.id} ensure={ensureConversation} workable={!thread.ephemeral} why={workWhy} /></div>
       {/if}
-      <div class="pane" class:off={mode === 'work'}>
+      <div class="pane">
       <ThreadView {thread} {labelFor} modelState={(id) => catalog(textOp)?.models?.find((m: any) => m.id === id)?.state} {act} canBranch={!!ui.composer.branching} {techOn} showSources={flags.tool_indicators !== false} {selected}>
         {#snippet empty()}
           <div class="empty">
@@ -193,7 +167,7 @@
       </div>
     </section>
 
-    {#if techOn && mode === 'chat'}
+    {#if techOn}
       <aside class="details" aria-label="Technical details">
         <div class="dh"><h2>Technical details</h2><button class="btn ghost icon sm" aria-label="Close technical details" onclick={toggleTech}><Icon name="x" size={16} /></button></div>
         <p class="tiny muted">Only the fields your administrator allows. Reading them gives no control over the system.</p>
@@ -226,16 +200,8 @@
   .chat { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; height: 100%; }
   .chat.drawer { grid-template-columns: minmax(0, 1fr) 300px; }
   .conv { display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
-  .convbar { flex: none; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; padding: 6px 12px 0; min-height: 40px; }
-  .cb-r { justify-self: end; }
-  /* both panes stay mounted: the one not in use is only hidden */
-  .pane { flex: 1; min-height: 0; display: flex; flex-direction: column; } .pane.off { display: none; }
-  .modes { display: inline-flex; padding: 2px; gap: 2px; background: var(--bg-2); border: 1px solid var(--border); border-radius: 999px; }
-  .modes button { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 14px; border-radius: 999px; cursor: pointer; font-size: 13px; font-weight: 500; color: var(--fg-muted); }
-  .modes button:hover:not(:disabled) { color: var(--fg); }
-  .modes button.on { background: var(--card-bg); color: var(--fg); box-shadow: var(--shadow-sm); }
-  .modes button:disabled { opacity: 0.5; cursor: not-allowed; } .modes button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  @media (pointer: coarse) { .modes button { min-height: 40px; } }
+  .convbar { flex: none; display: flex; justify-content: flex-end; align-items: center; padding: 6px 12px 0; min-height: 40px; }
+  .pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .dock { flex: none; padding: 0 24px 14px; background: var(--bg); }
   .dock > :global(*) { max-width: var(--msg-w); margin: 0 auto; }
   /* the welcome sits in the lower-middle of the pane, just above the composer */
