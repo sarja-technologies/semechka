@@ -857,13 +857,12 @@ def wake_if_decided(st, s, run: WkRun, a: WkAgent | None) -> bool:
 
 
 # ---- completion ------------------------------------------------------------------------------------------------------------
-_CITE = re.compile(r"\[(\d{1,4})\]")
-
-
 def citations(st, s, run: WkRun, text: str) -> list[dict]:
     """[n] in the answer -> the run's source number n (wk_sources.meta.n, the number list_sources shows; the research
-    workstream assigns it)."""
-    nums = sorted({int(m) for m in _CITE.findall(text or "")})
+    workstream assigns it). Markers are read the way compile_report reads them: [3], [2, 3], [2-5], [3, p. 7]; a model
+    that cites a table cell as [5, 8] cites both sources (live run: a single-number pattern dropped 3 of 8 cited sources)."""
+    from .tools.research import extract_citations     # lazy: the research tools import this module's neighbours
+    nums = sorted({n for n in extract_citations(text or "") if 0 < n < 10000})
     if not nums:
         return []
     srcs = list(s.execute(select(WkSource).where(WkSource.run_id == run.id).order_by(WkSource.created_at, WkSource.id)).scalars())

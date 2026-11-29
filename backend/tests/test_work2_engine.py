@@ -581,3 +581,24 @@ def test_unanswered_approval_is_denied_after_the_timeout(w2):
     tc = tool_calls(w2, rid)[0]
     assert tc.status == "denied" and tc.decided_by == "timeout"
     assert "Nobody approved" in w2.messages(cid)[-1][1]
+
+
+# ---- citations in the final answer ---------------------------------------------------------------------------------------------
+def test_answer_citations_read_grouped_and_ranged_markers(st):
+    """Live run 2026-11-30: a table cell cited as [5, 8] or [2, 3] dropped those sources from the answer's citations."""
+    import types
+
+    from semechka.work import runs
+    from semechka.work.models import WkSource
+    run = types.SimpleNamespace(id="wr_citetest")
+    with st.db.session(write=True) as s:
+        for n in range(1, 9):
+            s.add(WkSource(run_id=run.id, profile_id="wpp_x", url=f"https://example.org/{n}", final_url=f"https://example.org/{n}",
+                           title=f"S{n}", meta={"n": n}))
+        s.add(WkSource(run_id="wr_other", profile_id="wpp_x", url="https://other.example/9", meta={"n": 9}))
+    text = ("| R290 | ~3 [3] | A3 [2, 3] |\n| R744 | 1 [5, 8] | A1 [5;6] |\nRange [6-7], page [4, p. 7]; code `[9]` and "
+            "a link [1](https://x) are not citations; [9] belongs to another run.")
+    with st.db.session() as s:
+        got = runs.citations(st, s, run, text)
+    assert [c["n"] for c in got] == [2, 3, 4, 5, 6, 7, 8]
+    assert all(c["url"] == f"https://example.org/{c['n']}" and c["source_id"].startswith("wks_") for c in got)
