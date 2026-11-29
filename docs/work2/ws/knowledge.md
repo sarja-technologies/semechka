@@ -124,7 +124,7 @@ base commit 2caf90d and it fails identically, so it predates this work; none of 
   across profiles, always keeps at least the profile in use). Fine for thousands of passages, untested at 50k.
 * Ingestion is synchronous inside the upload request (limit 25 MB, 50,000 passages per profile, settings `work2.knowledge.*`); it does not use
   `jobs_svc`. A huge PDF blocks that request while it is extracted. No OCR; images are refused.
-* `wp_memories.embedding_enc` and `wp_chunks`' `embedding_enc` for memories are unused: memory dedup and ranking use character-trigram cosine
+* `wp_memories.embedding_enc` is unused: memory dedup and ranking use character-trigram cosine
   (lexical), not neural embeddings.
 * Cross-profile grants: same owner only, profile-wide knowledge only, read only.
 * `build()` may call the embedding service once while the caller's writer session is open; call it from a thread. The audit row for granted hits is
