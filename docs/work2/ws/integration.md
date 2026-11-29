@@ -211,6 +211,25 @@ PATH=$HOME/ffstatic:$PATH PYTHONPATH=. ~/work/semechka-h3refs/.venv/bin/python -
 
   `[[research]]` runs the variant where the lead starts two subagents with `spawn_agent` instead.
 
+## Evidence (Aurora, 2026-11-30, tree at the commits of this workstream)
+
+- `tests/test_work2_integration.py` + `tests/test_work2_devserver.py`: 14 passed. With all `tests/test_work2_*.py` and
+  `tests/test_security_hardening.py`: 262 passed, 1 failed. The failure is baseline #8
+  (`GET /api/media/assets/{aid}/download` answers 422); the new route passes the anonymous-caller enumeration.
+- Full backend suite (`tests/ --ignore=tests/test_phase2_and_mcp.py`): 10 failed, 1721 passed, 11 skipped, in 53 min.
+  - Nine failures are the same as the merged-HEAD run before this workstream (9 failed, 1708 passed): baseline #1-4 and
+    #6-10 of investigation 08 section 4.1.
+  - The tenth, `test_work_goose.py::test_gateway_pins_model_hides_key_and_streams`, is `OSError: AF_UNIX path too long`,
+    caused by this run's long `TMPDIR`. `tests/test_work_goose.py` passes 16/16 with a short `TMPDIR`.
+- Wheel: `python -m build --wheel` after `npm run build` and copying `web/build` to `backend/semechka/web`. Result:
+  `semechka-0.21.0-py3-none-any.whl`, 2.2 MB, with 261 `semechka/web/` entries, `imajutsu_routing.json` and
+  `theme/tokens.json`; the version is not bumped yet.
+- Clean Python 3.12.15 venv on Aurora (a standalone CPython copied to `/mnt/storage/semechka-work-dev/intbackend-py312`),
+  `pip install` of that wheel, which resolves its declared dependencies from PyPI. Every `semechka.work.*` module,
+  `semechka.app` and both `work_v2` routers import. `/api/work/v2/projects/x/runs`, `/runs/x/events` and `/status` answer
+  401 without a session, and an unknown `/api/work/v2/...` path answers 404.
+- Python 3.12 byte-compile of all 190 files under `backend/semechka` plus the new test files: 0 failures.
+
 ## Not verified here
 
 - The web UI against this dev server (the web workstream's Playwright suite still runs against its mock). The dev server is
@@ -218,3 +237,7 @@ PATH=$HOME/ffstatic:$PATH PYTHONPATH=. ~/work/semechka-h3refs/.venv/bin/python -
 - A real llama.cpp router, a real workhost, a real embedding model: only their doubles. The doubles follow the measured
   shapes in `models.md`, `workhost/API.md` and `knowledge.md`.
 - Whether `<img>` renders a workspace image served as `application/octet-stream` (item 3 above).
+- That clean venv resolved FastAPI 0.165.0, newer than the 0.163.1 the tests run with. In 0.165.0, `app.routes` holds
+  `_IncludedRouter` objects instead of flat routes. The routes work, but code that lists paths from `app.routes`, such as
+  `test_security_hardening`'s route enumeration, would see none there. Deploys use `pip --no-deps` and keep the Spark
+  venv's versions.
