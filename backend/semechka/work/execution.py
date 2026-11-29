@@ -31,6 +31,7 @@ API = "/v1"
 GET_RETRIES = (0.5, 1.5)                     # back-off before each retry of an idempotent GET
 RETRY_STATUS = {502, 503, 504}
 ALL_CAPS = {"exec", "persistent", "network", "browser", "search", "fetch"}
+HOST_FILE_MAX_BYTES = 64 * 1024 * 1024        # workhost file_max_bytes: the most one file read or write may carry
 
 
 class ExecRefused(ExecUnavailable):
@@ -40,6 +41,23 @@ class ExecRefused(ExecUnavailable):
     def __init__(self, message: str, *, code: str = "error", status: int = 0):
         super().__init__(message)
         self.code, self.status = code, status
+
+
+class HostNotFound(ExecRefused, LookupError):
+    """404 not_found: the host has no such workspace, file, session or command. Also a LookupError, so callers written against
+    the ExecBackend protocol (which raises LookupError / FileNotFoundError) handle the real client the same way."""
+
+
+class FileMissing(HostNotFound, FileNotFoundError):
+    """No such file or folder in the workspace (or no such workspace yet)."""
+
+
+class SessionGone(HostNotFound):
+    """The container session is unknown (404) or no longer running (409 conflict): open a fresh one."""
+
+
+def _refusal(status: int, code: str, msg: str) -> ExecRefused:
+    return (HostNotFound if status == 404 else ExecRefused)(msg, code=code, status=status)
 
 
 def _read_key(path: str) -> bytes:
@@ -149,7 +167,7 @@ class WorkhostClient:
                 continue
             if r.status_code >= 400:
                 code, msg = _safe_message(r.status_code, self._json(r))
-                last = ExecRefused(msg, code=code, status=r.status_code)
+                last = _refusal(r.status_code, code, msg)
                 if r.status_code in RETRY_STATUS and n < len(attempts) - 1:
                     continue
                 raise last
@@ -192,9 +210,13 @@ class WorkhostClient:
 
     async def open_session(self, workspace_id: str, *, template: str = "work", network: str = "none", mem_mb: int = 2048,
                            cpus: float = 2.0, ttl_s: int = 3600, labels: dict | None = None) -> str:
-        r = await self._request("POST", "/sessions", json_body={"workspace": workspace_id, "template": template, "network": network,
-                                                                "mem_mb": mem_mb, "cpus": cpus, "ttl_s": ttl_s,
-                                                                "labels": labels or {}}, timeout=120)
+        body = {"workspace": workspace_id, "template": template, "network": network, "mem_mb": mem_mb, "cpus": cpus,
+                "ttl_s": ttl_s, "labels": labels or {}}
+        try:
+            r = await self._request("POST", "/sessions", json_body=body, timeout=120)
+        except HostNotFound:                       # the workspace does not exist on the host yet (first browser, new host)
+            await self.ensure_workspace(workspace_id)
+            r = await self._request("POST", "/sessions", json_body=body, timeout=120)
         return r["id"]
 
     async def session(self, session_id: str) -> dict:
@@ -219,11 +241,21 @@ class WorkhostClient:
             body["argv"] = argv
         if idempotency_key:
             body["idempotency_key"] = idempotency_key
-        r = await self._request("POST", f"/sessions/{_seg(session_id)}/exec", json_body=body, timeout=60)
+        try:
+            r = await self._request("POST", f"/sessions/{_seg(session_id)}/exec", json_body=body, timeout=60)
+        except HostNotFound as e:
+            raise SessionGone(str(e), code=e.code, status=e.status) from None
+        except ExecRefused as e:
+            if e.status == 409 and e.code == "conflict":      # "The session is closed/expired/...": not an idempotency clash
+                raise SessionGone(str(e), code=e.code, status=e.status) from None
+            raise
         return r["exec_id"]
 
     async def exec_status(self, exec_id: str) -> ExecResult:
-        r = await self._request("GET", f"/exec/{_seg(exec_id)}")
+        try:
+            r = await self._request("GET", f"/exec/{_seg(exec_id)}")
+        except HostNotFound:                       # the host no longer knows the command (ExecBackend protocol: state 'lost')
+            return ExecResult(exec_id=exec_id, state="lost")
         end = r.get("ended") or time.time()
         return ExecResult(exec_id=r["exec_id"], state=r["state"], exit_code=r.get("exit_code"), stdout=r.get("stdout_tail", ""),
                           stderr=r.get("stderr_tail", ""), truncated=bool(r.get("truncated")),
@@ -247,7 +279,7 @@ class WorkhostClient:
                         if r.status_code >= 400:
                             await r.aread()
                             code, msg = _safe_message(r.status_code, self._json(r))
-                            raise ExecRefused(msg, code=code, status=r.status_code)
+                            raise _refusal(r.status_code, code, msg)
                         ev, data = "message", None
                         async for line in r.aiter_lines():
                             if line.startswith("event: "):
@@ -285,24 +317,48 @@ class WorkhostClient:
     async def exec_cancel(self, exec_id: str) -> None:
         await self._request("POST", f"/exec/{_seg(exec_id)}/cancel")
 
+    async def _files(self, coro):
+        """A workspace file call: 404 (no such file, folder or workspace) is FileMissing, also a FileNotFoundError."""
+        try:
+            return await coro
+        except FileMissing:
+            raise
+        except HostNotFound as e:
+            raise FileMissing(str(e), code=e.code, status=e.status) from None
+
     async def list_files(self, workspace_id: str, path: str = "", depth: int = 1) -> list[FileEntry]:
-        r = await self._request("GET", f"/workspaces/{_seg(workspace_id)}/tree", params={"path": path or None, "depth": depth})
+        r = await self._files(self._request("GET", f"/workspaces/{_seg(workspace_id)}/tree",
+                                            params={"path": path or None, "depth": depth}))
         return [FileEntry(path=e["path"], kind=e["kind"], size=int(e.get("size") or 0), mtime=float(e.get("mtime") or 0))
                 for e in r.get("entries", [])]
 
     async def read_file(self, workspace_id: str, path: str, max_bytes: int = 2_000_000) -> bytes:
-        r = await self._request("GET", f"/workspaces/{_seg(workspace_id)}/file", params={"path": path, "max_bytes": max_bytes},
-                                raw=True, timeout=120)
+        """Up to max_bytes of the file. The host serves at most HOST_FILE_MAX_BYTES per request (it refuses a larger
+        max_bytes with 400), so a larger ask is clamped; a file cut by that clamp is refused as too_large rather than
+        returned short, because callers ask for limit + 1 bytes to tell 'too large' from 'fits'."""
+        n = max(1, min(int(max_bytes), HOST_FILE_MAX_BYTES))
+        r = await self._files(self._request("GET", f"/workspaces/{_seg(workspace_id)}/file",
+                                            params={"path": path, "max_bytes": n}, raw=True, timeout=120))
+        if n < max_bytes and r.headers.get("X-WH-Truncated") == "1":
+            raise ExecRefused(f"The file is larger than the execution host serves in one piece ({HOST_FILE_MAX_BYTES // 1048576} MiB).",
+                              code="too_large", status=413)
         return r.content
 
     async def write_file(self, workspace_id: str, path: str, data: bytes) -> None:
-        await self._request("PUT", f"/workspaces/{_seg(workspace_id)}/file", params={"path": path}, data=bytes(data), timeout=120)
+        put = lambda: self._request("PUT", f"/workspaces/{_seg(workspace_id)}/file", params={"path": path},  # noqa: E731
+                                    data=bytes(data), timeout=120)
+        try:
+            await put()
+        except HostNotFound:                       # no workspace on the host yet: create it, then write once more
+            await self.ensure_workspace(workspace_id)
+            await self._files(put())
 
     async def delete_file(self, workspace_id: str, path: str) -> None:
-        await self._request("DELETE", f"/workspaces/{_seg(workspace_id)}/file", params={"path": path})
+        await self._files(self._request("DELETE", f"/workspaces/{_seg(workspace_id)}/file", params={"path": path}))
 
     async def move_file(self, workspace_id: str, src: str, dst: str, *, overwrite: bool = False) -> None:
-        await self._request("POST", f"/workspaces/{_seg(workspace_id)}/move", json_body={"from": src, "to": dst, "overwrite": overwrite})
+        await self._files(self._request("POST", f"/workspaces/{_seg(workspace_id)}/move",
+                                        json_body={"from": src, "to": dst, "overwrite": overwrite}))
 
     async def browser(self, session_id: str, action: dict) -> dict:
         return await self._request("POST", f"/sessions/{_seg(session_id)}/browser", json_body=action, timeout=120)

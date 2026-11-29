@@ -242,10 +242,8 @@ async def run_exec(ctx: ToolCtx, *, shell: str, cwd: str, timeout_s: int, networ
             try:
                 exec_id = await be.exec(session, shell=shell, cwd=cwd, timeout_s=timeout_s, idempotency_key=ctx.idempotency_key)
                 break
-            except ExecUnavailable:
-                raise
-            except LookupError:   # the session is gone on the host (expired, host restarted): one fresh session
-                if attempt == 1:
+            except LookupError:   # the session is gone on the host (expired, host restarted): one fresh session. Caught
+                if attempt == 1:  # before ExecUnavailable: the real client's SessionGone is both.
                     raise ToolError("The container session could not be opened again.") from None
         set_handle = ctx.extra.get("set_handle")
         if set_handle is not None:

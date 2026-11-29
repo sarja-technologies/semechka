@@ -94,7 +94,13 @@ def exec_backend(st, s):
     if v is not _MISSING:
         return v
     mod = _execution()
-    return mod.get_backend(st, s) if mod is not None else None
+    if mod is None:
+        return None
+    from .contracts import ExecUnavailable
+    try:
+        return mod.get_backend(st, s)
+    except ExecUnavailable:             # not configured / turned off: the tools are simply not offered (status says why)
+        return None
 
 
 def research_client(st, s):
@@ -102,7 +108,13 @@ def research_client(st, s):
     if v is not _MISSING:
         return v
     mod = _execution()
-    return mod.get_research(st, s) if mod is not None else None
+    if mod is None:
+        return None
+    from .contracts import ExecUnavailable
+    try:
+        return mod.get_research(st, s)
+    except ExecUnavailable:
+        return None
 
 
 def exec_status(st, s) -> dict:
@@ -114,7 +126,11 @@ def exec_status(st, s) -> dict:
     mod = _execution()
     if mod is None:
         return {"backend": "", "ready": False, "detail": "The execution component is not installed on this server."}
-    return mod.status(st, s)
+    raw = mod.status(st, s)             # {backend, configured, reachable, capabilities, capacity, problems, ...}
+    problems = [str(p) for p in (raw.get("problems") or []) if p]
+    ready = bool(raw.get("configured") and raw.get("reachable"))
+    return {**raw, "backend": raw.get("backend") or "", "ready": ready,
+            "detail": "; ".join(problems) if problems else ("Ready." if ready else "The execution host is not ready.")}
 
 
 def research_tools(st) -> list:

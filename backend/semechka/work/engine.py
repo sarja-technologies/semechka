@@ -35,6 +35,7 @@ REAP_S = 30.0
 CANCEL_GRACE_S = 5.0
 MAX_CRASHES = 3
 CLAIMABLE_RUN = ("running", "planned", "wrapping_up")
+CAPACITY_S = 60.0                                   # how often the execution host is asked what it offers
 
 
 class Supervisor:
@@ -51,6 +52,7 @@ class Supervisor:
         self._idle = False
         self._tool_sems: dict[str, asyncio.Semaphore] = {}
         self.stats = {"ticks": 0, "claimed": 0, "reaped": 0}
+        self._capacity_at: dict[int, float] = {}
 
     # ---- lifecycle -------------------------------------------------------------------------------------------------------
     async def start(self, *, reconcile: bool = True) -> None:
@@ -135,7 +137,23 @@ class Supervisor:
             r.interrupt()
 
     async def backend(self):
-        return await in_db(read, self.st, lambda s: deps2.exec_backend(self.st, s))
+        be = await in_db(read, self.st, lambda s: deps2.exec_backend(self.st, s))
+        await self._refresh_capacity(be)
+        return be
+
+    async def _refresh_capacity(self, be) -> None:
+        """What the host offers (browser, search, network...) changes with its configuration: ask it at most once a minute,
+        outside any transaction, so the tools offered match what is there."""
+        if be is None or not callable(getattr(be, "capacity", None)) or not hasattr(be, "base"):   # the workhost client only
+            return
+        now = time.monotonic()
+        if now - self._capacity_at.get(id(be), -1e9) < CAPACITY_S:
+            return
+        self._capacity_at[id(be)] = now
+        try:
+            await asyncio.wait_for(be.capacity(), 10.0)
+        except Exception:  # noqa: BLE001 - unreachable now: keep the last known capabilities; the call itself will say why
+            log.debug("work2: capacity check failed", exc_info=True)
 
     async def research(self):
         return await in_db(read, self.st, lambda s: deps2.research_client(self.st, s))

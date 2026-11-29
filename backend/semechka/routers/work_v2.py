@@ -318,14 +318,19 @@ def _path(p: str | None, *, root: bool = True) -> str:
 
 
 async def _host(coro):
+    """Host errors as API errors. Order matters: the real client's 'not found' errors are FileNotFoundError / LookupError AND
+    ExecUnavailable (ExecRefused); a refusal with a 4xx status (too large, bad request, quota) keeps that status."""
     try:
         return await coro
     except FileNotFoundError:
         raise _err("not_found", "No such file or folder in the workspace.", 404) from None
-    except ExecUnavailable as e:
-        raise _err("exec_unavailable", str(e) or "The execution host is unavailable.", 503) from None
     except LookupError:
         raise _err("not_found", "No such file, folder or command on the execution host.", 404) from None
+    except ExecUnavailable as e:
+        status = int(getattr(e, "status", 0) or 0)
+        if 400 <= status < 500 and status not in (401, 403, 404):    # auth problems are the server's, not the person's
+            raise _err(str(getattr(e, "code", "") or "refused"), str(e), status) from None
+        raise _err("exec_unavailable", str(e) or "The execution host is unavailable.", 503) from None
 
 
 @router.get("/{kind}/{oid}/workspace/tree")
@@ -441,11 +446,11 @@ async def ws_exec(kind: Literal["projects", "conversations"], oid: str, body: Ex
         try:
             remote = await be.exec(sess, shell=body.command, cwd=cwd, timeout_s=min(body.timeout_s, L.exec_timeout_s))
             break
-        except ExecUnavailable as e:
-            raise _err("exec_unavailable", str(e) or "The execution host is unavailable.", 503) from None
-        except LookupError:
+        except LookupError:       # first: the real client's SessionGone is a LookupError and an ExecUnavailable
             if attempt == 1:
                 raise _err("exec_unavailable", "The container session could not be opened.", 503) from None
+        except ExecUnavailable as e:
+            raise _err("exec_unavailable", str(e) or "The execution host is unavailable.", 503) from None
     await abegin_write(ctx)
     _audit(ctx, "work.workspace.exec", f"{kind}/{oid}", org, cwd=cwd, chars=len(body.command), network=body.network)
     return {"exec_id": _exec_token(ctx.st, ctx.user.id, be.name, remote)}
@@ -465,10 +470,19 @@ async def exec_stream(exec_id: str, request: Request, offset: int = Query(0, ge=
         yield "retry: 2000\n\n"
         q: asyncio.Queue = asyncio.Queue(maxsize=256)
 
+        events_of = getattr(be, "exec_events", None)    # the workhost client: records with the host's byte offsets
+
         async def pump():
             try:
-                async for chunk in be.exec_stream(remote, pos):
-                    await q.put(chunk)
+                if events_of is not None:
+                    async for ev in events_of(remote, pos):
+                        if isinstance(ev.get("text"), str):
+                            await q.put((int(ev.get("next") or 0), ev["text"]))
+                else:
+                    n = pos
+                    async for chunk in be.exec_stream(remote, pos):
+                        n += len(chunk.encode())
+                        await q.put((n, chunk))
             except Exception:
                 pass
             await q.put(None)
@@ -484,8 +498,8 @@ async def exec_stream(exec_id: str, request: Request, offset: int = Query(0, ge=
                     continue
                 if chunk is None:
                     break
-                pos += len(chunk)
-                yield f"id: {pos}\nevent: stdout\ndata: {json.dumps({'text': chunk})}\n\n"
+                pos, text = chunk           # the SSE id is the host's output offset (bytes), so Last-Event-ID resumes exactly
+                yield f"id: {pos}\nevent: stdout\ndata: {json.dumps({'text': text})}\n\n"
             try:
                 res = await be.exec_status(remote)
                 end = {"state": res.state, "exit_code": res.exit_code, "seconds": res.seconds}

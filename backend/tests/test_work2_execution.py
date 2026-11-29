@@ -5,244 +5,38 @@ replaced by a fake (no docker in unit tests)."""
 from __future__ import annotations
 
 import asyncio
-import datetime as dt
 import hashlib
 import hmac
-import ipaddress
 import json
 import os
 import secrets
-import socket
-import threading
 import time
 from types import SimpleNamespace
 
 import pytest
-import uvicorn
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
-from starlette.applications import Starlette
-from starlette.requests import Request
-from starlette.responses import JSONResponse, Response, StreamingResponse
-from starlette.routing import Route
 
 from semechka.work import execution as E
 from semechka.work.contracts import ExecUnavailable
 
+from .fake_workhost import free_port, serve
+
 
 # ---------------------------------------------------------------------------------------------------------------------------
-# TLS material and the fake host
+# The fake host (tests/fake_workhost.py): four output lines, 0.15 s apart, for every command
 # ---------------------------------------------------------------------------------------------------------------------------
 
-def _ca_and_cert(tmp, cn="fake-workhost"):
-    now = dt.datetime.now(dt.timezone.utc)
-    ca_key = ec.generate_private_key(ec.SECP256R1())
-    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"{cn} CA")])
-    ca = (x509.CertificateBuilder().subject_name(ca_name).issuer_name(ca_name).public_key(ca_key.public_key())
-          .serial_number(x509.random_serial_number()).not_valid_before(now - dt.timedelta(minutes=5))
-          .not_valid_after(now + dt.timedelta(days=1))
-          .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
-          .add_extension(x509.KeyUsage(digital_signature=False, content_commitment=False, key_encipherment=False,
-                                       data_encipherment=False, key_agreement=False, key_cert_sign=True, crl_sign=True,
-                                       encipher_only=False, decipher_only=False), critical=True)
-          .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
-          .sign(ca_key, hashes.SHA256()))       # (Python 3.13+ verifies strictly: CA key usage and key identifiers)
-    key = ec.generate_private_key(ec.SECP256R1())
-    cert = (x509.CertificateBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])).issuer_name(ca_name)
-            .public_key(key.public_key()).serial_number(x509.random_serial_number())
-            .not_valid_before(now - dt.timedelta(minutes=5)).not_valid_after(now + dt.timedelta(days=1))
-            .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]), critical=False)
-            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
-            .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
-            .add_extension(x509.ExtendedKeyUsage([x509.oid.ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
-            .sign(ca_key, hashes.SHA256()))
-    paths = {}
-    for name, data in (("ca.pem", ca.public_bytes(serialization.Encoding.PEM)),
-                       ("server.pem", cert.public_bytes(serialization.Encoding.PEM)),
-                       ("server.key", key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-                                                        serialization.NoEncryption()))):
-        p = tmp / f"{cn}-{name}"
-        p.write_bytes(data)
-        os.chmod(p, 0o600)
-        paths[name] = str(p)
-    return paths
+def _four_lines(host, ws, shell, argv):
+    return [(0.15 * i, "stdout", f"line {i}\n") for i in range(4)], 0
 
 
-class FakeHost:
-    """Just enough of workhost/API.md to exercise the client. Signature check written independently of the client."""
-
-    def __init__(self, key: bytes):
-        self.key, self.kid = key, "k-" + hashlib.sha256(key).hexdigest()[:12]
-        self.nonces: set[str] = set()
-        self.calls: list[tuple[str, str, str]] = []
-        self.files: dict[tuple[str, str], bytes] = {}
-        self.workspaces: dict[str, dict] = {}
-        self.sessions: dict[str, dict] = {}
-        self.execs: dict[str, dict] = {}
-        self.fail_next: list[int] = []          # statuses to answer with before serving normally
-        self.drop_stream_once = False
-        self.app = Starlette(routes=[Route("/health", self.health), Route("/v1/{rest:path}", self.v1,
-                                                                            methods=["GET", "PUT", "POST", "DELETE"])])
-
-    async def health(self, req: Request):
-        return JSONResponse({"ok": True})
-
-    def _verify(self, req: Request, body: bytes):
-        h = req.headers
-        try:
-            ts, nonce, sig, kid = h["x-wh-ts"], h["x-wh-nonce"], h["x-wh-sig"], h["x-wh-key"]
-        except KeyError:
-            return "unauthorized"
-        if kid != self.kid:
-            return "unknown_key"
-        if abs(time.time() - int(ts)) > 120:
-            return "stale_request"
-        raw_path = req.scope.get("raw_path", req.url.path.encode()).decode()
-        query = req.scope.get("query_string", b"").decode()
-        msg = f"{req.method}\n{raw_path}\n{query}\n{ts}\n{nonce}\n{hashlib.sha256(body).hexdigest()}".encode()
-        if not hmac.compare_digest(hmac.new(self.key, msg, hashlib.sha256).hexdigest(), sig):
-            return "bad_signature"
-        if nonce in self.nonces:
-            return "replayed_request"
-        self.nonces.add(nonce)
-        return None
-
-    @staticmethod
-    def err(status, code, message="refused"):
-        return JSONResponse({"detail": {"code": code, "message": message}}, status_code=status)
-
-    async def v1(self, req: Request):
-        body = await req.body()
-        bad = self._verify(req, body)
-        rest = req.path_params["rest"]
-        self.calls.append((req.method, rest, req.scope.get("query_string", b"").decode()))
-        if bad:
-            return self.err(401, bad)
-        if self.fail_next:
-            return self.err(self.fail_next.pop(0), "capacity", "busy")
-        q = req.query_params
-        j = json.loads(body) if body and req.headers.get("content-type") == "application/json" else {}
-        parts = rest.split("/")
-        m = req.method
-        if rest == "capacity":
-            return JSONResponse({"accepting": True, "egress": True, "browser": False, "search": True, "fetch": True,
-                                 "templates": ["work"], "problems": []})
-        if parts[0] == "workspaces":
-            ws = parts[1]
-            if len(parts) == 2 and m == "PUT":
-                self.workspaces[ws] = j
-                return JSONResponse({"id": ws, "created": True, **j})
-            if len(parts) == 2 and m == "DELETE":
-                self.workspaces.pop(ws, None)
-                return JSONResponse({"id": ws, "deleted": True})
-            if parts[2] == "file":
-                path = q["path"]
-                if ".." in path:
-                    return self.err(400, "bad_request", "The path may not contain '..'.")
-                if m == "PUT":
-                    self.files[(ws, path)] = body
-                    return JSONResponse({"path": path, "size": len(body), "sha256": hashlib.sha256(body).hexdigest()})
-                if (ws, path) not in self.files:
-                    return self.err(404, "not_found", "No such file in the workspace.")
-                if m == "GET":
-                    data = self.files[(ws, path)][: int(q.get("max_bytes", 2_000_000))]
-                    return Response(data, media_type="application/octet-stream")
-                if m == "DELETE":
-                    del self.files[(ws, path)]
-                    return JSONResponse({"path": path, "deleted": True, "kind": "file"})
-            if parts[2] == "tree":
-                return JSONResponse({"entries": [{"path": p, "kind": "file", "size": len(b), "mtime": 1.0}
-                                                 for (w, p), b in self.files.items() if w == ws], "truncated": False})
-            if parts[2] == "move":
-                self.files[(ws, j["to"])] = self.files.pop((ws, j["from"]))
-                return JSONResponse({"from": j["from"], "to": j["to"]})
-        if parts[0] == "sessions" and len(parts) == 1 and m == "POST":
-            sid = "s-" + secrets.token_hex(12)
-            self.sessions[sid] = {**j, "id": sid, "state": "running"}
-            return JSONResponse(self.sessions[sid], status_code=201)
-        if parts[0] == "sessions" and len(parts) == 1 and m == "GET":
-            return JSONResponse({"sessions": [s for s in self.sessions.values()
-                                              if not q.get("label") or s["labels"].get(q["label"].split("=")[0]) == q["label"].split("=")[1]]})
-        if parts[0] == "sessions" and len(parts) == 2 and m == "DELETE":
-            if parts[1] not in self.sessions:
-                return self.err(404, "not_found", "No such session.")
-            self.sessions[parts[1]]["state"] = "closed"
-            return JSONResponse(self.sessions[parts[1]])
-        if parts[0] == "sessions" and parts[2] == "exec":
-            key = j.get("idempotency_key")
-            for x in self.execs.values():
-                if key and x["key"] == key:
-                    return JSONResponse({"exec_id": x["id"], "existing": True, "state": x["state"]})
-            xid = "x-" + secrets.token_hex(12)
-            lines = [f"line {i}\n" for i in range(4)]
-            self.execs[xid] = {"id": xid, "key": key, "state": "running", "lines": lines, "req": j, "started": time.time(),
-                               "cancelled": False}
-            return JSONResponse({"exec_id": xid, "existing": False, "state": "running"})
-        if parts[0] == "sessions" and parts[2] == "browser":
-            return JSONResponse({"url": j.get("url"), "title": "Example Domain", "status": 200})
-        if parts[0] == "exec":
-            x = self.execs.get(parts[1])
-            if x is None:
-                return self.err(404, "not_found", "No such exec.")
-            if len(parts) == 2:
-                return JSONResponse({"exec_id": x["id"], "state": x["state"], "exit_code": 0 if x["state"] == "done" else None,
-                                     "stdout_tail": "".join(x["lines"]) if x["state"] == "done" else "", "stderr_tail": "",
-                                     "truncated": False, "started": x["started"], "ended": time.time() if x["state"] == "done" else None})
-            if parts[2] == "cancel":
-                x["cancelled"] = True
-                return JSONResponse({"exec_id": x["id"], "state": x["state"]})
-            if parts[2] == "stream":
-                return StreamingResponse(self._stream(x, int(q.get("offset") or 0)), media_type="text/event-stream")
-        if rest == "search":
-            return JSONResponse({"query": j["q"], "results": [{"url": "https://example.com/", "title": "Example"}], "engines_failed": []})
-        if rest == "fetch":
-            return JSONResponse({"final_url": j["url"], "status": 200, "text": "Example Domain", "render": j["render"]})
-        return self.err(404, "not_found", "no route")
-
-    async def _stream(self, x, offset):
-        # offsets in this fake are record numbers; the real host uses byte offsets (opaque to the client either way)
-        for i in range(offset, len(x["lines"])):
-            data = {"offset": i, "next": i + 1, "stream": "stdout", "text": x["lines"][i]}
-            yield f"event: output\nid: {i + 1}\ndata: {json.dumps(data)}\n\n".encode()
-            await asyncio.sleep(0.05)
-            if self.drop_stream_once and i == 1:
-                self.drop_stream_once = False
-                return                                   # connection ends without 'end'
-        x["state"] = "done"
-        yield f"event: end\ndata: {json.dumps({'exec_id': x['id'], 'exit_code': 0, 'state': 'done'})}\n\n".encode()
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+_free_port = free_port
 
 
 @pytest.fixture(scope="module")
 def host(tmp_path_factory):
-    tmp = tmp_path_factory.mktemp("wh")
-    key = secrets.token_bytes(32)
-    keyf = tmp / "hmac.key"
-    keyf.write_text(key.hex())
-    os.chmod(keyf, 0o600)
-    tls = _ca_and_cert(tmp)
-    other = _ca_and_cert(tmp, cn="someone-else")
-    fake = FakeHost(key)
-    port = _free_port()
-    srv = uvicorn.Server(uvicorn.Config(fake.app, host="127.0.0.1", port=port, log_level="error",
-                                        ssl_certfile=tls["server.pem"], ssl_keyfile=tls["server.key"]))
-    t = threading.Thread(target=srv.run, daemon=True)
-    t.start()
-    for _ in range(200):
-        if srv.started:
-            break
-        time.sleep(0.05)
-    yield SimpleNamespace(fake=fake, url=f"https://127.0.0.1:{port}", ca=tls["ca.pem"], other_ca=other["ca.pem"], keyf=str(keyf),
-                          key=key, tmp=tmp)
-    srv.should_exit = True
-    t.join(5)
+    h = serve(tmp_path_factory.mktemp("wh"), caps={"browser": False}, program=_four_lines)
+    yield h
+    h.stop()
 
 
 def client(host, **kw):
@@ -277,7 +71,8 @@ def test_full_round_trip(host):
         odd = "dir with space/naïve & ünïcode?.txt"            # the query string is signed exactly as sent
         await c.write_file("p-1", odd, b"\x00\x01hello")
         assert await c.read_file("p-1", odd) == b"\x00\x01hello"
-        assert [f.path for f in await c.list_files("p-1")] == [odd]
+        assert [(f.path, f.kind) for f in await c.list_files("p-1")] == [("dir with space", "dir")]   # depth 1: the folder
+        assert [f.path for f in await c.list_files("p-1", "dir with space")] == [odd]
         await c.move_file("p-1", odd, "b.txt")
         await c.delete_file("p-1", "b.txt")
         with pytest.raises(E.ExecRefused) as e:
@@ -295,11 +90,17 @@ def test_full_round_trip(host):
         st = await c.exec_status(xid)
         assert st.state == "done" and st.exit_code == 0 and st.stdout.count("line") == 4
         await c.exec_cancel(xid)
-        assert (await c.browser(sid, {"action": "goto", "url": "https://example.com"}))["title"] == "Example Domain"
+        host.fake.add_page("https://example.com", "Example Domain", "This domain is for use in examples.")
+        bid = await c.open_session("p-1", template="browser", network="egress")
+        assert (await c.browser(bid, {"action": "goto", "url": "https://example.com"}))["title"] == "Example Domain"
+        with pytest.raises(E.ExecRefused) as e:
+            await c.browser(sid, {"action": "goto", "url": "https://example.com"})           # a work session has no browser
+        assert e.value.status == 400
+        await c.close_session(bid)
         await c.close_session(sid)
         await c.close_session("s-" + "0" * 24)                  # already gone: not an error
-        assert (await c.search("example", time_range="week"))["results"][0]["url"] == "https://example.com/"
-        assert (await c.fetch("https://example.com", render=True))["render"] is True
+        assert (await c.search("example", time_range="week"))["results"][0]["url"] == "https://example.com"
+        assert (await c.fetch("https://example.com", render=True))["rendered"] is True
         await c.delete_workspace("p-1", force=True)
     run(go())
     sent = {h for h in host.fake.nonces}
@@ -319,7 +120,7 @@ def test_stream_reconnects_from_the_last_offset(host):
     assert [e["text"] for e in evs if "text" in e] == [f"line {i}\n" for i in range(4)]    # nothing lost, nothing twice
     assert evs[-1]["end"]["exit_code"] == 0
     streams = [q for m, r, q in host.fake.calls if r == f"exec/{xid}/stream"]
-    assert streams == ["", "offset=2"]
+    assert streams == ["", "offset=14"]                       # byte offsets: two records of 7 bytes were delivered
 
 
 def test_wrong_key_wrong_ca_and_unreachable_host(host, tmp_path):
