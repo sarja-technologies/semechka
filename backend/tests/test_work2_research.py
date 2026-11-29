@@ -681,7 +681,19 @@ def fresh(ctx):
     return make_ctx(ctx.st, research=ctx.research, exec_=ctx.exec, run_id=ctx.run_id, agent_id=ctx.agent_id)
 
 
+def ensure_profile(st, profile_id=PROFILE, project_id="wpj_proj1"):
+    """The real knowledge module checks that the profile and project exist (integration: add_finding is the real one)."""
+    from semechka.work.models import WorkProfile, WorkProject
+    with st.db.session(write=True) as s:
+        if s.get(WorkProfile, profile_id) is None:
+            s.add(WorkProfile(id=profile_id, org_id="o1", owner_user_id="u1", name="Research test " + profile_id))
+        if project_id and s.get(WorkProject, project_id) is None:
+            s.add(WorkProject(id=project_id, profile_id=profile_id, org_id="o1", owner_user_id="u1", name="Project " + project_id))
+        s.commit()
+
+
 async def seeded_run(st):
+    ensure_profile(st)
     pages = {
         "https://a.example/boiling": page("Water boils at 100 degrees Celsius at sea level. At altitude the boiling point drops "
                                           "because the air pressure is lower.", title="Boiling"),
