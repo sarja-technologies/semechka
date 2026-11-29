@@ -137,6 +137,7 @@ class ContextPack:
     system: str                       # assembled system-prompt section, stable-prefix first
     items: list[ContextItem] = field(default_factory=list)
     tokens: int = 0
+    notes: list[str] = field(default_factory=list)   # work2:knowledge: honest flags, e.g. "keyword search only (embeddings unavailable)"
 
 
 class ContextBuilder(Protocol):

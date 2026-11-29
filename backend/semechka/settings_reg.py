@@ -911,6 +911,16 @@ DEFS: list[Def] = [
         "string", "", scopes=["deployment"], edit_perm="admin.settings.edit"),
     Def("work2.instance", W2, "Instance name on the execution host", "Separates this server's workspaces from other Semechka servers "
         "that share the execution host.", "string", "", scopes=["deployment"], edit_perm="admin.settings.edit"),
+    # ---- work2:knowledge ---------------------------------------------------------------------------------------------------
+    Def("work2.profiles.max_per_user", W2, "Work profiles per person", "", "int", 20, min=1, max=500, scopes=["deployment"],
+        edit_perm="admin.quotas.edit"),
+    Def("work2.knowledge.max_source_mb", W2, "Largest knowledge file (MB)", "", "int", 25, min=1, max=200, scopes=["deployment"],
+        edit_perm="admin.quotas.edit"),
+    Def("work2.knowledge.max_chunks_per_profile", W2, "Knowledge passages per profile", "Searchable passages one profile may hold.", "int",
+        50000, min=100, max=1000000, scopes=["deployment"], edit_perm="admin.quotas.edit"),
+    Def("work2.memory.max_items", W2, "Memories per profile", "", "int", 2000, min=10, max=100000, scopes=["deployment"],
+        edit_perm="admin.quotas.edit"),
+    # ---- end work2:knowledge -----------------------------------------------------------------------------------------------
     # ---- end of the shared Work block; workstream sub-blocks follow ----------------------------------------------------------
 ]
 

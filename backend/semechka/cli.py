@@ -154,7 +154,7 @@ def cmd_status(a, cfg: Config):
     sys.exit(0 if up else 3)
 
 
-BACKUP_DIRS = ("assets", "attachments", "workspaces")  # everything on disk that the database refers to
+BACKUP_DIRS = ("assets", "attachments", "workspaces", "work2", "work_artifacts")  # work2:knowledge adds work2 (Work 0.22 blobs) and work_artifacts (was missing: investigation 07 1.4); everything on disk that the database refers to
 
 
 def _add_tree(tf, root: Path, arc: str) -> None:
