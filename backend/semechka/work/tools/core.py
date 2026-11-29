@@ -21,7 +21,7 @@ from sqlalchemy import select
 
 from .. import deps2, runs
 from ..contracts import ArtifactRef, ExecUnavailable, ToolCtx, ToolResult, ToolSpec
-from ..journal import (AGENT_TERMINAL, TASK_TERMINAL, Limits, clip, dec, first_line, in_db, owned, read, write)
+from ..journal import (AGENT_TERMINAL, TASK_TERMINAL, Limits, clip, dec, first_line, in_db, owned, read, run_in, write)
 from ..models import WkAgent, WkRun, WkTask, WorkArtifact2
 
 READ_MAX_BYTES = 2_000_000
@@ -389,11 +389,17 @@ async def _search_knowledge(ctx: ToolCtx, args: dict) -> ToolResult:
     if builder is None:
         raise ToolError(MISSING["knowledge"])
     budget = _int(args.get("max_tokens"), 3000, 500, 8000)
+    pre = None
+    if callable(getattr(builder, "prefetch", None)):   # the query embedding (network) before the write transaction
+        pre = await run_in("tool", lambda: builder.prefetch(ctx.st, user_id=ctx.user_id, profile_id=ctx.profile_id,
+                                                            project_id=ctx.project_id, conversation_id=ctx.conversation_id,
+                                                            query=q[:2000]))
 
     def tx(s, run, a):
+        extra = {"prefetched": pre} if pre is not None else {}
         return builder.build(s, ctx.st, user_id=run.user_id, profile_id=run.profile_id, project_id=run.project_id,
                              conversation_id=run.conversation_id, query=q[:2000], budget_tokens=budget, run_id=run.id,
-                             agent_id=a.id)
+                             agent_id=a.id, **extra)
     pack = await _fenced(ctx, tx)
     keep = ("knowledge", "memory", "decision", "finding", "artifact", "summary", "project_brief", "background")
     items = [i for i in (pack.items or []) if i.kind in keep]
@@ -484,6 +490,9 @@ async def _plan_revise(ctx: ToolCtx, args: dict) -> ToolResult:
 
 # ---- delegation --------------------------------------------------------------------------------------------------------------
 async def _spawn_agent(ctx: ToolCtx, args: dict) -> ToolResult:
+    from .. import engine
+    await engine.warm_models(ctx.st)          # runs.spawn chooses a model inside the write transaction: from the cache only
+
     def tx(s, run, a):
         principal = runs.principal_of(s, run.user_id)[1]
         task, child = runs.spawn(ctx.st, s, run, a, principal=principal, title=str(args.get("title") or ""),

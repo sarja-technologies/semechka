@@ -5,6 +5,7 @@ real model on the Spark."""
 import hashlib
 import math
 import re
+import time
 
 from fastapi import FastAPI, HTTPException
 
@@ -12,7 +13,7 @@ CONCEPTS = [{"taxi", "cab", "ride", "rides"}, {"approval", "permission", "author
             {"revenue", "income", "sales", "earnings"}, {"grew", "growth", "increase", "rose", "grow"},
             {"salary", "pay", "compensation", "wage"}]
 DIMS = 96
-STATE = {"down": False, "calls": 0, "model": "fake-embed-1"}
+STATE = {"down": False, "calls": 0, "model": "fake-embed-1", "delay": 0.0}   # delay: seconds per request (a slow service)
 app = FastAPI()
 
 
@@ -30,6 +31,7 @@ def vec(text: str) -> list[float]:
 
 @app.get("/health")
 def health():
+    time.sleep(STATE.get("delay") or 0.0)
     if STATE["down"]:
         raise HTTPException(503)
     return {"status": "ok"}
@@ -37,6 +39,7 @@ def health():
 
 @app.post("/v1/embeddings")
 def embeddings(body: dict):
+    time.sleep(STATE.get("delay") or 0.0)
     if STATE["down"]:
         raise HTTPException(503, "down")
     STATE["calls"] += 1

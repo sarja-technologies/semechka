@@ -67,9 +67,22 @@ def _query_for(st, s, scope: ProfileScope, conversation_id: str | None, query: s
 
 
 class Builder:
+    def prefetch(self, st, *, user_id: str, profile_id: str, project_id: str | None, conversation_id: str | None,
+                 query: str) -> dict:
+        """The network part of build(): embeds the search query with NO transaction open (its own short read session for the
+        settings and the conversation). Pass the result to build(prefetched=...) inside the write transaction. Raises what
+        build() would raise for a scope that is not the user's."""
+        with st.db.session() as s:
+            scope = for_user_id(st, s, user_id, profile_id, project_id)
+            q = _query_for(st, s, scope, conversation_id, query)
+            cfg, why = knowledge.embed_settings(st, s)
+        return {"q": q, "embedding": knowledge.query_embedding(st, cfg, why, q) if q.strip() else None}
+
     def build(self, s, st, *, user_id: str, profile_id: str, project_id: str | None, conversation_id: str | None, query: str,
-              budget_tokens: int, run_id: str | None = None, agent_id: str | None = None) -> ContextPack:
-        """`s` must be a writer session (the pack log is written). May call the embedding service once for the query."""
+              budget_tokens: int, run_id: str | None = None, agent_id: str | None = None,
+              prefetched: dict | None = None) -> ContextPack:
+        """`s` must be a writer session (the pack log is written). With `prefetched` (from prefetch(), same arguments) it makes
+        no network call; without it, it embeds the query itself unless `s` holds the write lock (then: keyword search)."""
         scope = for_user_id(st, s, user_id, profile_id, project_id)
         budget = max(MIN_BUDGET, int(budget_tokens))
         prof = s.get(WorkProfile, profile_id)
@@ -151,7 +164,9 @@ class Builder:
 
         # --- volatile: knowledge ----------------------------------------------------------------------------------------
         cap = int(budget * SHARES["knowledge"]) + max(0, spare)
-        result = knowledge.search(st, s, scope, q, k=max(2, min(12, cap // 300))) if q.strip() else knowledge.SearchResult([], "keyword", False, [])
+        emb = prefetched.get("embedding") if prefetched and prefetched.get("q") == q else None
+        result = (knowledge.search(st, s, scope, q, k=max(2, min(12, cap // 300)), embedding=emb) if q.strip()
+                  else knowledge.SearchResult([], "keyword", False, []))
         if result.hits:
             knowledge.audit_cross_read(s, scope, result)
         items, lines, used = [], [], 0

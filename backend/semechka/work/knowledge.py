@@ -277,17 +277,49 @@ class Prepared:
     notes: list[str] = field(default_factory=list)
 
 
-def embed_config(st, s):
-    """(cfg, why_not): the embedding config when the service is configured and answering, else None and a short reason."""
+def embed_settings(st, s):
+    """(cfg, why_not) from the settings only: no network (safe inside a write transaction)."""
     try:
         cfg = embed_svc.config(st, s)
     except Exception:
         return None, "Semantic search is unavailable (the embedding settings could not be read)."
     if cfg is None:
         return None, "Semantic search is not configured; passages are searchable by keywords only."
+    return cfg, ""
+
+
+def _healthy(st, cfg):
     if not embed_svc.healthy(st, cfg):
         return None, "The embedding service is not answering; passages are searchable by keywords only until it is reindexed."
     return cfg, ""
+
+
+def embed_config(st, s):
+    """(cfg, why_not): the embedding config when the service is configured and answering, else None and a short reason.
+    Calls the embedding service's health check (network, cached): never inside a write transaction."""
+    cfg, why = embed_settings(st, s)
+    return _healthy(st, cfg) if cfg is not None else (None, why)
+
+
+def embed_config_fresh(st):
+    """embed_config with its own short read session (for a worker thread: settings read, session closed, then the network)."""
+    with st.db.session() as s:
+        cfg, why = embed_settings(st, s)
+    return _healthy(st, cfg) if cfg is not None else (None, why)
+
+
+def query_embedding(st, cfg, why: str, query: str) -> tuple:
+    """-> (cfg | None, query vector | None, why_not) for search(embedding=...). The network part of a search: call it with no
+    transaction open, then search inside the transaction. cfg/why come from embed_settings."""
+    if cfg is None:
+        return None, None, why
+    cfg, why = _healthy(st, cfg)
+    if cfg is None:
+        return None, None, why
+    try:
+        return cfg, embed_svc.embed(st, cfg, [query[:2000]], query=True)[0], ""
+    except embed_svc.EmbedUnavailable:
+        return None, None, "The embedding service failed; keyword search only."
 
 
 def _embed_text(title: str, c: Chunk) -> str:
@@ -618,20 +650,32 @@ def _jaccard(a: frozenset, b: frozenset) -> float:
     return len(a & b) / len(a | b) if a and b else 0.0
 
 
-def search(st, s, scope: ProfileScope, query: str, *, k: int = 8, use_embeddings: bool = True) -> SearchResult:
+def search(st, s, scope: ProfileScope, query: str, *, k: int = 8, use_embeddings: bool = True,
+           embedding: tuple | None = None) -> SearchResult:
     """Hybrid retrieval for exactly (profile) or (profile + scope.project_id), plus the profile-wide knowledge of profiles that
-    granted this one read access. Every index is one profile's; nothing else is ever looked at."""
+    granted this one read access. Every index is one profile's; nothing else is ever looked at.
+
+    embedding: the query's (cfg, vector, why) from query_embedding(), fetched before the transaction. Without it the query is
+    embedded here, except inside a write transaction (`s` holds the write lock): then the search is lexical and says so,
+    because nothing may wait on the network while every other writer waits."""
     notes: list[str] = []
     cfg, why = (None, "")
-    if use_embeddings:
-        cfg, why = embed_config(st, s)
     qv: np.ndarray | None = None
-    if cfg is not None:
-        try:
-            qv = embed_svc.embed(st, cfg, [query[:2000]], query=True)[0]
-        except embed_svc.EmbedUnavailable:
-            why = "The embedding service failed; keyword search only."
-            cfg = None
+    if embedding is not None:
+        cfg, qv, why = embedding
+    elif use_embeddings:
+        from .journal import in_write_tx
+        if in_write_tx(s):
+            cfg, why = embed_settings(st, s)        # the same index (model) as other searches, but no query vector
+            why = "Semantic search was skipped for this lookup; keyword search only." if cfg is not None else why
+        else:
+            cfg, why = embed_config(st, s)
+            if cfg is not None:
+                try:
+                    qv = embed_svc.embed(st, cfg, [query[:2000]], query=True)[0]
+                except embed_svc.EmbedUnavailable:
+                    why = "The embedding service failed; keyword search only."
+                    cfg = None
     if qv is None:
         notes.append(why or "Embeddings were not used; keyword search only.")
     terms = _terms(query)

@@ -143,7 +143,7 @@ async def _add_knowledge(request: Request, ctx: Ctx, scope: P.ProfileScope, proj
         if len(data) > limit:
             raise WorkError("too_large", "That note is too long.", 413).http()
         filename, kind = "", "note"
-    cfg, _why = K.embed_config(ctx.st, ctx.s)
+    cfg, _why = await asyncio.to_thread(K.embed_config_fresh, ctx.st)   # health check: off the event loop, no session held
     try:
         prep = await asyncio.to_thread(K.prepare, ctx.st, cfg, filename=filename, data=data, title=title, kind=kind)
     except WorkError as e:
@@ -196,7 +196,7 @@ async def reindex_knowledge(sid: str, ctx: Ctx = Depends(current)):
     """Read the stored file again, re-chunk it and embed it (use after the embedding service came back)."""
     src, sc = _source_scope(ctx, sid)
     data = run(K.source_text, ctx.st, src)
-    cfg, _why = K.embed_config(ctx.st, ctx.s)
+    cfg, _why = await asyncio.to_thread(K.embed_config_fresh, ctx.st)   # health check: off the event loop, no session held
     kind, filename, title = src.kind, src.filename, src.title
     try:
         prep = await asyncio.to_thread(K.prepare, ctx.st, cfg, filename=filename, data=data, title=title, kind=kind)

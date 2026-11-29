@@ -346,11 +346,13 @@ class AgentRunner:
         if builder is None:
             return None, "The knowledge component is not installed; the agent works without profile context."
         try:
+            kw = dict(user_id=info["user_id"], profile_id=info["profile_id"], project_id=info["project_id"],
+                      conversation_id=info["conversation_id"], query=info["query"][:4000])
+            pre = builder.prefetch(self.st, **kw) if callable(getattr(builder, "prefetch", None)) else None   # network: no tx
             with self.st.db.session(write=True) as s:
-                pack = builder.build(s, self.st, user_id=info["user_id"], profile_id=info["profile_id"],
-                                     project_id=info["project_id"], conversation_id=info["conversation_id"],
-                                     query=info["query"][:4000], budget_tokens=max(1000, min(6000, info["context"] // 4)),
-                                     run_id=info["run_id"], agent_id=info["agent_id"])
+                extra = {"prefetched": pre} if pre is not None else {}
+                pack = builder.build(s, self.st, **kw, budget_tokens=max(1000, min(6000, info["context"] // 4)),
+                                     run_id=info["run_id"], agent_id=info["agent_id"], **extra)
             return pack, None
         except Exception as e:
             log.exception("work2: building the context pack failed")
@@ -921,6 +923,9 @@ class AgentRunner:
                  agent_id=a.id, task_id=a.task_id)
 
     async def _fallback(self, snap: Snap, why: str, want_bigger: bool = False) -> str:
+        from . import engine
+        await engine.warm_models(self.st)      # the transaction below chooses a model from the cache only
+
         def tx(s):
             a = owned(s, self.agent_id, self.epoch)
             run = s.get(WkRun, a.run_id)

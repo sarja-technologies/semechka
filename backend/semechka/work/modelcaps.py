@@ -196,6 +196,7 @@ class Residency:
     max_instances: int | None = None
     detail: str = ""
     at: float = 0.0
+    assumed: bool = False       # not checked yet (asked inside a write transaction with nothing cached): models count as unloaded
 
 
 def _cache(st) -> dict[str, Residency]:
@@ -280,20 +281,33 @@ def residency(st, s, b: Backend, *, max_age: float = RESIDENCY_TTL) -> Residency
     hit = _cache(st).get(b.id)
     if hit and time.monotonic() - hit.at < max_age:
         return hit
+    from .journal import in_write_tx
+    if in_write_tx(s):
+        # Never the network while this session holds the write lock (every other writer would wait for the model service).
+        # A stale state is good enough to choose a model; the async callers refresh the cache first (refresh_residency).
+        return hit or Residency(ok=True, assumed=True, detail="Not checked yet.", at=time.monotonic())
     ids = [m.real_id for m in s.execute(select(Model).where(Model.backend_id == b.id)).scalars()] if b.adapter == "yaob" else []
     res = _fetch_sync(st, b, ids)
     _cache(st)[b.id] = res
     return res
 
 
-async def refresh_residency(st, backend_id: str | None = None) -> None:
-    """Refresh the runtime-state cache without blocking the event loop (call before list_models/choose from async code)."""
-    with st.db.session() as s:
-        rows = [(b, [m.real_id for m in s.execute(select(Model).where(Model.backend_id == b.id)).scalars()])
-                for b in s.execute(select(Backend)).scalars()
-                if b.enabled and b.adapter in ("llamacpp", "yaob") and (backend_id is None or b.id == backend_id)]
-        for b, _ in rows:
-            s.expunge(b)
+async def refresh_residency(st, backend_id: str | None = None, *, max_age: float = 0.0) -> None:
+    """Refresh the runtime-state cache without blocking the event loop (call before list_models/choose from async code, and
+    before a write transaction that chooses a model). max_age > 0 skips backends whose cached state is younger than that."""
+    def load():
+        with st.db.session() as s:
+            now = time.monotonic()
+            out = [(b, [m.real_id for m in s.execute(select(Model).where(Model.backend_id == b.id)).scalars()])
+                   for b in s.execute(select(Backend)).scalars()
+                   if b.enabled and b.adapter in ("llamacpp", "yaob") and (backend_id is None or b.id == backend_id)
+                   and not (max_age > 0 and (h := _cache(st).get(b.id)) is not None and now - h.at < max_age)]
+            for b, _ in out:
+                s.expunge(b)
+            return out
+    rows = await asyncio.to_thread(load)
+    if not rows:
+        return
     results = await asyncio.gather(*[_fetch_async(st, b, ids) for b, ids in rows])
     for (b, _), res in zip(rows, results):
         _cache(st)[b.id] = res
@@ -385,6 +399,9 @@ def _info(st, s, m: Model, b: Backend, *, res: Residency | None, probes: dict, m
         if res is None or not res.ok:
             state = "unavailable"
             lim.append((res.detail if res else "") or "The model service did not answer.")
+        elif res.assumed:
+            state = "unloaded"
+            ev["state"] = {"source": "not checked", "detail": res.detail}
         elif m.real_id not in res.states:
             state = "unavailable"
             lim.append("The model service does not list this model right now.")

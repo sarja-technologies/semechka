@@ -216,6 +216,7 @@ class Supervisor:
         reap = now - self._last_reap >= REAP_S
         if reap:
             self._last_reap = now
+        await warm_models(self.st)          # network first, then the write transaction (which may choose models)
         live = set(self.runners)
         out = await in_db(write, self.st, lambda s: self._tick_tx(s, now, live, reap))
         for aid, epoch in out["start"]:
@@ -560,6 +561,20 @@ def _lock_for(key: tuple) -> asyncio.Lock:
                 _sess_locks.clear()
             lk = _sess_locks[k] = asyncio.Lock()
         return lk
+
+
+async def warm_models(st) -> None:
+    """Refresh the model runtime-state cache, outside any transaction, when it is older than its TTL. The write transactions
+    that choose a model (materialize, spawn, fallback, follow-up runs) then read only the cache (modelcaps.residency never
+    calls the network inside a write transaction)."""
+    mc = deps2.modelcaps(st)
+    fn = getattr(mc, "refresh_residency", None)
+    if fn is None:
+        return
+    try:
+        await asyncio.wait_for(fn(st, max_age=getattr(mc, "RESIDENCY_TTL", 5.0)), 8.0)
+    except Exception:  # noqa: BLE001 - a stale state only changes which model is preferred
+        log.debug("work2: refreshing model residency failed", exc_info=True)
 
 
 async def exec_session(st, be, *, run_id: str | None, agent_id: str | None, project_id: str | None, workspace_id: str,

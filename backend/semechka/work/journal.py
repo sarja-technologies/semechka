@@ -110,6 +110,18 @@ def write(st, fn: Callable[[Any], T]) -> T:
     raise AssertionError("unreachable")
 
 
+def in_write_tx(s) -> bool:
+    """True while `s` holds the database write lock (a writer session: BEGIN IMMEDIATE behind the process-wide write gate).
+    Code that would call the network checks this and uses cached data instead: nothing may wait on the network or a model
+    while every other writer of the process waits for it."""
+    try:
+        if not s.in_transaction():
+            return False
+        return bool(s.connection().get_execution_options().get("immediate"))
+    except Exception:  # noqa: BLE001 - a closed / unusual session: not ours to judge
+        return False
+
+
 def read(st, fn: Callable[[Any], T]) -> T:
     with st.db.session() as s:
         return fn(s)
