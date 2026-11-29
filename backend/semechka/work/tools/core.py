@@ -21,7 +21,6 @@ from sqlalchemy import select
 
 from .. import deps2, runs
 from ..contracts import ArtifactRef, ExecUnavailable, ToolCtx, ToolResult, ToolSpec
-from ..gate import WorkError
 from ..journal import (AGENT_TERMINAL, TASK_TERMINAL, Limits, clip, dec, first_line, in_db, owned, read, write)
 from ..models import WkAgent, WkRun, WkTask, WorkArtifact2
 

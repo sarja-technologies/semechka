@@ -23,7 +23,7 @@ from sqlalchemy import select
 from . import deps2, events, prompts, runs
 from .contracts import ExecUnavailable, LLMEvent, ToolCtx, ToolResult, ToolSpec
 from .gate import WorkError
-from .journal import (AGENT_TERMINAL, CALL_TERMINAL, LeaseLost, args_hash, backoff, clip, dec, dec_json, enc, enc_json, est_tokens,
+from .journal import (CALL_TERMINAL, LeaseLost, args_hash, backoff, clip, dec, dec_json, enc, enc_json, est_tokens,
                       first_line, idem_key, in_db, limits, owned, read, reserve_tokens, run_in, settle_tokens, take, write)
 from .models import WkAgent, WkRun, WkStep, WkTask, WkToolCall, WorkProfile, WorkProject
 from .tools import core

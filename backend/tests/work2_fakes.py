@@ -26,7 +26,7 @@ from semechka.work import engine
 from semechka.work.contracts import ContextPack, ExecResult, ExecUnavailable, FileEntry, LLMEvent, ModelCaps, ModelInfo
 from semechka.work.gate import WorkError
 from semechka.work.journal import dec, enc
-from semechka.work.models import WkAgent, WkRun, WorkArtifact2, WorkConversation, WorkMessage, WorkProfile, WorkProject
+from semechka.work.models import WkAgent, WorkArtifact2, WorkConversation, WorkMessage, WorkProfile, WorkProject
 
 from .work_helpers import setting
 

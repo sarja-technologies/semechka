@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from semechka.work import engine
 from semechka.work.journal import LeaseLost, fenced_update, owned, write
-from semechka.work.models import WkAgent, WkEvent, WkRun, WkStep, WkTask, WkToolCall, WorkConversation
+from semechka.work.models import WkAgent, WkEvent, WkStep, WkTask, WkToolCall, WorkConversation
 
 from .conftest import Api, make_user
 from .work2_fakes import Reply, call, calls, last_user, say, tool_results, wait_until, w2  # noqa: F401  (w2 is a fixture)

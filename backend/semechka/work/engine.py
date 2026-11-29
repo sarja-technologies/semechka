@@ -22,9 +22,9 @@ import uuid
 
 from sqlalchemy import func, select, update
 
-from . import deps2, events, runs
+from . import deps2, runs
 from .journal import (AGENT_LIVE, AGENT_TERMINAL, CALL_TERMINAL, HEARTBEAT_S, LEAD_KEY, LEASE_S, RUN_TERMINAL, Limits, dec,
-                      dec_json, enc, in_db, limits, read, run_in, write)
+                      enc, in_db, limits, read, run_in, write)
 from .models import WkAgent, WkExecSession, WkInbox, WkRun, WkTask, WkToolCall
 
 log = logging.getLogger("semechka.work")
@@ -572,6 +572,3 @@ async def exec_session(st, be, *, run_id: str | None, agent_id: str | None, proj
                                                              backend=be.name, remote_id=rid, kind=kind, state="open")))
         return rid
 
-
-def inbox_body(st, run: WkRun, row: WkInbox) -> dict:
-    return dec_json(st, run.org_id, row.body_enc, {}) or {}
