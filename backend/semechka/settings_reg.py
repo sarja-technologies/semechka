@@ -912,6 +912,15 @@ DEFS: list[Def] = [
     Def("work2.instance", W2, "Instance name on the execution host", "Separates this server's workspaces from other Semechka servers "
         "that share the execution host.", "string", "", scopes=["deployment"], edit_perm="admin.settings.edit"),
     # ---- end of the shared Work block; workstream sub-blocks follow ----------------------------------------------------------
+    # ---- work2:models ----
+    Def("work2.min_context", W2, "Smallest context window for a Work agent",
+        "Models whose per-request window (router ctx-size / parallel slots) is smaller are listed but not used as agents.",
+        "int", 16384, min=2048, max=1_048_576, scopes=["deployment"], edit_perm="admin.settings.edit"),
+    Def("work2.max_models_per_run", W2, "Different models per Work run",
+        "Automatic model choice reuses models a run already uses once it has this many, so the model service does not keep "
+        "loading and evicting models. An explicit model choice for a role is always honoured.",
+        "int", 2, min=1, max=6, scopes=["deployment"], edit_perm="admin.settings.edit"),
+    # ---- end work2:models ----
 ]
 
 BY_ID: dict[str, Def] = {d.id: d for d in DEFS}

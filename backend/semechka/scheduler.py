@@ -66,6 +66,7 @@ class Ticket:
     max_wait: float
     model_id: str = ""  # Semechka model id, so model lifecycle can see who is waiting for which model
     exclusive: bool = False  # needs the engine's one chat model slot (see the module docstring)
+    model_limit: int = 0  # work2:models — at most this many running tickets for model_id on this backend (0 = no per-model cap)
     id: str = field(default_factory=lambda: "q_" + uuid.uuid4().hex[:12])
     state: str = "waiting"  # waiting | running | done | cancelled | timeout | rejected
     enqueued_at: float = 0.0
@@ -134,11 +135,15 @@ class Scheduler:
     # ---- submitting ---------------------------------------------------------------------------------
     def submit(self, *, backend_id: str, user_id: str, rank: int = 100, kind: str = "chat", label: str = "",
                user_label: str = "", backend_limit: int = 2, user_limit: int = 1, max_wait: float = 300.0,
-               max_depth: int = 50, model_id: str = "", exclusive: bool = False) -> Ticket:
+               max_depth: int = 50, model_id: str = "", exclusive: bool = False, model_limit: int | None = None) -> Ticket:
+        """`model_limit` (optional, work2:models): a router serves each model with its own number of parallel slots, so a
+        ticket may also wait for a free slot of ITS model while tickets for other models on the same backend go ahead. It
+        counts every running ticket of that model (chat ones too). None/0 keeps the old per-backend-only behaviour."""
         b = self.backends.setdefault(backend_id, _Backend())
         b.limit, b.user_limit = max(1, backend_limit), max(1, user_limit)
         t = Ticket(self, backend_id, user_id, user_label, rank, kind, label, max_wait, model_id=model_id,
-                   exclusive=exclusive, enqueued_at=self.clock())
+                   exclusive=exclusive, model_limit=max(0, int(model_limit or 0)) if model_id else 0,
+                   enqueued_at=self.clock())
         if len(b.waiting) >= max_depth:
             t.state = "rejected"
             raise QueueFull(f"The queue for this backend is full ({max_depth} waiting). Try again shortly.")
@@ -191,6 +196,11 @@ class Scheduler:
     def _switch_blocked(b: "_Backend", t: Ticket) -> bool:
         return t.exclusive and any(r.exclusive and r.model_id != t.model_id for r in b.running)
 
+    @staticmethod
+    def _model_full(b: "_Backend", t: Ticket) -> bool:
+        """work2:models — every slot of this ticket's model is busy (only for tickets that carry a model_limit)."""
+        return bool(t.model_limit) and sum(1 for r in b.running if r.model_id == t.model_id) >= t.model_limit
+
     def describe_wait(self, t: Ticket) -> dict:
         b = self.backends[t.backend_id]
         pos = self.position_of(t) or 0
@@ -198,6 +208,8 @@ class Scheduler:
                "running": len(b.running), "limit": b.limit, "ticket": t.id}
         if self._switch_blocked(b, t):
             out["reason"] = "model_switch"  # waiting for replies from another chat model to finish
+        elif self._model_full(b, t):
+            out["reason"] = "model_busy"  # every parallel slot of this model is in use
         return out
 
     # ---- dispatch -----------------------------------------------------------------------------------
@@ -206,14 +218,18 @@ class Scheduler:
         if not b:
             return
         while b.waiting and len(b.running) < b.limit:
+            # A ticket whose model has no free slot is passed over (work2:models); without per-model caps this is _ordered(b).
+            order = [t for t in self._ordered(b) if not self._model_full(b, t)]
+            if not order:
+                break
             nxt = None
-            for t in self._ordered(b):
+            for t in order:
                 others_wait = any(x.user_id != t.user_id for x in b.waiting)
                 if self._running_for(b, t.user_id) < b.user_limit or not others_wait:
                     nxt = t
                     break
             if nxt is None:  # everyone waiting is over their share and someone else is waiting: keep the slot free
-                nxt = self._ordered(b)[0]
+                nxt = order[0]
             if self._switch_blocked(b, nxt):  # let the other model's replies finish; nobody overtakes the switch
                 break
             b.waiting.remove(nxt)
