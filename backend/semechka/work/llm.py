@@ -311,7 +311,7 @@ class RouterModelClient:
                         yield LLMEvent("status", text=f"Waiting for a free model slot (position {w.get('position')})")
                 finally:
                     cw.cancel()
-                    with contextlib.suppress(BaseException):
+                    with contextlib.suppress(Exception):
                         await updates.aclose()
             if plan.exclusive:
                 from .. import lifecycle_svc
@@ -327,7 +327,7 @@ class RouterModelClient:
                     async for ev in inner:
                         yield ev
                 finally:
-                    with contextlib.suppress(BaseException):
+                    with contextlib.suppress(Exception):
                         await inner.aclose()  # the caller may stop early: close the HTTP stream now, not at GC
                 if ttft is None and out.get("first_at"):
                     ttft = round(out["first_at"] - out["started_at"], 3)  # first token after the call started (not queue time)
@@ -348,15 +348,14 @@ class RouterModelClient:
                     if act is not None:
                         calls, final, why = proto.check_action(act, index)
                     if not why:
-                        yield _usage_event(have_usage, usage_in, usage_out, t_start, ttft, attempt)
                         if calls:
                             for name, args in calls:
                                 yield LLMEvent("tool_call", tool_call={"id": "jc_" + uuid.uuid4().hex[:12], "name": name,
                                                                        "arguments": json.dumps(args, ensure_ascii=False)})
-                            yield LLMEvent("done", finish_reason="tool_calls")
                         else:
                             yield LLMEvent("text", text=final if isinstance(final, str) else json.dumps(final, ensure_ascii=False))
-                            yield LLMEvent("done", finish_reason="stop")
+                        yield _usage_event(have_usage, usage_in, usage_out, t_start, ttft, attempt)
+                        yield LLMEvent("done", finish_reason="tool_calls" if calls else "stop")
                         return
                     if attempt == 0:
                         msgs = msgs + [{"role": "assistant", "content": text},
@@ -366,7 +365,6 @@ class RouterModelClient:
                     return
                 # native tools / plain text
                 if out["calls"]:
-                    yield _usage_event(have_usage, usage_in, usage_out, t_start, ttft, attempt)
                     for c in out["calls"]:
                         args, why = proto.check_call(index, c.get("name"), c.get("arguments"))
                         tc = {"id": c.get("id") or f"call_{uuid.uuid4().hex[:10]}", "name": c.get("name") or "",
@@ -376,6 +374,7 @@ class RouterModelClient:
                         elif not _is_json(tc["arguments"]):
                             tc["arguments"] = json.dumps(args, ensure_ascii=False)  # repaired (closed brackets)
                         yield LLMEvent("tool_call", tool_call=tc)
+                    yield _usage_event(have_usage, usage_in, usage_out, t_start, ttft, attempt)
                     yield LLMEvent("done", finish_reason="tool_calls")
                     return
                 if schema is not None:
@@ -462,7 +461,7 @@ class RouterModelClient:
         finally:
             cw.cancel()
             aw.cancel()
-            with contextlib.suppress(BaseException):
+            with contextlib.suppress(Exception):
                 await agen.aclose()
 
 

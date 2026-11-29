@@ -468,7 +468,6 @@ def _info(st, s, m: Model, b: Backend, *, res: Residency | None, probes: dict, m
                        "detail": "measured on another configuration (window, slots or server build changed)"}
 
     # ---- tools -------------------------------------------------------------------------------------------------------------
-    backend_caps = list(m.capabilities or [])
     admin_caps = (m.profile or {}).get("capabilities")
     inherited = None
     if kind == "llamacpp" and not v and "--" in m.real_id:
@@ -478,8 +477,10 @@ def _info(st, s, m: Model, b: Backend, *, res: Residency | None, probes: dict, m
         if bv and same:
             v, inherited = bv, bid
     tools, tsrc = "none", {}
-    if isinstance(admin_caps, list) and admin_caps and "tools" not in admin_caps and "tools" in backend_caps:
-        tools, tsrc = "none", {"source": "admin", "detail": "An administrator removed tool use for this model."}
+    if isinstance(admin_caps, list) and admin_caps and "tools" not in admin_caps:
+        # The administrator's explicit capability list replaces the reported one (catalog_svc.capabilities): no "tools" in it
+        # means no tools for Work either, whatever was measured.
+        tools, tsrc = "none", {"source": "admin", "detail": "An administrator's capability list for this model omits tool use."}
         lim.append("An administrator turned tool use off for this model.")
     elif fresh and fs.get("tools") in ("native", "json", "none"):
         tools, tsrc = fs["tools"], {"source": "probe", "date": _date(fresh.probed_at)}
