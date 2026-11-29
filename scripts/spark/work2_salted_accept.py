@@ -7,8 +7,8 @@
     <venv>/bin/python -I work2_salted_accept.py revert --data ~/semechka-deploy/salted/data \
         --out ~/semechka-deploy/secrets/salted-work2-e2e.json
 
-prepare: gives the two throwaway accounts Work access (mode.work as a per-person override) and the named models for Work only,
-         as per-PERSON grants (subject user, modes ["work"]); a model that was switched off is switched on, and since nobody else
+prepare: gives the two throwaway accounts Work access (mode.work as a per-person override) and the named models as per-PERSON grants
+         (subject user, modes ["chat"]: Work uses the chat grant, services.GRANT_MODE); a model that was switched off is switched on, and since nobody else
          has an allow rule for it, nobody else can use it (catalog_svc.decide: no matching allow means no access). Writes the
          e2e credentials file (0600) and remembers what it changed in that file.
 revert:  removes exactly those grants and restores each model's previous on/off flag. The accounts themselves are deleted with
@@ -83,9 +83,9 @@ def main() -> int:
                 for uid in ids:
                     if s.execute(select(ModelGrant).where(ModelGrant.model_id == m.id, ModelGrant.subject_type == "user",
                                                           ModelGrant.subject_id == uid)).scalar_one_or_none() is None:
-                        s.add(ModelGrant(model_id=m.id, subject_type="user", subject_id=uid, effect="allow", modes=["work"]))
+                        s.add(ModelGrant(model_id=m.id, subject_type="user", subject_id=uid, effect="allow", modes=["chat"]))   # Work uses the chat grant (services.GRANT_MODE)
                 audit.record(s, "operator", "model.grant", m.id, {"source": "work2_salted_accept.py", "subjects": "2 throwaway accounts",
-                                                                   "modes": ["work"]})
+                                                                   "modes": ["chat"]})
             s.commit()
         write_private(out, {"owner": {"email": user, "password": acc[user]}, "b": {"email": admin, "password": acc[admin]},
                             "changed": changed, "note": "Throwaway Salted acceptance accounts; deleted after the run."})
