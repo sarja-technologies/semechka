@@ -2,6 +2,7 @@
 """Measure what Work can use each router model for: the capability battery of semechka/work/proto.py run ON the Spark against the
 llama.cpp router (standard library only; proto.py is loaded by path, so Semechka need not be installed).
 
+    work2_probe.py --states                      (read-only: router build, instance limit, each model's state; loads nothing)
     work2_probe.py --model ID [--model ID ...] [--allow-load] [--json] [--out FILE]
         [--router http://127.0.0.1:8080] [--key-file ~/spark-llm/work.key] [--spark-llm-dir ~/spark-llm]
         [--headroom-gib 16] [--floor-gib 12] [--proto PATH/proto.py]
@@ -10,7 +11,9 @@ Per model, in order:
   1. reads the router state; a model that is already loaded is probed as it is and NEVER unloaded (someone may be using it);
   2. an unloaded model is loaded only with --allow-load and only when
        * `spark-run --status` reports nothing Fully Stopped / blocked and Spark Control answers,
-       * MemAvailable >= model memory (larger of profiles.json mem_gib / models.verified.json) + --headroom-gib (16),
+       * MemAvailable >= model memory (larger of profiles.json mem_gib / models.verified.json) + --headroom-gib (16), and
+         >= the measured load peak (profiles.json mem_peak_gib) + --floor-gib when that peak is plausible (at most twice the
+         resident size; a larger figure is a measurement artifact of the catalogue builder and is reported, not used),
        * the router holds fewer models than its --models-max (so nothing another person uses is evicted);
      otherwise it records "not probed: <reason>" and moves on;
   3. while a model THIS script asked for is loading or being probed, a watchdog reads MemAvailable four times a second and
@@ -320,6 +323,16 @@ def probe_one(P, router: Router, facts: dict, model: str, args, build: str, max_
                 rec["not_probed"] = (f"not probed (memory: {avail:.1f} GiB available, needs {need:.1f} + {args.headroom_gib:.0f} GiB)"
                                      if avail is not None else "MemAvailable unreadable")
                 return rec
+            peak = f.get("mem_peak_gib")
+            if isinstance(peak, (int, float)) and peak > need:
+                if peak <= 2 * need:
+                    if avail < peak + args.floor_gib:
+                        rec["not_probed"] = (f"not probed (memory: {avail:.1f} GiB available; its measured load peak "
+                                             f"{peak:.1f} GiB would leave less than {args.floor_gib:.0f} GiB free)")
+                        return rec
+                else:
+                    rec["memory"]["peak_note"] = (f"profiles.json peak {peak:.1f} GiB ignored as implausible "
+                                                  f"({peak / need:.1f}x the resident size); the watchdog guards the load")
             wd = Watchdog(router, model, args.floor_gib)
             wd.start()
             code, text = router.post("/models/load", {"model": model})
@@ -374,7 +387,8 @@ def _cleanup(router: Router):
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--model", action="append", required=True)
+    ap.add_argument("--model", action="append", default=[])
+    ap.add_argument("--states", action="store_true", help="print the router's model states and exit (read-only)")
     ap.add_argument("--allow-load", action="store_true")
     ap.add_argument("--router", default="http://127.0.0.1:8080")
     ap.add_argument("--key-file", default="~/spark-llm/work.key")
@@ -403,6 +417,14 @@ def main(argv=None) -> int:
         return 2
     build = str(props.get("build_info") or "")
     max_inst = _int(props.get("max_instances"))
+    if args.states:
+        st = router.states()
+        held = sorted(k for k, v in st.items() if v["state"] in ("loaded", "loading"))
+        print(json.dumps({"router_build": build, "max_instances": max_inst, "held": held,
+                          "states": {k: v["state"] for k, v in sorted(st.items())}}, indent=1))
+        return 0
+    if not args.model:
+        ap.error("--model is required (or --states)")
     results = []
     try:
         for model in args.model:

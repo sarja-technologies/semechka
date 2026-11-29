@@ -863,6 +863,17 @@ def test_script_probes_a_loaded_model_and_never_unloads_it(router_url, spark, tm
     assert fr.KEY not in printed and fr.KEY not in out.read_text() and json.loads(printed)["router_build"] == fr.BUILD
 
 
+def test_script_states_is_read_only(router_url, spark, tmp_path, capsys):
+    W = _script()
+    fr.reset(loaded=["gemma-4-26b-a4b"])
+    key = tmp_path / "work.key"
+    key.write_text(fr.KEY)
+    assert W.main(["--states", "--router", router_url, "--key-file", str(key)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["held"] == ["gemma-4-26b-a4b"] and out["max_instances"] == 3 and out["states"]["qwen3-4b-instruct-2507"] == "unloaded"
+    assert not model_calls("load", "unload", "chat")
+
+
 def test_script_admission_spark_control_and_memory(router_url, spark, tmp_path, monkeypatch):
     W = _script()
     fr.reset()
@@ -875,11 +886,31 @@ def test_script_admission_spark_control_and_memory(router_url, spark, tmp_path, 
     res, _ = _run_script(W, router_url, spark, tmp_path, ["qwen3-coder-next", "tiny-1b"], "--allow-load")
     assert res["qwen3-coder-next"]["not_probed"] == "not probed (memory: 40.0 GiB available, needs 48.5 + 16 GiB)"
     assert "memory need unknown" in res["tiny-1b"]["not_probed"]
+    monkeypatch.setattr(W, "mem_available_gib", lambda: 48.0)  # 29.6 + 16 fits, but the measured peak 31.0 + 12 floor too
+    prof = json.loads((spark.dir / "profiles.json").read_text())
+    prof["models"]["qwen3.6-35b-a3b"]["profiles"]["base"]["mem_peak_gib"] = 40.0  # plausible (1.4x): 40 + 12 > 48
+    (spark.dir / "profiles.json").write_text(json.dumps(prof))
+    res, _ = _run_script(W, router_url, spark, tmp_path, ["qwen3.6-35b-a3b"], "--allow-load")
+    assert "measured load peak 40.0 GiB" in res["qwen3.6-35b-a3b"]["not_probed"]
     fr.reset(loaded=["qwen3.6-35b-a3b", "gemma-4-26b-a4b", "qwen3-4b-instruct-2507"])
     monkeypatch.setattr(W, "mem_available_gib", lambda: 110.0)
     res, _ = _run_script(W, router_url, spark, tmp_path, ["qwen3-coder-next"], "--allow-load")
     assert "evict" in res["qwen3-coder-next"]["not_probed"]
     assert not model_calls("load", "unload")
+
+
+def test_script_ignores_an_implausible_peak_but_guards_the_load(router_url, spark, tmp_path, monkeypatch):
+    W = _script()
+    fr.reset()
+    prof = json.loads((spark.dir / "profiles.json").read_text())
+    prof["models"]["qwen3.6-35b-a3b"]["profiles"]["base"]["mem_peak_gib"] = 84.35  # 2.8x the resident size: an artifact
+    (spark.dir / "profiles.json").write_text(json.dumps(prof))
+    monkeypatch.setattr(W, "spark_control_status", lambda: (True, "Spark Control: running"))
+    monkeypatch.setattr(W, "mem_available_gib", lambda: 53.0)
+    res, _ = _run_script(W, router_url, spark, tmp_path, ["qwen3.6-35b-a3b"], "--allow-load")
+    r = res["qwen3.6-35b-a3b"]
+    assert r["not_probed"] is None and "ignored as implausible" in r["memory"]["peak_note"]
+    assert r["battery"]["summary"]["verdict"] == "native" and r["unloaded_after"] is True
 
 
 def test_script_watchdog_unloads_when_memory_runs_low(router_url, spark, tmp_path, monkeypatch):
