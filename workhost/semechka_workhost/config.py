@@ -78,6 +78,7 @@ class Config:
     research_enabled: bool = True
     searxng_image: str = "localhost/semechka-searxng:1"
     research_image: str = "localhost/semechka-research:1"
+    searxng_user: str = "977:977"          # the searxng image's own unprivileged user (checked by setup/80-images.sh)
     searxng_mem_mb: int = 512
     research_mem_mb: int = 1536
     research_idle_stop_s: int = 1800
@@ -85,6 +86,10 @@ class Config:
     egress_selftest_blocked: list[str] = field(default_factory=lambda: ["127.0.0.1:9", "192.168.20.1:9", "10.0.0.1:9"])
     egress_selftest_allowed: str = "127.0.0.53:53"
     require_egress_policy: bool = True     # tests set False (no nft there); production never does
+    # workspace file helper (fsd.py): runs inside the rootless user namespace so it can manage files of the container user
+    fs_helper_prefix: list[str] = field(default_factory=lambda: ["/usr/bin/podman", "unshare"])   # tests: []
+    container_owner: str = "1000:1000"     # uid:gid inside the namespace that new workspace files get (container user)
+    fs_timeout_s: int = 120
     log_level: str = "info"
 
     # ---- derived paths ----
@@ -135,6 +140,7 @@ def load(path: str | None) -> Config:
 
 def ensure_dirs(cfg: Config) -> None:
     """Private directories of the service (0700). The data root itself is created by setup (owner workrun, 0750)."""
-    for d in (cfg.ws_root, cfg.state_dir, cfg.exec_dir, cfg.run_dir, cfg.tmp_dir, cfg.run_dir / "research"):
+    # (run/research is made by the file helper: it belongs to the container user, see fsd.py)
+    for d in (cfg.ws_root, cfg.state_dir, cfg.exec_dir, cfg.run_dir, cfg.tmp_dir):
         d.mkdir(parents=True, exist_ok=True)
         os.chmod(d, 0o700)

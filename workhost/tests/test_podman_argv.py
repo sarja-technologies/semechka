@@ -26,11 +26,12 @@ def test_session_argv_has_every_hardening_flag_and_nothing_forbidden(tmp_path, t
     argv, ws = _argv(cfg, tmp_path, template, network)
     s = " ".join(argv)
     for need in ["--cap-drop ALL", "--security-opt no-new-privileges", "--read-only", "--init", "--user 1000:1000",
-                 "--userns keep-id:uid=1000,gid=1000", "--pull never", "--http-proxy=false", "--memory 1024m",
+                 "--pull never", "--http-proxy=false", "--memory 1024m",
                  "--memory-swap 1024m", "--cpus 1.5", "--pids-limit", "--ulimit core=0", "label semechka.work=1",
                  "label semechka.session=s-", "label semechka.deadline=", "label semechka.workspace=wsid",
                  "label semechka.instance=inst"]:
         assert need.replace("label ", "--label ") in s, need
+    assert "--userns" not in argv                  # default rootless namespace: container uid 1000 is not workrun
     assert ("--network none" in s) == (network == "none")
     assert ("--network pasta:--no-map-gw" in s) == (network == "egress")
     for bad in FORBIDDEN:
@@ -62,6 +63,8 @@ def test_hostile_label_values_cannot_inject_flags(tmp_path):
     lambda a: a[:2] + ["--env", "LD_PRELOAD=/x"] + a[2:],
     lambda a: a[:2] + ["--device", "/dev/kvm"] + a[2:],
     lambda a: a[:2] + ["--pid", "host"] + a[2:],
+    lambda a: a[:2] + ["--userns", "keep-id"] + a[2:],
+    lambda a: a[:2] + ["--userns", "host"] + a[2:],
 ])
 def test_assertion_rejects_every_unsafe_variant(tmp_path, mutation):
     cfg = Config(root=str(tmp_path))
@@ -88,7 +91,12 @@ def test_research_containers_only_mount_the_socket_dir(tmp_path):
     assert "--volume" not in s
     for argv in (a, s):
         assert "--cap-drop" in argv and "--read-only" in argv and "--pod" in argv and "--network" not in argv
-    assert "pasta:--no-map-gw" in P.research_pod_argv(cfg)
+    assert "pasta:--no-map-gw" in P.research_pod_argv(cfg) and "--userns" not in P.research_pod_argv(cfg)
+    for argv in (a, s):
+        u = argv[argv.index("--user") + 1]
+        assert u.split(":")[0] not in ("0", "root")
+    with pytest.raises(P.UnsafeArgv):
+        P.assert_service_argv([x if x != cfg.searxng_user else "0:0" for x in s], cfg=cfg, image=cfg.searxng_image, volume=None)
     with pytest.raises(P.UnsafeArgv):
         P.assert_service_argv(a[:2] + ["--volume", "/:/h"] + a[2:], cfg=cfg, image=cfg.research_image,
                               volume=(Path(cfg.root) / "run" / "research", "/run/sr"))

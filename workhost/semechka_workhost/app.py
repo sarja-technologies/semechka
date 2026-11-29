@@ -77,6 +77,7 @@ class Service:
         self.shutting_down.set()
         if self._reaper:
             self._reaper.cancel()
+        await self.sessions.fs.close()
         self.store.close()
         self.log("stopped")
 
@@ -155,11 +156,11 @@ def create_app(cfg: Config, *, keys: dict[str, bytes] | None = None, log=None) -
     @app.put("/v1/workspaces/{ws}")
     async def put_ws(ws: str, request: Request):
         b = await _json(request)
-        return S.put_workspace(ws, b.get("instance", ""), b.get("quota_mb"))
+        return await S.put_workspace(ws, b.get("instance", ""), b.get("quota_mb"))
 
     @app.get("/v1/workspaces/{ws}")
     async def get_ws(ws: str):
-        return await asyncio.to_thread(S.get_workspace, ws)
+        return await S.get_workspace(ws)
 
     @app.delete("/v1/workspaces/{ws}")
     async def del_ws(ws: str, force: str = "0"):
@@ -168,14 +169,13 @@ def create_app(cfg: Config, *, keys: dict[str, bytes] | None = None, log=None) -
     @app.get("/v1/workspaces/{ws}/tree")
     async def tree(ws: str, path: str = "", depth: str = "1", limit: str = "2000"):
         w = S.workspace(ws)
-        entries, truncated = await asyncio.to_thread(w.tree, path, _int(depth, "depth", 1, 6, 1),
-                                                     _int(limit, "limit", 1, 5000, 2000))
+        entries, truncated = await w.tree(path, _int(depth, "depth", 1, 6, 1), _int(limit, "limit", 1, 5000, 2000))
         return {"path": path, "entries": entries, "truncated": truncated}
 
     @app.get("/v1/workspaces/{ws}/file")
     async def get_file(ws: str, path: str = "", max_bytes: str = "2000000"):
         w = S.workspace(ws)
-        data, size, trunc = await asyncio.to_thread(w.read, path, _int(max_bytes, "max_bytes", 1, cfg.file_max_bytes, 2_000_000))
+        data, size, trunc = await w.read(path, _int(max_bytes, "max_bytes", 1, cfg.file_max_bytes, 2_000_000))
         return Response(data, media_type="application/octet-stream",
                         headers={"X-WH-Size": str(size), "X-WH-Truncated": "1" if trunc else "0"})
 
@@ -185,16 +185,16 @@ def create_app(cfg: Config, *, keys: dict[str, bytes] | None = None, log=None) -
         if len(data) > cfg.file_max_bytes:
             raise PathError(413, "too_large", "Files are limited to 64 MiB per request.")
         S.check_disk()
-        S.check_quota(ws, len(data))
+        await S.check_quota(ws, len(data))
         w = S.workspace(ws)
-        out = await asyncio.to_thread(w.write, path, data)
+        out = await w.write(path, data)
         S.note_write(ws, len(data))
         return out
 
     @app.delete("/v1/workspaces/{ws}/file")
     async def del_file(ws: str, path: str = ""):
         w = S.workspace(ws)
-        out = await asyncio.to_thread(w.delete, path)
+        out = await w.delete(path)
         S._usage.pop(ws, None)
         return out
 
@@ -205,7 +205,7 @@ def create_app(cfg: Config, *, keys: dict[str, bytes] | None = None, log=None) -
         src, dst = b.get("from"), b.get("to")
         if not isinstance(src, str) or not isinstance(dst, str):
             raise PathError(400, "bad_request", "from and to are required.")
-        return await asyncio.to_thread(w.move, src, dst, bool(b.get("overwrite", False)))
+        return await w.move(src, dst, bool(b.get("overwrite", False)))
 
     # ---- sessions ----
     @app.post("/v1/sessions", status_code=201)
@@ -231,7 +231,7 @@ def create_app(cfg: Config, *, keys: dict[str, bytes] | None = None, log=None) -
         b = await _json(request)
         if not b.get("idempotency_key") or not X.store.exec_by_key(sid, b.get("idempotency_key")):
             S.check_disk()
-            S.check_quota(s["workspace"])
+            await S.check_quota(s["workspace"])
         return await X.start(s, b)
 
     @app.get("/v1/exec/{xid}")

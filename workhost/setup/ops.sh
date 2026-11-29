@@ -4,6 +4,7 @@
 #   ops.sh logs [N]               last N lines of the API's journal (structured JSON; no secrets, no file contents)
 #   ops.sh start|stop|restart     manage semechka-workhost.service (changes state)
 #   ops.sh build-status           tail of the newest image build log and its exit code
+#   ops.sh stop-build <unit>      stop a running image build (changes state)
 #   ops.sh ps <container>         processes inside one Semechka container (to verify a cancel)
 #   ops.sh images                 installed images
 set -euo pipefail
@@ -48,6 +49,10 @@ case "$cmd" in
     grep -E '^== ' "$log" | tail -12 || true
     echo "-- last lines --"
     tail -n "${2:-15}" "$log"
+    ;;
+  stop-build)
+    u="${2:-}"; [[ "$u" =~ ^swk-build-[0-9]{8}-[0-9]{6}$ ]] || { echo "usage: ops.sh stop-build swk-build-YYYYMMDD-HHMMSS" >&2; exit 2; }
+    as_account systemctl --user stop "$u.service" && echo "stopped $u"
     ;;
   ps)
     c="${2:-}"; [[ "$c" =~ ^swk-[A-Za-z0-9-]+$ ]] || { echo "usage: ops.sh ps swk-<session>" >&2; exit 2; }

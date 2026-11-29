@@ -1,7 +1,8 @@
 """Workspace directories and file operations that cannot escape them.
 
-The container writes into these directories as the same host uid the service runs as (keep-id), so anything in them may
-be hostile: symlinks to the service's key files, FIFOs, swapped directories. Every operation therefore walks the path one
+Commands in the containers write into these directories, so anything in them may be hostile: symlinks to the service's
+key files, FIFOs, swapped directories. (The operations run in the workspace file helper, fsd.py, inside the rootless user
+namespace; see there for why.) Every operation therefore walks the path one
 component at a time from a directory file descriptor with O_NOFOLLOW (no symlink is ever followed, no TOCTOU between a
 check and the use), refuses non-regular files, and writes through a temporary file plus an atomic rename.
 """
@@ -70,22 +71,31 @@ def ws_dir(ws_root: Path, instance: str, ws: str) -> Path:
     return p
 
 
-def create_ws_dir(ws_root: Path, instance: str, ws: str) -> Path:
+def create_ws_dir(ws_root: Path, instance: str, ws: str, owner: tuple[int, int] | None = None) -> Path:
+    """Create <ws_root>/<instance>/<ws>. The instance directory stays private to the service; the workspace directory
+    itself (the container's /work) is handed to the container user when an owner is given."""
     p = ws_root / check_instance(instance) / check_id(ws)
     for d in (ws_root / instance, p):
         try:
-            os.mkdir(d, 0o700)            # only workrun (= container user 1000 via keep-id) needs it
+            os.mkdir(d, 0o700)
         except FileExistsError:
             pass
         st = os.lstat(d)
         if not stat.S_ISDIR(st.st_mode):
             raise PathError(500, "internal", "The workspace directory is not a directory.")
+    if owner:
+        fd = os.open(p, DIR_FLAGS)
+        try:
+            os.fchown(fd, *owner)
+        finally:
+            os.close(fd)
     return ws_dir(ws_root, instance, ws)
 
 
 class Workspace:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, owner: tuple[int, int] | None = None):
         self.root = root
+        self.owner = owner          # (uid, gid) that new files and directories get, so the container user can change them
 
     # ---- fd walking ----
     def _open_root(self) -> int:
@@ -107,6 +117,8 @@ class Workspace:
                         except FileExistsError:
                             pass
                         nfd = os.open(c, DIR_FLAGS, dir_fd=fd)
+                        if self.owner:
+                            os.fchown(nfd, *self.owner)
                 except OSError as e:
                     # ELOOP: a symlink; ENOTDIR: a file in the way
                     raise PathError(400, "bad_request", "A part of the path is not a plain directory.") from e
@@ -202,6 +214,8 @@ class Workspace:
                 raise PathError(409, "conflict", "A directory, link or special file already has that name.")
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644, dir_fd=dfd)
             try:
+                if self.owner:
+                    os.fchown(fd, *self.owner)
                 view = memoryview(data)
                 while view:
                     n = os.write(fd, view)

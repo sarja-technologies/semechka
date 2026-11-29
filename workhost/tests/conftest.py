@@ -30,7 +30,7 @@ def cfg(tmp_path, monkeypatch):
     monkeypatch.setenv("PYTHONPATH", str(WH))
     c = Config(root=str(tmp_path / "root"), podman=str(fake), python=sys.executable, launcher="fork",
                require_egress_policy=False, allowed_clients=[], exec_kill_grace_s=2, reaper_interval_s=3600,
-               research_enabled=False, disk_min_free_gb=0.0)
+               research_enabled=False, disk_min_free_gb=0.0, fs_helper_prefix=[])   # helper runs directly (no userns)
     return c
 
 

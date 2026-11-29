@@ -12,7 +12,8 @@ from . import netcheck
 from . import podman as P
 from .config import Config
 from .execs import ExecManager
-from .paths import PathError, Workspace, check_id, check_instance, create_ws_dir, disk_free_gb, ws_dir
+from .fsclient import FsHelper, RemoteWorkspace
+from .paths import PathError, check_id, check_instance, disk_free_gb, ws_dir
 from .store import Store
 
 LABEL_KEY = re.compile(r"^[a-z0-9_.-]{1,40}$")
@@ -37,6 +38,7 @@ class Sessions:
         self.egress_detail = "not checked yet"
         self.images: set[str] = set()
         self.research = None                                # set by app (research.Research)
+        self.fs = FsHelper(cfg, log)                        # every workspace file operation goes through it
 
     # ---- workspaces ----
     def ws_path(self, ws: str) -> tuple[dict, Path]:
@@ -46,10 +48,10 @@ class Sessions:
             raise PathError(404, "not_found", "No such workspace.")
         return row, ws_dir(self.cfg.ws_root, row["instance"], ws)
 
-    def workspace(self, ws: str) -> Workspace:
-        return Workspace(self.ws_path(ws)[1])
+    def workspace(self, ws: str) -> RemoteWorkspace:
+        return RemoteWorkspace(self.fs, self.ws_path(ws)[1])
 
-    def put_workspace(self, ws: str, instance: str, quota_mb) -> dict:
+    async def put_workspace(self, ws: str, instance: str, quota_mb) -> dict:
         check_id(ws)
         check_instance(instance)
         quota = int(_clamp(quota_mb, self.cfg.quota_min_mb, self.cfg.quota_max_mb, self.cfg.quota_default_mb))
@@ -58,18 +60,20 @@ class Sessions:
             raise PathError(409, "conflict", "This workspace id belongs to another instance.")
         if not row:
             self.check_disk()
-        create_ws_dir(self.cfg.ws_root, instance, ws)
+        await self.fs.call("mkws", "", {"instance": instance, "ws": ws})
+        ws_dir(self.cfg.ws_root, instance, ws)              # where it must be, no symlink on the way
         created = self.store.put_workspace(ws, instance, quota)
         if created:
             self.log("workspace_created", workspace=ws, instance=instance, quota_mb=quota)
-        return {"id": ws, "instance": instance, "quota_mb": quota, "used_mb": round(self.usage(ws, max_age=0) / 1048576, 1),
-                "created": created}
+        used = await self.usage(ws, max_age=0)
+        return {"id": ws, "instance": instance, "quota_mb": quota, "used_mb": round(used / 1048576, 1), "created": created}
 
-    def get_workspace(self, ws: str) -> dict:
+    async def get_workspace(self, ws: str) -> dict:
         row, _ = self.ws_path(ws)
         open_ = len(self.store.sessions(state="running", workspace=ws))
-        return {"id": ws, "instance": row["instance"], "quota_mb": row["quota_mb"],
-                "used_mb": round(self.usage(ws) / 1048576, 1), "sessions_open": open_}
+        used = await self.usage(ws)
+        return {"id": ws, "instance": row["instance"], "quota_mb": row["quota_mb"], "used_mb": round(used / 1048576, 1),
+                "sessions_open": open_}
 
     async def delete_workspace(self, ws: str, force: bool) -> dict:
         row, path = self.ws_path(ws)
@@ -78,23 +82,23 @@ class Sessions:
             raise PathError(409, "conflict", "The workspace has open sessions (use force=1 to close them).")
         for s in open_:
             await self.close(s["id"], "workspace_deleted")
-        await asyncio.to_thread(Workspace(path).remove_all)
+        await RemoteWorkspace(self.fs, path).remove_all()
         self.store.delete_workspace(ws)
         self._usage.pop(ws, None)
         self.log("workspace_deleted", workspace=ws)
         return {"id": ws, "deleted": True}
 
-    def usage(self, ws: str, max_age: float = 30) -> int:
+    async def usage(self, ws: str, max_age: float = 30) -> int:
         at, n = self._usage.get(ws, (0.0, 0))
         if time.time() - at > max_age:
             _, path = self.ws_path(ws)
-            n = Workspace(path).usage_bytes()
+            n = await RemoteWorkspace(self.fs, path).usage_bytes()
             self._usage[ws] = (time.time(), n)
         return n
 
-    def check_quota(self, ws: str, extra: int = 0) -> None:
+    async def check_quota(self, ws: str, extra: int = 0) -> None:
         row, _ = self.ws_path(ws)
-        if self.usage(ws) + extra > row["quota_mb"] * 1048576:
+        if await self.usage(ws) + extra > row["quota_mb"] * 1048576:
             raise PathError(507, "quota_exceeded", f"The workspace is over its quota of {row['quota_mb']} MB.")
 
     def note_write(self, ws: str, delta: int) -> None:
@@ -137,7 +141,7 @@ class Sessions:
                 isinstance(k, str) and LABEL_KEY.match(k) and isinstance(v, str) and LABEL_VAL.match(v) for k, v in labels.items()):
             raise PathError(400, "bad_request", "Up to 8 labels: keys a-z0-9_.- (1-40), values A-Za-z0-9_.:@- (0-80).")
         self.check_disk()
-        self.check_quota(ws)
+        await self.check_quota(ws)
         async with self._lock:
             running = self.store.sessions(state="running")
             if len(running) >= self.cfg.max_running:
@@ -303,7 +307,7 @@ class Sessions:
                 continue
             if busy:
                 row = self.store.workspace(s["workspace"])
-                if row and self.usage(s["workspace"], max_age=60) > row["quota_mb"] * 1048576 * 1.25:
+                if row and await self.usage(s["workspace"], max_age=60) > row["quota_mb"] * 1048576 * 1.25:
                     for x in busy:
                         await self.execs.cancel(x["id"])
                     self.log("quota_runaway_cancelled", session=s["id"], workspace=s["workspace"])

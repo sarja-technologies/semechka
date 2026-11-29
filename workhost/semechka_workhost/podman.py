@@ -13,8 +13,9 @@ from pathlib import Path
 
 from .config import Config, Template
 
+# Container uid 1000 in the account's default rootless user namespace = a subordinate host uid, never workrun itself
+# (workrun holds the keys). No --userns flag is ever passed; workspace files are managed by fsd.py inside that namespace.
 CONTAINER_USER = "1000:1000"
-USERNS = "keep-id:uid=1000,gid=1000"
 NET_NONE = "none"
 NET_EGRESS = "pasta:--no-map-gw"
 RESEARCH_POD = "swk-research"
@@ -49,11 +50,11 @@ def session_argv(cfg: Config, *, sid: str, template_name: str, tpl: Template, ws
     for k, v in sorted(labels.items()):
         argv += ["--label", f"semechka.l.{k}={v}"]
     argv += ["--network", NET_EGRESS if network == "egress" else NET_NONE,
-             "--userns", USERNS, "--user", CONTAINER_USER,
+             "--user", CONTAINER_USER,
              "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
              "--read-only",
              "--tmpfs", f"/tmp:rw,nosuid,nodev,size={tpl.tmp_mb}m,mode=1777",
-             "--tmpfs", f"/home/work:rw,nosuid,nodev,size={tpl.home_mb}m,mode=0700,uid=1000,gid=1000",
+             "--tmpfs", f"/home/work:rw,nosuid,nodev,size={tpl.home_mb}m,mode=0700,U",
              "--shm-size", f"{tpl.shm_mb}m",
              "--pids-limit", str(tpl.pids), "--memory", f"{mem_mb}m", "--memory-swap", f"{mem_mb}m", "--cpus", f"{cpus:g}",
              "--ulimit", "core=0", "--ulimit", "nofile=4096:4096",
@@ -135,8 +136,8 @@ def assert_session_argv(argv: list[str], *, cfg: Config, ws_path: Path) -> None:
         raise UnsafeArgv("session containers never join a pod")
     if "--init" not in vals:
         raise UnsafeArgv("missing --init")
-    if vals.get("--user") != [CONTAINER_USER] or vals.get("--userns") != [USERNS]:
-        raise UnsafeArgv("the container user must be the unprivileged keep-id user")
+    if vals.get("--user") != [CONTAINER_USER] or "--userns" in vals:
+        raise UnsafeArgv("the container user must be uid 1000 of the default rootless namespace (no --userns)")
     if vals.get("--network") not in ([NET_NONE], [NET_EGRESS]):
         raise UnsafeArgv("network must be none or the isolated pasta egress")
     vols = vals.get("--volume", [])
@@ -154,13 +155,13 @@ def assert_session_argv(argv: list[str], *, cfg: Config, ws_path: Path) -> None:
 
 def research_pod_argv(cfg: Config) -> list[str]:
     return [cfg.podman, "pod", "create", "--name", RESEARCH_POD, "--share", "net", "--network", NET_EGRESS,
-            "--userns", USERNS, "--label", "semechka.work=1", "--label", "semechka.role=research"]
+            "--label", "semechka.work=1", "--label", "semechka.role=research"]
 
 
 def searxng_argv(cfg: Config) -> list[str]:
     argv = [cfg.podman, "run", "-d", "--pull", "never", "--pod", RESEARCH_POD, "--name", SEARXNG_CTR,
             "--label", "semechka.work=1", "--label", "semechka.role=searxng",
-            "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
+            "--user", cfg.searxng_user, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
             "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m,mode=1777",
             "--tmpfs", "/var/cache/searxng:rw,nosuid,nodev,size=64m,mode=1777",
             "--pids-limit", "256", "--memory", f"{cfg.searxng_mem_mb}m", "--memory-swap", f"{cfg.searxng_mem_mb}m",
@@ -176,7 +177,7 @@ def researchd_argv(cfg: Config) -> list[str]:
             "--label", "semechka.work=1", "--label", "semechka.role=researchd",
             "--user", CONTAINER_USER, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
             "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m,mode=1777",
-            "--tmpfs", "/home/work:rw,nosuid,nodev,size=256m,mode=0700,uid=1000,gid=1000",
+            "--tmpfs", "/home/work:rw,nosuid,nodev,size=256m,mode=0700,U",
             "--shm-size", "256m", "--pids-limit", "512", "--memory", f"{cfg.research_mem_mb}m",
             "--memory-swap", f"{cfg.research_mem_mb}m", "--cpus", "2", "--init", "--http-proxy=false",
             "--log-driver", "k8s-file", "--log-opt", "max-size=1mb", "--env", "HOME=/home/work",
@@ -195,6 +196,9 @@ def assert_service_argv(argv: list[str], *, cfg: Config, image: str, volume: tup
         raise UnsafeArgv("research containers run in the research pod only")
     if "--network" in vals or "--userns" in vals:
         raise UnsafeArgv("network and user namespace come from the pod")
+    users = vals.get("--user", [])
+    if len(users) != 1 or users[0].split(":")[0] in ("", "0", "root"):
+        raise UnsafeArgv("research containers run as a non-root user")
     vols = vals.get("--volume", [])
     if volume is None:
         if vols:

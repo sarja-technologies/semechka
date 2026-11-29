@@ -44,7 +44,7 @@ class Research:
         self.running = False
         try:
             self.sock.unlink()
-        except FileNotFoundError:
+        except OSError:      # absent, or owned by the container user (the daemon replaces a stale socket itself)
             pass
 
     async def ensure(self) -> None:
@@ -61,6 +61,7 @@ class Research:
                 raise PathError(503, "capacity", "The execution host has no memory left for web research right now.")
             await self.stop("restart")
             self.sessions.check_disk()
+            await self.sessions.fs.call("sockdir")     # owned by the container user, reachable (x) by the service
             for argv in (P.research_pod_argv(self.cfg), P.searxng_argv(self.cfg), P.researchd_argv(self.cfg)):
                 r = await P.run(self.cfg, argv, timeout=90)
                 if r.rc != 0:

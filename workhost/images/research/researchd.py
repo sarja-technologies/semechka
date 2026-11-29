@@ -328,7 +328,7 @@ def main():
         os.unlink(SOCK)
     except FileNotFoundError:
         pass
-    old = os.umask(0o177)
+    old = os.umask(0o111)   # socket 0666: the service connects as another uid; the directories above keep everyone else out
     srv = Server(SOCK, Handler)
     os.umask(old)
     srv.serve_forever()
