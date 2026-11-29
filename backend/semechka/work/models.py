@@ -93,6 +93,7 @@ class WorkChunk(Base):
     project_id: Mapped[str | None] = mapped_column(String(32))
     n: Mapped[int] = mapped_column(Integer, default=0)
     text_enc: Mapped[str] = mapped_column(Text, default="")
+    loc_enc: Mapped[str] = mapped_column(Text, default="")            # work2:knowledge: citation location ("p. 3 · Heading > Sub")
     embedding_enc: Mapped[str | None] = mapped_column(Text)           # encrypted float32 vector (see knowledge.py)
     tokens: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[float] = mapped_column(Float, default=now)

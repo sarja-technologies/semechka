@@ -70,6 +70,7 @@ from .routers import (  # sso: OIDC single sign-on
     trinodal,
     work,
     work_goose,
+    work_v2_profiles,  # work2:knowledge
 )
 from .state import AppState
 
@@ -159,6 +160,9 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
     for r in (setup.router, auth.router, me.router, tokens.router, chat.router, media_extras.router, media.router, media_image.router, media_assets.router, history.router, editor.router, film.router, studio.router, studio3d.router, imajutsu.router, knowledge.router, assistants.router, queue.router, admin_people.router, admin_config.router, admin_content.router, admin_media.router, catalog.router, lifecycle.router, theme.router, misc.router, sso.router, orgs.router, files.router, agents.router, cloud_admin.router, trinodal.router, schemra.router, work.router, work.skills_router, work_goose.router):
         app.include_router(r)
+    # ---- work2:knowledge ----
+    app.include_router(work_v2_profiles.router)
+    # ---- end work2:knowledge ----
 
     web = cfg.web_dir
     if web and web.exists():

@@ -1,0 +1,518 @@
+"""Work 0.22.0, part 1: profiles, projects, knowledge, memories, decisions, findings, artifacts and conversations
+(PLAN.md 5.1). Runs, events and the message-to-run path belong to the engine's router.
+
+Everything answers 404 for objects that are not the caller's (ProfileScope); anonymous callers get 401 first (the gate depends
+on `current`); every change is audited."""
+from __future__ import annotations
+
+import asyncio
+from typing import Literal
+
+from fastapi import APIRouter, Depends, Request
+from starlette.datastructures import UploadFile
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+
+from .. import audit
+from ..deps import Ctx, abegin_write, begin_write, current
+from ..work import context as wctx
+from ..work import knowledge as K
+from ..work import profiles as P
+from ..work.gate import WorkError, work2_gate
+from ..work.models import WkRun, WkSource, WorkSource
+
+router = APIRouter(prefix="/api/work/v2", dependencies=[Depends(work2_gate)])
+
+Mode = Literal["ask", "auto", "full"]
+
+
+def run(fn, *a, **kw):
+    try:
+        return fn(*a, **kw)
+    except WorkError as e:
+        raise e.http() from None
+
+
+def _audit(ctx: Ctx, action: str, target: str, org_id: str | None = None, **detail) -> None:
+    audit.record(ctx.s, ctx.user.id, action, target, detail, ip=ctx.ip, org_id=org_id)
+
+
+def _scope(ctx: Ctx, pid: str, project_id: str | None = None, *, archived: bool = False) -> P.ProfileScope:
+    return run(P.for_user, ctx.st, ctx.s, ctx.principal, pid, project_id, include_archived=archived)
+
+
+# ---- profiles -----------------------------------------------------------------------------------------------------------------
+class ProfileIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=500)
+    identity: str = Field(default="", max_length=16000)
+    instructions: str = Field(default="", max_length=16000)
+    background: str = Field(default="", max_length=16000)
+    model_prefs: dict | None = None
+    research_prefs: dict | None = None
+    exec_prefs: dict | None = None
+    tool_prefs: dict | None = None
+    limits: dict | None = None
+    permission_mode: Mode = "ask"
+    color: str = Field(default="", max_length=16)
+
+
+class ProfilePatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=500)
+    identity: str | None = Field(default=None, max_length=16000)
+    instructions: str | None = Field(default=None, max_length=16000)
+    background: str | None = Field(default=None, max_length=16000)
+    model_prefs: dict | None = None
+    research_prefs: dict | None = None
+    exec_prefs: dict | None = None
+    tool_prefs: dict | None = None
+    limits: dict | None = None
+    permission_mode: Mode | None = None
+    color: str | None = Field(default=None, max_length=16)
+    cross_profile_grants: list[str] | None = Field(default=None, max_length=50)
+    archived: bool | None = None
+
+
+@router.get("/profiles")
+def list_profiles(archived: int = 0, ctx: Ctx = Depends(current)):
+    return [P.profile_view(ctx.st, ctx.s, p, detail=False) for p in P.list_profiles(ctx.st, ctx.s, ctx.principal, include_archived=bool(archived))]
+
+
+@router.post("/profiles")
+def create_profile(body: ProfileIn, ctx: Ctx = Depends(current)):
+    p = run(P.create_profile, ctx.st, ctx.s, ctx.principal, **body.model_dump())
+    _audit(ctx, "work.profile.create", p.id, p.org_id)
+    return P.profile_view(ctx.st, ctx.s, p)
+
+
+@router.get("/profiles/{pid}")
+def get_profile(pid: str, ctx: Ctx = Depends(current)):
+    sc = _scope(ctx, pid, archived=True)
+    return P.profile_view(ctx.st, ctx.s, ctx.s.get(P.WorkProfile, sc.profile_id))
+
+
+@router.patch("/profiles/{pid}")
+def patch_profile(pid: str, body: ProfilePatch, ctx: Ctx = Depends(current)):
+    sc = _scope(ctx, pid, archived=True)
+    patch = body.model_dump(exclude_unset=True)
+    p = run(P.update_profile, ctx.st, ctx.s, sc, patch)
+    _audit(ctx, "work.profile.update", p.id, p.org_id, fields=sorted(patch))
+    return P.profile_view(ctx.st, ctx.s, p)
+
+
+@router.delete("/profiles/{pid}")
+def delete_profile(pid: str, purge: int = 0, ctx: Ctx = Depends(current)):
+    sc = _scope(ctx, pid, archived=True)
+    if purge:
+        res = run(P.purge_profile, ctx.st, ctx.s, sc)
+        _audit(ctx, "work.profile.purge", pid, sc.org_id)
+        return {"purged": True, "removed": res}
+    p = run(P.archive_profile, ctx.st, ctx.s, sc)
+    _audit(ctx, "work.profile.archive", pid, sc.org_id)
+    return {"archived": True, "profile": P.profile_view(ctx.st, ctx.s, p, detail=False)}
+
+
+# ---- knowledge ----------------------------------------------------------------------------------------------------------------
+async def _add_knowledge(request: Request, ctx: Ctx, scope: P.ProfileScope, project_id: str | None):
+    """Multipart (file [+ title]) or JSON {title, text}. Extraction and embedding run outside the database transaction."""
+    limit = P.limit_value(ctx.st, ctx.s, "work2.knowledge.max_source_mb", 25) * 1048576
+    ct = request.headers.get("content-type", "")
+    if ct.startswith("multipart/"):
+        form = await request.form()
+        f = form.get("file")
+        if not isinstance(f, UploadFile):
+            raise WorkError("invalid", "Choose a file to upload.", 422).http()
+        data = await f.read(limit + 1)
+        if len(data) > limit:
+            raise WorkError("too_large", f"Files are limited to {limit // 1048576} MB here.", 413).http()
+        filename, title, kind = f.filename or "upload", str(form.get("title") or ""), "file"
+    else:
+        try:
+            body = await request.json()
+        except ValueError:
+            raise WorkError("invalid", "Send a file, or JSON with a title and text.", 422).http() from None
+        text = body.get("text") if isinstance(body, dict) else None
+        if not isinstance(text, str) or not text.strip():
+            raise WorkError("invalid", "A note needs some text.", 422).http()
+        title = str(body.get("title") or "").strip()
+        if not title:
+            raise WorkError("invalid", "A note needs a title.", 422).http()
+        data = text.encode()
+        if len(data) > limit:
+            raise WorkError("too_large", "That note is too long.", 413).http()
+        filename, kind = "", "note"
+    cfg, _why = K.embed_config(ctx.st, ctx.s)
+    try:
+        prep = await asyncio.to_thread(K.prepare, ctx.st, cfg, filename=filename, data=data, title=title, kind=kind)
+    except WorkError as e:
+        raise e.http() from None
+    await abegin_write(ctx)
+    src = run(K.store, ctx.st, ctx.s, scope, prep, project_id=project_id, created_by=ctx.user.id)
+    _audit(ctx, "work.knowledge.add", src.id, scope.org_id, profile=scope.profile_id, kind=kind, passages=len(prep.chunks))
+    return {**K.source_view(ctx.s, src), "notes": prep.notes}
+
+
+@router.get("/profiles/{pid}/knowledge")
+def list_profile_knowledge(pid: str, ctx: Ctx = Depends(current)):
+    return K.list_sources(ctx.st, ctx.s, _scope(ctx, pid))
+
+
+@router.post("/profiles/{pid}/knowledge")
+async def add_profile_knowledge(pid: str, request: Request, ctx: Ctx = Depends(current)):
+    return await _add_knowledge(request, ctx, _scope(ctx, pid), None)
+
+
+@router.get("/projects/{prj}/knowledge")
+def list_project_knowledge(prj: str, ctx: Ctx = Depends(current)):
+    sc = run(P.project_scope, ctx.st, ctx.s, ctx.principal, prj)
+    return K.list_sources(ctx.st, ctx.s, sc, project_id=prj)
+
+
+@router.post("/projects/{prj}/knowledge")
+async def add_project_knowledge(prj: str, request: Request, ctx: Ctx = Depends(current)):
+    sc = run(P.project_scope, ctx.st, ctx.s, ctx.principal, prj)
+    return await _add_knowledge(request, ctx, sc, prj)
+
+
+def _source_scope(ctx: Ctx, sid: str) -> tuple[WorkSource, P.ProfileScope]:
+    src = ctx.s.get(WorkSource, sid)
+    if src is None:
+        raise WorkError("not_found", "Knowledge item not found.", 404).http()
+    return src, _scope(ctx, src.profile_id, src.project_id)
+
+
+@router.delete("/knowledge/{sid}")
+def delete_knowledge(sid: str, ctx: Ctx = Depends(current)):
+    _src, sc = _source_scope(ctx, sid)
+    run(K.delete_source, ctx.st, ctx.s, sc, sid)
+    _audit(ctx, "work.knowledge.delete", sid, sc.org_id, profile=sc.profile_id)
+    return {"deleted": True}
+
+
+@router.post("/knowledge/{sid}/reindex")
+async def reindex_knowledge(sid: str, ctx: Ctx = Depends(current)):
+    """Read the stored file again, re-chunk it and embed it (use after the embedding service came back)."""
+    src, sc = _source_scope(ctx, sid)
+    data = run(K.source_text, ctx.st, src)
+    cfg, _why = K.embed_config(ctx.st, ctx.s)
+    kind, filename, title = src.kind, src.filename, src.title
+    try:
+        prep = await asyncio.to_thread(K.prepare, ctx.st, cfg, filename=filename, data=data, title=title, kind=kind)
+    except WorkError as e:
+        raise e.http() from None
+    await abegin_write(ctx)
+    src = ctx.s.get(WorkSource, sid)
+    run(K.store, ctx.st, ctx.s, sc, prep, project_id=src.project_id, created_by=ctx.user.id, source=src)
+    _audit(ctx, "work.knowledge.reindex", sid, sc.org_id, profile=sc.profile_id)
+    return {**K.source_view(ctx.s, src), "notes": prep.notes}
+
+
+@router.get("/projects/{prj}/search")
+def project_search(prj: str, q: str = "", limit: int = 12, ctx: Ctx = Depends(current)):
+    sc = run(P.project_scope, ctx.st, ctx.s, ctx.principal, prj)
+    if not q.strip():
+        return []
+    rows, res = wctx.project_search(ctx.st, ctx.s, sc, q[:500], max(1, min(limit, 30)))
+    if any(h.granted for h in res.hits):
+        begin_write(ctx)
+        K.audit_cross_read(ctx.s, sc, res)
+    return rows
+
+
+# ---- memories -----------------------------------------------------------------------------------------------------------------
+class MemoryIn(BaseModel):
+    text: str = Field(min_length=1, max_length=600)
+    kind: Literal["fact", "preference", "context", "lesson"] = "fact"
+    scope: Literal["profile", "project"] = "profile"
+    project_id: str | None = None
+    pinned: bool = False
+
+
+class MemoryPatch(BaseModel):
+    text: str | None = Field(default=None, min_length=1, max_length=600)
+    kind: Literal["fact", "preference", "context", "lesson"] | None = None
+    status: Literal["proposed", "active", "rejected"] | None = None
+    pinned: bool | None = None
+
+
+@router.get("/profiles/{pid}/memories")
+def list_memories(pid: str, project_id: str | None = None, status: str | None = None, ctx: Ctx = Depends(current)):
+    sc = _scope(ctx, pid, project_id)
+    return [P.memory_view(ctx.st, m) for m in P.list_memories(ctx.st, ctx.s, sc, project_id=project_id, status=status)]
+
+
+@router.post("/profiles/{pid}/memories")
+def add_memory(pid: str, body: MemoryIn, ctx: Ctx = Depends(current)):
+    sc = _scope(ctx, pid, body.project_id)
+    m = run(P.create_memory, ctx.st, ctx.s, sc, text=body.text, kind=body.kind, memory_scope=body.scope,
+            project_id=body.project_id, pinned=body.pinned)
+    _audit(ctx, "work.memory.create", m.id, sc.org_id, profile=pid)
+    return P.memory_view(ctx.st, m)
+
+
+@router.patch("/memories/{mid}")
+def patch_memory(mid: str, body: MemoryPatch, ctx: Ctx = Depends(current)):
+    m, sc = run(P.get_memory, ctx.st, ctx.s, ctx.principal, mid)
+    patch = body.model_dump(exclude_unset=True)
+    run(P.update_memory, ctx.st, ctx.s, sc, m, patch)
+    _audit(ctx, "work.memory.update", mid, sc.org_id, profile=sc.profile_id, fields=sorted(patch), status=m.status)
+    return P.memory_view(ctx.st, m)
+
+
+@router.delete("/memories/{mid}")
+def delete_memory(mid: str, ctx: Ctx = Depends(current)):
+    m, sc = run(P.get_memory, ctx.st, ctx.s, ctx.principal, mid)
+    ctx.s.delete(m)
+    _audit(ctx, "work.memory.delete", mid, sc.org_id, profile=sc.profile_id)
+    return {"deleted": True}
+
+
+# ---- projects -----------------------------------------------------------------------------------------------------------------
+class ProjectIn(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    brief: str = Field(default="", max_length=16000)
+    objectives: str = Field(default="", max_length=16000)
+    instructions: str = Field(default="", max_length=16000)
+    permission_mode: Mode | None = None
+    model_prefs: dict | None = None
+
+
+class ProjectPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=160)
+    brief: str | None = Field(default=None, max_length=16000)
+    objectives: str | None = Field(default=None, max_length=16000)
+    instructions: str | None = Field(default=None, max_length=16000)
+    permission_mode: Mode | None = None
+    model_prefs: dict | None = None
+    status: Literal["active", "archived"] | None = None
+
+
+@router.get("/profiles/{pid}/projects")
+def list_projects(pid: str, archived: int = 0, ctx: Ctx = Depends(current)):
+    sc = _scope(ctx, pid)
+    return [P.project_view(ctx.st, ctx.s, p) for p in P.list_projects(ctx.st, ctx.s, sc, include_archived=bool(archived))]
+
+
+@router.post("/profiles/{pid}/projects")
+def create_project(pid: str, body: ProjectIn, ctx: Ctx = Depends(current)):
+    sc = _scope(ctx, pid)
+    pj = run(P.create_project, ctx.st, ctx.s, sc, **body.model_dump())
+    _audit(ctx, "work.project.create", pj.id, sc.org_id, profile=pid)
+    return P.project_view(ctx.st, ctx.s, pj)
+
+
+@router.get("/projects/{prj}")
+def get_project(prj: str, ctx: Ctx = Depends(current)):
+    sc = run(P.project_scope, ctx.st, ctx.s, ctx.principal, prj)
+    return P.project_view(ctx.st, ctx.s, P._project(ctx.s, sc))
+
+
+@router.patch("/projects/{prj}")
+def patch_project(prj: str, body: ProjectPatch, ctx: Ctx = Depends(current)):
+    sc = run(P.project_scope, ctx.st, ctx.s, ctx.principal, prj)
+    patch = body.model_dump(exclude_unset=True)
+    pj = run(P.update_project, ctx.st, ctx.s, sc, patch)
+    _audit(ctx, "work.project.update", prj, sc.org_id, fields=sorted(patch))
+    return P.project_view(ctx.st, ctx.s, pj)
+
+
+@router.delete("/projects/{prj}")
+def delete_project(prj: str, purge: int = 0, ctx: Ctx = Depends(current)):
+    sc = run(P.project_scope, ctx.st, ctx.s, ctx.principal, prj)
+    if purge:
+        res = run(P.purge_project, ctx.st, ctx.s, sc)
+        _audit(ctx, "work.project.purge", prj, sc.org_id)
+        return {"purged": True, "removed": res}
+    pj = run(P.archive_project, ctx.st, ctx.s, sc)
+    _audit(ctx, "work.project.archive", prj, sc.org_id)
+    return {"archived": True, "project": P.project_view(ctx.st, ctx.s, pj)}
+
+
+# ---- decisions, findings, sources, artifacts of a project ---------------------------------------------------------------------
+class DecisionIn(BaseModel):
+    title: str = Field(min_length=1, max_length=300)
+    decision: str = Field(min_length=1, max_length=16000)
+    rationale: str = Field(default="", max_length=16000)
+    supersedes: str | None = None
+
+
+class DecisionPatch(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=300)
+    decision: str | None = Field(default=None, min_length=1, max_length=16000)
+    rationale: str | None = Field(default=None, max_length=16000)
+    status: Literal["proposed", "active", "superseded", "rejected"] | None = None
+
+
+@router.get("/projects/{prj}/decisions")
+def list_decisions(prj: str, status: str | None = None, ctx: Ctx = Depends(current)):
+    sc = run(P.project_scope, ctx.st, ctx.s, ctx.principal, prj)
+    return [P.decision_view(ctx.st, d) for d in P.list_decisions(ctx.st, ctx.s, sc, status=status)]
+
+
+@router.post("/projects/{prj}/decisions")
+def add_decision(prj: str, body: DecisionIn, ctx: Ctx = Depends(current)):
+    sc = run(P.project_scope, ctx.st, ctx.s, ctx.principal, prj)
+    d = run(P.create_decision, ctx.st, ctx.s, sc, **body.model_dump())
+    _audit(ctx, "work.decision.create", d.id, sc.org_id, project=prj)
+    return P.decision_view(ctx.st, d)
+
+
+@router.patch("/decisions/{did}")
+def patch_decision(did: str, body: DecisionPatch, ctx: Ctx = Depends(current)):
+    d, sc = run(P.get_decision, ctx.st, ctx.s, ctx.principal, did)
+    patch = body.model_dump(exclude_unset=True)
+    run(P.update_decision, ctx.st, ctx.s, d, patch)
+    _audit(ctx, "work.decision.update", did, sc.org_id, fields=sorted(patch), status=d.status)
+    return P.decision_view(ctx.st, d)
+
+
+@router.delete("/decisions/{did}")
+def delete_decision(did: str, ctx: Ctx = Depends(current)):
+    d, sc = run(P.get_decision, ctx.st, ctx.s, ctx.principal, did)
+    ctx.s.delete(d)
+    _audit(ctx, "work.decision.delete", did, sc.org_id)
+    return {"deleted": True}
+
+
+@router.get("/projects/{prj}/findings")
+def list_findings(prj: str, ctx: Ctx = Depends(current)):
+    sc = run(P.project_scope, ctx.st, ctx.s, ctx.principal, prj)
+    return [P.finding_view(ctx.st, f) for f in P.list_findings(ctx.st, ctx.s, sc, project_id=prj)]
+
+
+@router.get("/projects/{prj}/sources")
+def list_research_sources(prj: str, ctx: Ctx = Depends(current)):
+    """Research sources (wk_sources, written by the research tools) gathered for this project."""
+    sc = run(P.project_scope, ctx.st, ctx.s, ctx.principal, prj)
+    rows = ctx.s.execute(select(WkSource).where(WkSource.profile_id == sc.profile_id, WkSource.project_id == prj)
+                         .order_by(WkSource.retrieved_at.desc()).limit(500)).scalars()
+    return [{"id": r.id, "run_id": r.run_id, "url": r.url, "final_url": r.final_url, "title": r.title, "site": r.site, "kind": r.kind,
+             "retrieved_at": r.retrieved_at, "status_code": r.status_code, "content_sha256": r.content_sha256, "meta": r.meta or {}}
+            for r in rows]
+
+
+@router.get("/projects/{prj}/artifacts")
+def list_artifacts(prj: str, ctx: Ctx = Depends(current)):
+    sc = run(P.project_scope, ctx.st, ctx.s, ctx.principal, prj)
+    return [P.artifact_view(a) for a in P.list_artifacts(ctx.st, ctx.s, sc, project_id=prj)]
+
+
+# ---- artifacts ----------------------------------------------------------------------------------------------------------------
+_RASTER = {"image/png", "image/jpeg", "image/gif", "image/webp"}
+_TEXTY = {"application/json", "application/xml", "application/x-yaml", "application/javascript", "text/csv"}
+_HEAD = {"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
+         "X-Frame-Options": "SAMEORIGIN"}
+CSP_STATIC = ("sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'")
+CSP_INTERACTIVE = ("sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                   "img-src data: blob:; font-src data:; media-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'")
+
+
+def _fname(title: str, mime: str) -> str:
+    base = "".join(c if c.isalnum() or c in "-_. " else "_" for c in (title or "artifact"))[:80].strip() or "artifact"
+    ext = {"text/html": ".html", "text/markdown": ".md", "application/json": ".json", "text/plain": ".txt", "text/csv": ".csv",
+           "application/pdf": ".pdf", "image/png": ".png", "image/jpeg": ".jpg", "image/svg+xml": ".svg"}.get(mime, "")
+    return base if base.lower().endswith(ext) else base + ext
+
+
+@router.get("/artifacts/{aid}")
+def get_artifact(aid: str, ctx: Ctx = Depends(current)):
+    return P.artifact_view(run(P.get_artifact, ctx.st, ctx.s, ctx.principal, aid))
+
+
+@router.get("/artifacts/{aid}/content")
+def artifact_content(aid: str, ctx: Ctx = Depends(current)):
+    """Download: always an attachment, never rendered by the browser."""
+    a = run(P.get_artifact, ctx.st, ctx.s, ctx.principal, aid)
+    data = run(P.artifact_bytes, ctx.st, a)
+    mime = (a.mime or "application/octet-stream").split(";")[0].lower()
+    return Response(data, media_type=mime, headers={**_HEAD, "Content-Disposition": f'attachment; filename="{_fname(a.title, mime)}"',
+                                                    "Content-Security-Policy": "sandbox; default-src 'none'"})
+
+
+@router.get("/artifacts/{aid}/preview")
+def artifact_preview(aid: str, interactive: int = 0, ctx: Ctx = Depends(current)):
+    """Inline preview under a strict sandbox CSP. HTML runs no script unless kind == 'html' and ?interactive=1, and even then
+    without same-origin access (sandbox allow-scripts only), with no network (connect-src 'none')."""
+    a = run(P.get_artifact, ctx.st, ctx.s, ctx.principal, aid)
+    mime = (a.mime or "").split(";")[0].lower()
+    data = run(P.artifact_bytes, ctx.st, a)
+    if mime == "text/html":
+        csp = CSP_INTERACTIVE if (interactive and a.kind == "html") else CSP_STATIC
+        return Response(data, media_type="text/html; charset=utf-8", headers={**_HEAD, "Content-Security-Policy": csp})
+    if mime in _RASTER:
+        return Response(data, media_type=mime, headers={**_HEAD, "Content-Security-Policy": "sandbox; default-src 'none'"})
+    if mime == "image/svg+xml":
+        return Response(data, media_type=mime, headers={**_HEAD, "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'"})
+    if mime.startswith("text/") or mime in _TEXTY:
+        return Response(data, media_type="text/plain; charset=utf-8", headers={**_HEAD, "Content-Security-Policy": "sandbox; default-src 'none'"})
+    raise WorkError("no_preview", "This kind of file has no preview here. Download it instead.", 415).http()
+
+
+@router.delete("/artifacts/{aid}")
+def delete_artifact(aid: str, ctx: Ctx = Depends(current)):
+    a = run(P.get_artifact, ctx.st, ctx.s, ctx.principal, aid)
+    P.delete_artifact(ctx.st, ctx.s, a)
+    _audit(ctx, "work.artifact.delete", aid, a.org_id, profile=a.profile_id)
+    return {"deleted": True}
+
+
+# ---- conversations ------------------------------------------------------------------------------------------------------------
+class ConversationIn(BaseModel):
+    profile_id: str
+    project_id: str | None = None
+    title: str = Field(default="", max_length=200)
+
+
+class ConversationPatch(BaseModel):
+    title: str | None = Field(default=None, max_length=200)
+    permission_mode: Mode | None = None
+    model_overrides: dict | None = None
+    archived: bool | None = None
+
+
+@router.get("/conversations")
+def list_conversations(profile_id: str | None = None, project_id: str | None = None, standalone: int = 0, archived: int = 0,
+                       ctx: Ctx = Depends(current)):
+    return [P.conversation_view(ctx.st, c) for c in P.list_conversations(ctx.st, ctx.s, ctx.principal, profile_id=profile_id,
+                                                                         project_id=project_id, standalone=bool(standalone),
+                                                                         include_archived=bool(archived))]
+
+
+@router.post("/conversations")
+def create_conversation(body: ConversationIn, ctx: Ctx = Depends(current)):
+    c = run(P.create_conversation, ctx.st, ctx.s, ctx.principal, profile_id=body.profile_id, project_id=body.project_id, title=body.title)
+    _audit(ctx, "work.conversation.create", c.id, c.org_id, profile=c.profile_id)
+    return P.conversation_view(ctx.st, c)
+
+
+@router.get("/conversations/{cid}")
+def get_conversation(cid: str, ctx: Ctx = Depends(current)):
+    return P.conversation_view(ctx.st, run(P.get_conversation, ctx.st, ctx.s, ctx.principal, cid))
+
+
+@router.patch("/conversations/{cid}")
+def patch_conversation(cid: str, body: ConversationPatch, ctx: Ctx = Depends(current)):
+    c = run(P.get_conversation, ctx.st, ctx.s, ctx.principal, cid)
+    patch = body.model_dump(exclude_unset=True)
+    run(P.update_conversation, ctx.st, ctx.s, c, patch)
+    _audit(ctx, "work.conversation.update", cid, c.org_id, fields=sorted(patch))
+    return P.conversation_view(ctx.st, c)
+
+
+@router.delete("/conversations/{cid}")
+def delete_conversation(cid: str, ctx: Ctx = Depends(current)):
+    c = run(P.get_conversation, ctx.st, ctx.s, ctx.principal, cid)
+    active = ctx.s.execute(select(WkRun.id).where(WkRun.conversation_id == cid, WkRun.status.in_(P.ACTIVE_RUN)).limit(1)).first()
+    if active:
+        raise WorkError("busy", "A run is still active in this conversation. Stop it first.", 409).http()
+    P.delete_conversation(ctx.st, ctx.s, c)
+    _audit(ctx, "work.conversation.delete", cid, c.org_id)
+    return {"deleted": True}
+
+
+@router.get("/conversations/{cid}/messages")
+def conversation_messages(cid: str, limit: int = 200, ctx: Ctx = Depends(current)):
+    c = run(P.get_conversation, ctx.st, ctx.s, ctx.principal, cid)
+    return P.list_messages(ctx.st, ctx.s, c, limit)
