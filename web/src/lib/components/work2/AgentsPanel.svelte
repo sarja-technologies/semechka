@@ -63,7 +63,7 @@
 
         <div class="items">
           {#each sel.items as it (it.key)}
-            {#if it.k === 'step' && it.final}<details class="fin"><summary>Wrote the answer</summary><div class="step"><Markdown text={it.text} /></div></details>
+            {#if it.k === 'step' && it.final}<details class="fin"><summary><span class="chev"><Icon name="chevdown" size={12} /></span>Wrote the answer</summary><div class="step"><Markdown text={it.text} /></div></details>
             {:else if it.k === 'step'}<div class="step"><Markdown text={it.text} /></div>
             {:else if it.k === 'tool' && f.tools[it.id]}<ToolRow t={f.tools[it.id]} onterminal={() => showTab('terminal')} />
             {:else if it.k === 'notice'}<p class="note {it.level}"><Icon name="info" size={13} />{it.text}</p>
@@ -98,7 +98,10 @@
   .res { border-left: 2px solid var(--border-strong); padding-left: 10px; font-size: 14px; }
   .items { display: grid; gap: 2px; min-width: 0; }
   .step { font-size: 13.5px; margin: 4px 0; color: var(--fg-2); }
-  .fin summary { cursor: pointer; font-size: 13px; color: var(--fg-2); padding: 4px 0; } .fin summary:hover { color: var(--fg); }
+  .fin summary { list-style: none; display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 13px; color: var(--fg-2); min-height: 28px; }
+  .fin summary::-webkit-details-marker { display: none; }
+  .fin summary:hover { color: var(--fg); } .fin summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 4px; }
+  .fin .chev { display: grid; color: var(--fg-muted); transform: rotate(-90deg); transition: transform var(--fast) var(--ease); } .fin[open] .chev { transform: none; }
   .note { display: flex; gap: 6px; align-items: flex-start; margin: 2px 0; font-size: 13px; }
   .note :global(svg) { flex: none; margin-top: 3px; }
   .note.bad { color: var(--danger); } .note.warn { color: var(--warn); }

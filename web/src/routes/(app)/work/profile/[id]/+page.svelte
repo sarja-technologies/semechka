@@ -131,11 +131,14 @@
           </div>
         </section>
       </form>
-      <div class="savebar" class:on={dirty}>
+      <!-- the bar appears once something changed, and stays while it saves or shows an error -->
+      {#if dirty || saving || saveErr}
+      <div class="savebar">
         {#if saveErr}<span class="err">{saveErr}</span>{:else if dirty}<span class="small muted">Unsaved changes</span>{/if}
         <button class="btn" type="button" disabled={!dirty || saving} onclick={() => p && fill(p)}>Discard</button>
         <button class="btn primary" type="submit" form="profile-form" disabled={!dirty || saving || !f.name.trim()}>{saving ? 'Saving…' : 'Save changes'}</button>
       </div>
+      {/if}
 
       <section id="knowledge"><h2>Knowledge</h2><KnowledgeList owner={{ profile: p.id }} name="this profile" /></section>
       <section id="memory"><h2>Memory</h2><MemoryList profileId={p.id} /></section>

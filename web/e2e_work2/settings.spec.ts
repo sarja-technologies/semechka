@@ -11,7 +11,7 @@ test('profile settings: save the form, knowledge note, memory accept, edit and d
   await page.getByRole('menuitem', { name: 'Profile settings' }).click();
   await expect(page.getByRole('heading', { name: 'Northwind research', level: 1 })).toBeVisible();
   const save = page.getByRole('button', { name: 'Save changes' });
-  await expect(save).toBeDisabled();
+  await expect(save).toHaveCount(0); // the save bar appears only once something changed
   await page.getByLabel('Instructions').fill('Answer in plain English. Cite every claim with its source.');
   await page.getByLabel('Depth').selectOption('deep');
   await expect(save).toBeEnabled();

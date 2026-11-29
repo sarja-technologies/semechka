@@ -32,4 +32,6 @@
   .pop.wide { width: 380px; }
   @media (pointer: coarse) { .chipb { height: 36px; } }
   @media (max-width: 560px) { .pop { position: fixed; left: 12px !important; right: 12px !important; bottom: 84px; width: auto; } .lb { max-width: 12ch; } }
+  /* phones: no chevron and a little less padding, so three chips still show their values */
+  @media (max-width: 560px) { .chipb { padding: 0 9px; } .chipb > :global(svg:last-child) { display: none; } }
 </style>
