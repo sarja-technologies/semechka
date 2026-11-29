@@ -26,7 +26,10 @@ step "semechka-searxng:1"
 ctx=$(mktemp -d -p "$ROOT/tmp" searxng-ctx.XXXXXX)
 trap 'rm -rf "$ctx"' EXIT
 umask 077
-sed "s/@SECRET@/$(openssl rand -hex 32)/" "$SRC/searxng/settings.yml" > "$ctx/settings.yml"
+secret=$(openssl rand -hex 32)                       # shell builtins only below: the value never appears in an argv
+tpl=$(<"$SRC/searxng/settings.yml")
+printf '%s\n' "${tpl//@SECRET@/$secret}" > "$ctx/settings.yml"
+unset secret tpl
 chmod 0644 "$ctx/settings.yml"   # read by the image's own searxng user
 cp "$SRC/searxng/Containerfile" "$ctx/"
 podman build --pull=never --layers -t localhost/semechka-searxng:1 --build-arg SEARXNG_IMAGE="$SEARXNG_IMAGE" "$ctx"

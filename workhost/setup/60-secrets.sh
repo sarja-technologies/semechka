@@ -40,5 +40,5 @@ openssl x509 -in "$S/server.pem" -noout -subject -enddate -ext subjectAltName
 openssl verify -CAfile "$S/ca.pem" "$S/server.pem"
 if [ -x "$ROOT/app/venv/bin/python" ]; then
   say "HMAC key id"
-  as_account "$ROOT/app/venv/bin/python" -m semechka_workhost keyid "$S/hmac.key"
+  for k in hmac.key probe.key; do [ -f "$S/$k" ] && echo "$k: $(as_account env PYTHONPATH="$ROOT/app/src" "$ROOT/app/venv/bin/python" -m semechka_workhost keyid "$S/$k")"; done
 fi

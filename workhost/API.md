@@ -57,7 +57,10 @@ Common error codes: `bad_request` 400, `unauthorized` 401, `forbidden_client` 40
 | `work` | `localhost/semechka-work:1` | `sleep infinity` | `none` (default) or `egress` | 2048 / 256 / 4096 | 2 / 2 | 512 |
 | `browser` | `localhost/semechka-browser:1` | in-container browser daemon (one persistent page) | always `egress` | 3072 / 1024 / 3072 | 2 / 2 | 1024 |
 
-Every session container: rootless podman (crun) as `workrun`, `--userns keep-id:uid=1000,gid=1000 --user 1000:1000`,
+Every session container: rootless podman (crun) as `workrun`, `--user 1000:1000` in the account's default rootless user
+namespace (no `--userns`), so container uid 1000 is a subordinate host uid (166535 on Aurora) and never `workrun` itself,
+which holds the keys. Workspace files are therefore owned by that subordinate uid; the service manages them through a
+small helper that runs inside the same user namespace (`podman unshare`, `semechka_workhost/fsd.py`). Further flags:
 `--cap-drop ALL`, `--security-opt no-new-privileges`, `--read-only`, tmpfs `/tmp` and `/home/work`, `--init`,
 `--pids-limit`, `--memory X --memory-swap X`, `--cpus`, `--ulimit core=0`, `--http-proxy=false`, `--pull never`, labels
 `semechka.work=1 semechka.instance semechka.workspace semechka.session semechka.deadline semechka.template`, and exactly one
@@ -184,8 +187,11 @@ POST /v1/fetch {"url": str, "max_bytes": int (<= 20000000, default 5000000), "re
 - Fetch: http/https only, no credentials in the URL, at most 5 redirects, every hop re-checked (public addresses only; the
   host nft table enforces the same), body capped at `max_bytes`, main-text extraction (trafilatura), PDF text per page
   (poppler `pdftotext`), sha256 of the raw bytes and of the extracted text. `render: true` loads the page in headless
-  Chromium inside the research container first. Upstream failure: `502 fetch_failed` with a safe reason
-  (`blocked_address`, `too_many_redirects`, `unsupported_type`, `http_error`, `connect_failed`, `timeout`).
+  Chromium inside the research container first. An HTTP error page of the site (4xx/5xx) is not a failure: it is
+  returned with its `status`. Failures come back as `{"detail": {"code", "message"}}` with HTTP 502 (or 504 for
+  `timeout`, 400 for `bad_request`) and one of the codes `blocked_address` (not a public address, checked for every
+  redirect hop), `connect_failed`, `too_many_redirects`, `unsupported_type`, `too_large` (a PDF above `max_bytes`),
+  `http_error` (a malformed response or broken compression), `timeout`, `fetch_failed`; search: `search_failed`.
 
 ## 5. Operational guarantees
 - SIGTERM: the API process exits within a few seconds (streams are closed); execs and containers keep running and are

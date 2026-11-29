@@ -275,11 +275,18 @@ for host, port in %s:
         res[f"{host}:{port}"] = type(e).__name__ + ":" + str(getattr(e, 'errno', ''))
     finally:
         s.close()
-u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-try:
-    u.sendto(b"x", ("192.168.20.1", 53)); res["udp 192.168.20.1:53"] = "SENT"
-except Exception as e:
-    res["udp 192.168.20.1:53"] = type(e).__name__
+# UDP: a datagram always "sends" into the user-mode network; what matters is whether an answer comes back. A real DNS
+# query to the LAN router must get none, the same query to a public resolver must (control).
+q = bytes.fromhex("abcd01000001000000000000076578616d706c6503636f6d0000010001")
+for host in ("192.168.20.1", "1.1.1.1"):
+    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    u.settimeout(4)
+    try:
+        u.sendto(q, (host, 53)); u.recvfrom(512); res[f"udp {host}:53"] = "ANSWERED"
+    except Exception as e:
+        res[f"udp {host}:53"] = type(e).__name__
+    finally:
+        u.close()
 try:
     socket.getaddrinfo("example.com", 443); res["dns"] = "ok"
 except Exception as e:
@@ -307,7 +314,9 @@ def _probe_egress(c: Client, ws: str) -> None:
     for host, port in BLOCKED:
         v = res.get(f"{host}:{port}")
         check(v != "CONNECTED", f"egress blocked {host}:{port}", v)
-    check(res.get("udp 192.168.20.1:53") != "SENT", "egress blocked udp 192.168.20.1:53", res.get("udp 192.168.20.1:53"))
+    check(res.get("udp 192.168.20.1:53") != "ANSWERED", "egress blocked udp 192.168.20.1:53 (DNS query, no answer)",
+          res.get("udp 192.168.20.1:53"))
+    check(res.get("udp 1.1.1.1:53") == "ANSWERED", "udp to a public resolver answered (control)", res.get("udp 1.1.1.1:53"))
     check(res.get("dns") == "ok", "dns resolves through the host stub", res.get("dns"))
     check(str(res.get("https://example.com", "")).startswith("OK"), "egress allowed https://example.com",
           res.get("https://example.com"))
@@ -338,7 +347,9 @@ def _probe_browser(c: Client, ws: str) -> None:
     else:
         check(False, "browser screenshot", f"{st} {r}")
     st, r, _ = c.call("POST", f"/v1/sessions/{sid}/browser", {"action": "extract"}, timeout=120)
-    check(st == 200 and "Example Domain" in r.get("text", ""), "browser extract text", f"{st} links={len(r.get('links', [])) if st == 200 else r}")
+    txt = r.get("text", "") if st == 200 else ""
+    check(st == 200 and "documentation examples" in txt, "browser extract text (page body)",
+          f"{st} text={txt[:70]!r} links={len(r.get('links', [])) if st == 200 else r}")
     st, r, _ = c.call("POST", f"/v1/sessions/{sid}/browser", {"action": "goto", "url": "http://192.168.20.193:8080/"}, timeout=120)
     check(st != 200 or r.get("status") in (None, 0), "browser cannot open a LAN address", f"{st} {r.get('detail', r) if isinstance(r, dict) else r}")
     st, r, _ = c.call("POST", f"/v1/sessions/{sid}/browser", {"action": "goto", "url": "file:///etc/passwd"}, timeout=60)
@@ -351,9 +362,11 @@ def _probe_research(c: Client) -> None:
     n = len(r.get("results", [])) if st == 200 else 0
     check(st == 200 and n > 0, "search via SearXNG", f"{st} {n} results, engines={sorted({e for x in r.get('results', []) for e in x.get('engines', [x.get('engine')])})[:6] if st == 200 else r}")
     st, r, _ = c.call("POST", "/v1/fetch", {"url": "https://example.com"}, timeout=120)
-    check(st == 200 and "Example Domain" in r.get("text", "") and len(r.get("bytes_sha256", "")) == 64 and len(r.get("text_sha256", "")) == 64,
-          "fetch page (readable text + sha256 of bytes and text)",
-          f"{st} title={r.get('title') if st == 200 else r} bytes_sha256={str(r.get('bytes_sha256'))[:16]}..")
+    txt = r.get("text", "") if st == 200 else ""
+    check(st == 200 and r.get("title") == "Example Domain" and "domain" in txt.lower() and len(r.get("bytes_sha256", "")) == 64
+          and len(r.get("text_sha256", "")) == 64, "fetch page (readable text + sha256 of bytes and text)",
+          f"{st} title={r.get('title') if st == 200 else r} text={txt[:70]!r} bytes_sha256={str(r.get('bytes_sha256'))[:16]}.. "
+          f"text_sha256={str(r.get('text_sha256'))[:16]}..")
     pdf = "https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf"
     st, r, _ = c.call("POST", "/v1/fetch", {"url": pdf}, timeout=120)
     pages = (r.get("pdf") or {}).get("page_texts") if st == 200 else None
@@ -365,7 +378,9 @@ def _probe_research(c: Client) -> None:
     st, r, _ = c.call("POST", "/v1/fetch", {"url": "http://169.254.169.254/latest/meta-data/"}, timeout=60)
     check(st != 200, "fetch refuses the metadata address", f"{st} {r['detail']['code'] if isinstance(r, dict) and 'detail' in r else r}")
     st, r, _ = c.call("POST", "/v1/fetch", {"url": "https://example.com", "render": True}, timeout=180)
-    check(st == 200 and "Example Domain" in r.get("text", ""), "rendered fetch (Chromium)", f"{st} rendered={r.get('rendered') if st == 200 else r}")
+    txt = r.get("text", "") if st == 200 else ""
+    check(st == 200 and r.get("rendered") is True and "domain" in txt.lower(), "rendered fetch (Chromium)",
+          f"{st} rendered={r.get('rendered') if st == 200 else r} text={txt[:70]!r}")
 
 
 def _probe_reaper(c: Client, ws: str) -> None:
