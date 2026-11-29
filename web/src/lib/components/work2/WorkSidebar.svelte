@@ -263,11 +263,13 @@
   .pmenu .pn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pmenu .ck { width: 14px; display: grid; flex: none; }
   .pmenu hr, .wmenu hr { margin: 4px 0; }
-  .search { display: flex; align-items: center; gap: 10px; padding: 0 8px; min-height: var(--side-row); border-radius: var(--radius-sm); color: var(--fg-muted); }
-  .search:hover { background: var(--hover); }
-  .search:focus-within { background: var(--card-bg); box-shadow: inset 0 0 0 1px var(--border-strong); }
-  .search input { all: unset; flex: 1; min-width: 0; color: var(--fg); font-size: 14px; }
+  /* the field itself fills the row, so its own focus ring is the one keyboard users see */
+  .search { position: relative; display: flex; color: var(--fg-muted); }
+  .search > :global(svg) { position: absolute; left: 8px; top: 50%; translate: 0 -50%; pointer-events: none; }
+  .search input { all: unset; box-sizing: border-box; flex: 1; min-width: 0; height: var(--side-row); padding: 0 8px 0 33px; border-radius: var(--radius-sm); color: var(--fg); font-size: 14px; }
   .search input::placeholder { color: var(--fg-muted); }
+  .search input:hover { background: var(--hover); }
+  .search input:focus-visible { background: var(--card-bg); box-shadow: inset 0 0 0 2px var(--accent); }
   .lists { flex: 1; overflow-y: auto; min-height: 0; margin: 4px -4px 0; padding: 0 4px; overscroll-behavior: contain; }
   ul { list-style: none; margin: 0; padding: 0; }
   .gh { font-size: 12px; font-weight: 500; color: var(--fg-muted); margin: 16px 8px 4px; }
