@@ -15,6 +15,7 @@ agents interrupted in one transaction and leaves container jobs running for re-a
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import threading
 import time
@@ -184,7 +185,10 @@ class Supervisor:
             fn = getattr(mem, "propose_after_run", None) if mem is not None else None
             if fn is not None:
                 try:
-                    await fn(self.st, run_id)
+                    kw = {}
+                    if "client" in inspect.signature(fn).parameters:   # the real module: the same model client as the agents
+                        kw["client"] = deps2.model_client(self.st)
+                    await fn(self.st, run_id, **kw)
                 except Exception:
                     log.warning("work2: memory proposals after run %s failed", run_id, exc_info=True)
         self.kick()

@@ -338,6 +338,14 @@ def _shq(s: str) -> str:
 
 
 # ---- artifacts, knowledge, proposals ----------------------------------------------------------------------------------------
+def _compiled_report(ctx: ToolCtx, s, report_id: str) -> str | None:
+    try:
+        from . import research
+    except ImportError:
+        return None
+    return research.get_report(ctx.st, s, run_id=ctx.run_id, profile_id=ctx.profile_id, report_id=report_id[:40])
+
+
 async def _publish_artifact(ctx: ToolCtx, args: dict) -> ToolResult:
     title = str(args.get("title") or "").strip()[:300]
     if not title:
@@ -358,8 +366,16 @@ async def _publish_artifact(ctx: ToolCtx, args: dict) -> ToolResult:
         mime = str(args.get("mime") or mimetypes.guess_type(path)[0] or "application/octet-stream")
     else:
         content = args.get("content")
+        rid = str(args.get("report_id") or "").strip()
+        if rid and not (isinstance(content, str) and content):   # compile_report's id: its Markdown with the bibliography
+            content = await _read(ctx, lambda s: _compiled_report(ctx, s, rid))
+            if not content:
+                raise ToolError(f"There is no compiled report '{rid}' in this run. Call compile_report first and use the "
+                                "report id it returns.")
+            kind = str(args.get("kind") or "report")
         if not isinstance(content, str) or not content:
-            raise ToolError("Give either path (a workspace file) or content (the text of the artifact).")
+            raise ToolError("Give path (a workspace file), content (the text of the artifact) or report_id (from "
+                            "compile_report).")
         data = content.encode("utf-8")
         mime = str(args.get("mime") or ("text/markdown" if kind in ("report", "document") else "text/plain"))
     digest = hashlib.sha256(data).hexdigest()
@@ -640,10 +656,12 @@ def core_tools() -> list[ToolSpec]:
                  _obj({"code": S, "args": {"type": "array", "items": S}, "cwd": S, "timeout_s": I, "network": B}, ["code"]),
                  "exec", _run_python, requires=ex, replay="reattach", timeout_s=3600),
         ToolSpec("publish_artifact", "Publish a deliverable (report, document, code, data, chart, html, image) for the person: "
-                                     "either a workspace file (path) or text (content).",
+                                     "a workspace file (path), text (content), or a report compiled with compile_report "
+                                     "(report_id).",
                  _obj({"title": S, "kind": {"type": "string", "enum": ["report", "document", "chart", "code", "data", "html",
                                                                        "image", "other"]},
-                       "path": S, "content": S, "mime": S}, ["title"]), "propose", _publish_artifact, timeout_s=300),
+                       "path": S, "content": S, "report_id": S, "mime": S}, ["title"]), "propose", _publish_artifact,
+                 timeout_s=300),
         ToolSpec("search_knowledge", "Search the profile's knowledge, memories, decisions and findings (and the project's).",
                  _obj({"query": S, "max_tokens": I}, ["query"]), "read", _search_knowledge, requires={"knowledge"}, timeout_s=120),
         ToolSpec("remember", "Propose a memory for this profile (the person reviews it): a durable fact, preference, context or "

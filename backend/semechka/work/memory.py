@@ -39,6 +39,13 @@ SYSTEM = (
 )
 
 
+def _lead_model(s, run_id: str) -> str | None:
+    """The model the run's lead agent used: the helper when the profile names none (it is loaded and allowed for the person)."""
+    from .models import WkAgent
+    return s.execute(select(WkAgent.model_id).where(WkAgent.run_id == run_id, WkAgent.parent_agent_id.is_(None))
+                     .order_by(WkAgent.created_at.desc()).limit(1)).scalar_one_or_none() or None
+
+
 def _gather(st, run_id: str) -> dict | None:
     with st.db.session() as s:
         run = s.get(WkRun, run_id)
@@ -59,7 +66,8 @@ def _gather(st, run_id: str) -> dict | None:
         mp = prof.model_prefs or {}
         return {"user_id": run.user_id, "profile_id": prof.id, "project_id": pj.id if pj else None, "conversation_id": conv.id,
                 "message_id": final.id if final else None,
-                "model_id": mp.get("helper") or mp.get("subagent") or mp.get("orchestrator") or st.__dict__.get("work2_helper_model"),
+                "model_id": mp.get("helper") or mp.get("subagent") or mp.get("orchestrator") or st.__dict__.get("work2_helper_model")
+                            or _lead_model(s, run.id),
                 "user_msgs": [profiles.dec_org(st, conv.org_id, m.content_enc)[:TURN_CHARS] for m in reversed(users)],
                 "answer": (answer or "")[:TURN_CHARS * 2]}
 

@@ -295,7 +295,8 @@ async def _web_search(ctx: ToolCtx, a: dict) -> ToolResult:
                       "published": str(r.get("published") or "")[:40]})
         if len(items) >= n:
             break
-    failed = [str(e)[:40] for e in res["engines_failed"]]
+    # workhost API.md: engines_failed is [{"engine", "reason"}]; plain names are accepted too
+    failed = [str((e.get("engine") or e.get("name") or "?") if isinstance(e, dict) else e)[:40] for e in res["engines_failed"]]
     lines = [f"{it['rank']}. {it['title']}\n   {it['url']}" + (f"  ({it['published']})" if it["published"] else "") +
              (f"\n   {it['snippet']}" if it["snippet"] else "") for it in items]
     body, reasons = prepare_untrusted("\n".join(lines) if lines else "(no results)")
@@ -1210,7 +1211,7 @@ async def _compile_report(ctx: ToolCtx, a: dict) -> ToolResult:
     words = len(md.split())
     return ToolResult(
         content=(f"Report compiled: \"{title}\", {words} words, {len(cited)} sources cited, every [n] resolves. Report id: {rid} "
-                 "(the engine saves the compiled text with its bibliography as the artifact).\n" +
+                 f"(publish it for the person with publish_artifact(title, kind=\"report\", report_id=\"{rid}\")).\n" +
                  "\n".join(bib[2:]) + (f"\nSources read but not cited: {uncited}." if uncited else "")),
         summary=f"Compiled report \"{title[:60]}\" ({len(cited)} sources)",
         data={"kind": "report", "report_id": rid, "title": title, "markdown": md, "mime": "text/markdown", "cited": sorted(cited),
