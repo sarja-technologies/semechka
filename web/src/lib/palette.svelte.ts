@@ -7,6 +7,7 @@ import { patch, qs } from './api';
 import { primaryNav, secondaryNav } from './nav';
 import { ADMIN_PAGES } from './components/admin/util';
 import { toast } from './toast.svelte';
+import { gate } from './work2/gate.svelte'; // ---- work2:web ----
 
 export type Command = { id: string; group: string; label: string; hint?: string; keywords?: string; run: () => void | Promise<void> };
 export type Source = {
@@ -34,7 +35,7 @@ registerSource({
   commands: () => {
     if (!app.me) return [];
     const out: Command[] = [];
-    for (const n of primaryNav(app.me.ui)) out.push({ id: `go:${n.id}`, group: 'Go to', label: n.label, run: () => goto(n.href) });
+    for (const n of primaryNav(app.me.ui, { work: gate.enabled })) out.push({ id: `go:${n.id}`, group: 'Go to', label: n.label, run: () => goto(n.href) });
     const ops = app.me.ui?.operations ?? {};
     if (ops.image?.enabled || ops.video?.enabled || ops.openjutsu?.enabled) {
       out.push({ id: 'go:exp:studio', group: 'Experiments', label: 'OpenJutsu Studio', keywords: 'studio pictures videos replace', run: () => goto('/openjutsu') });

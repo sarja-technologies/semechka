@@ -1,0 +1,154 @@
+// Module-level state of Work (the same pattern as lib/chat/store.svelte.ts): whether this server offers it, the model registry,
+// the person's profiles, the active profile's projects and conversations, and their background runs. Everything here is what
+// the server returned; nothing is simulated or kept beyond this tab, except two per-browser conveniences in localStorage
+// (the active profile, which projects are expanded).
+import { app } from '../session.svelte';
+import { gate, loadGate } from './gate.svelte';
+import * as W from './client';
+import { MODE_ORDER, type Conversation, type Mode, type ModelRec, type Profile, type Project, type RunRec } from './types';
+
+export { gate };
+
+export const w2 = $state({
+  models: [] as ModelRec[],
+  modelsError: '',
+  profiles: [] as Profile[],
+  profilesLoaded: false,
+  profilesError: '',
+  profileId: '',
+  projects: [] as Project[],
+  conversations: [] as Conversation[],
+  treeLoading: false,
+  treeError: '',
+  active: [] as RunRec[],
+  /** the sidebar as a sheet on narrow screens */
+  sheet: false,
+  /** shown in the app header next to the tabs */
+  title: '',
+  open: {} as Record<string, boolean>
+});
+
+const uid = () => app.me?.user?.id ?? 'anon';
+function read<T>(k: string, d: T): T { try { const v = localStorage.getItem(k); return v === null ? d : (JSON.parse(v) as T); } catch { return d; } }
+function write(k: string, v: unknown) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* storage unavailable: a per-browser convenience only */ } }
+
+export async function loadModels() {
+  try { w2.models = await W.models(); w2.modelsError = ''; } catch (e) { w2.modelsError = W.errMsg(e); }
+}
+export const modelOf = (id: string | null | undefined) => (id ? w2.models.find((m) => m.id === id) ?? null : null);
+export const modelLabel = (id: string | null | undefined, fallback = '') => modelOf(id)?.label ?? (id ? fallback || id : fallback);
+
+export async function loadProfiles() {
+  try {
+    w2.profiles = (await W.profiles()).filter((p) => !p.archived);
+    w2.profilesError = '';
+    const saved = read<string>(`sem.work2.profile.${uid()}`, '');
+    const pick = w2.profiles.find((p) => p.id === w2.profileId) ?? w2.profiles.find((p) => p.id === saved) ?? w2.profiles[0];
+    w2.profileId = pick?.id ?? '';
+    w2.open = read(`sem.work2.open.${uid()}`, {});
+  } catch (e) { w2.profilesError = W.errMsg(e); }
+  finally { w2.profilesLoaded = true; }
+}
+
+export const activeProfile = () => w2.profiles.find((p) => p.id === w2.profileId) ?? null;
+
+export async function selectProfile(id: string) {
+  if (!w2.profiles.some((p) => p.id === id)) return;
+  w2.profileId = id; write(`sem.work2.profile.${uid()}`, id);
+  w2.projects = []; w2.conversations = [];
+  await loadTree();
+}
+
+/** Projects and conversations of the active profile (standalone ones have no project). */
+export async function loadTree() {
+  const pid = w2.profileId;
+  if (!pid) { w2.projects = []; w2.conversations = []; return; }
+  w2.treeLoading = true;
+  try {
+    const [p, c] = await Promise.all([W.projects(pid), W.conversations({ profile_id: pid })]);
+    if (pid !== w2.profileId) return;
+    w2.projects = p.filter((x) => x.status !== 'archived');
+    w2.conversations = c.filter((x) => !x.archived).sort((a, b) => (b.last_active_at ?? b.updated_at ?? 0) - (a.last_active_at ?? a.updated_at ?? 0));
+    w2.treeError = '';
+  } catch (e) { w2.treeError = W.errMsg(e); }
+  finally { w2.treeLoading = false; }
+}
+
+/** Load what the Work screens need once per account: status, models, profiles, the tree and the background runs. */
+let readyFor = '';
+export async function ensureWork() {
+  await loadGate(app.me);
+  if (!gate.enabled) return;
+  const who = uid();
+  if (readyFor === who && w2.profilesLoaded) return;
+  readyFor = who;
+  await Promise.all([loadModels(), loadProfiles()]);
+  await Promise.all([loadTree(), loadActive()]);
+}
+
+export async function loadActive() {
+  try { w2.active = await W.activeRuns(); } catch { /* the badge is a convenience; the conversation itself shows the truth */ }
+}
+export const activeFor = (cid: string) => w2.active.find((r) => r.conversation_id === cid) ?? null;
+
+export function upsertProfile(p: Profile) {
+  const i = w2.profiles.findIndex((x) => x.id === p.id);
+  if (p.archived) { if (i >= 0) w2.profiles.splice(i, 1); return; }
+  if (i >= 0) w2.profiles[i] = { ...w2.profiles[i], ...p }; else w2.profiles.push(p);
+}
+export function upsertProject(p: Project) {
+  if (p.profile_id && p.profile_id !== w2.profileId) return;
+  const i = w2.projects.findIndex((x) => x.id === p.id);
+  if (p.status === 'archived') { if (i >= 0) w2.projects.splice(i, 1); return; }
+  if (i >= 0) w2.projects[i] = { ...w2.projects[i], ...p }; else w2.projects.push(p);
+}
+export function upsertConversation(c: Conversation) {
+  if (c.profile_id && c.profile_id !== w2.profileId) return;
+  const i = w2.conversations.findIndex((x) => x.id === c.id);
+  if (c.archived) { if (i >= 0) w2.conversations.splice(i, 1); return; }
+  if (i >= 0) w2.conversations[i] = { ...w2.conversations[i], ...c }; else w2.conversations.unshift(c);
+}
+export function dropConversation(id: string) { const i = w2.conversations.findIndex((x) => x.id === id); if (i >= 0) w2.conversations.splice(i, 1); }
+export function dropProject(id: string) {
+  const i = w2.projects.findIndex((x) => x.id === id); if (i >= 0) w2.projects.splice(i, 1);
+  w2.conversations = w2.conversations.filter((c) => c.project_id !== id);
+}
+export function toggleOpen(id: string, on?: boolean) {
+  w2.open = { ...w2.open, [id]: on ?? !w2.open[id] };
+  write(`sem.work2.open.${uid()}`, w2.open);
+}
+
+// ---- permission modes (PLAN.md section 7: every level can only narrow) -----------------------------------------------------
+
+export const MODE_LABEL: Record<Mode, string> = { ask: 'Ask', auto: 'Automatic', full: 'Full Workspace Access' };
+export const MODE_HINT: Record<Mode, string> = {
+  ask: 'Asks before it writes files, runs commands or uses the browser.',
+  auto: 'Writes files and runs commands in the workspace on its own; asks for anything risky.',
+  full: 'Does everything inside the workspace without asking. Still asks before effects outside it.'
+};
+
+/** The most permissive mode the administrator allows this person (status.modes), Ask when nothing is reported. */
+export function ceiling(): Mode {
+  const allowed = (gate.status?.modes ?? []).filter((m) => m.allowed).map((m) => m.id).filter((m): m is Mode => m in MODE_ORDER);
+  return allowed.length ? allowed.reduce((a, b) => (MODE_ORDER[b] > MODE_ORDER[a] ? b : a)) : 'ask';
+}
+export const modeAllowed = (m: Mode) => MODE_ORDER[m] <= MODE_ORDER[ceiling()];
+
+export type Effective = { mode: Mode; chosen: Mode; cappedBy: 'administrator' | 'profile' | 'project' | null };
+/** The mode a run would use, what the conversation asked for, and which level narrowed it (if any). */
+export function effectiveMode(p: { profile?: Mode | null; project?: Mode | null; conversation?: Mode | null }): Effective {
+  const chosen: Mode = p.conversation ?? p.project ?? p.profile ?? 'ask';
+  const levels: [Effective['cappedBy'], Mode | null | undefined][] = [['administrator', ceiling()], ['profile', p.profile], ['project', p.project]];
+  let mode = chosen, by: Effective['cappedBy'] = null;
+  for (const [who, m] of levels) if (m && MODE_ORDER[m] < MODE_ORDER[mode]) { mode = m; by = who; }
+  return { mode, chosen, cappedBy: by };
+}
+
+export const ROLE_LABEL: Record<string, string> = { orchestrator: 'Lead', subagent: 'Agents it starts', research: 'Research', coding: 'Coding', review: 'Review' };
+
+/** The model a role would use: the conversation's choice, else the project's, else the profile's. null = the server decides. */
+export function roleModel(role: string, ...levels: (Record<string, any> | null | undefined)[]): { id: string | null; from: string | null } {
+  const names = ['conversation', 'project', 'profile'];
+  for (let i = 0; i < levels.length; i++) { const v = levels[i]?.[role]; if (typeof v === 'string' && v) return { id: v, from: names[i] ?? null }; }
+  return { id: null, from: null };
+}

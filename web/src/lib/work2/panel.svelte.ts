@@ -1,0 +1,54 @@
+// The right-hand panel of a Work conversation: open or closed, which tab, how wide, and what is selected in it.
+// Width, open state and tab are remembered per person in this browser (localStorage, wrapped: private windows and blocked
+// storage simply start from the defaults).
+import { app } from '../session.svelte';
+
+export type Tab = 'agents' | 'files' | 'terminal' | 'browser' | 'artifacts' | 'sources';
+export const TABS: { id: Tab; label: string; icon: string }[] = [
+  { id: 'agents', label: 'Agents', icon: 'network' },
+  { id: 'files', label: 'Files', icon: 'folder' },
+  { id: 'terminal', label: 'Terminal', icon: 'terminal' },
+  { id: 'browser', label: 'Browser', icon: 'globe' },
+  { id: 'artifacts', label: 'Artifacts', icon: 'file' },
+  { id: 'sources', label: 'Sources', icon: 'link' }
+];
+export const PANEL_MIN = 320, PANEL_MAX = 760, PANEL_DEFAULT = 420;
+
+export const panel = $state({
+  open: false,
+  tab: 'agents' as Tab,
+  width: PANEL_DEFAULT,
+  /** the agent whose live output is shown (and streamed: focus=) */
+  agent: null as string | null,
+  /** the source to scroll to and mark in Sources */
+  source: null as number | null,
+  artifact: null as string | null,
+  file: null as string | null
+});
+
+const key = () => `sem.work2.panel.${app.me?.user?.id ?? 'anon'}`;
+let loadedFor = '';
+export function loadPanel() {
+  const k = key();
+  if (loadedFor === k) return;
+  loadedFor = k;
+  try {
+    const v = JSON.parse(localStorage.getItem(k) ?? 'null');
+    if (v && typeof v === 'object') {
+      if (typeof v.width === 'number') panel.width = clampWidth(v.width);
+      if (typeof v.open === 'boolean') panel.open = v.open;
+      if (TABS.some((t) => t.id === v.tab)) panel.tab = v.tab;
+    }
+  } catch { /* storage unavailable or unreadable: defaults */ }
+}
+export function savePanel() {
+  try { localStorage.setItem(key(), JSON.stringify({ width: panel.width, open: panel.open, tab: panel.tab })); } catch { /* storage unavailable */ }
+}
+export const clampWidth = (w: number) => Math.round(Math.max(PANEL_MIN, Math.min(PANEL_MAX, w)));
+
+export function showTab(t: Tab, sel: Partial<Pick<typeof panel, 'agent' | 'source' | 'artifact' | 'file'>> = {}) {
+  panel.tab = t; panel.open = true;
+  Object.assign(panel, sel);
+  savePanel();
+}
+export function closePanel() { panel.open = false; savePanel(); }

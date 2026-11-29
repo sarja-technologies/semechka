@@ -1,0 +1,206 @@
+// One open Work conversation: its messages, the runs they started (each folded from its event stream), the live connection,
+// and every action a person can take on it. Only what the server confirmed is shown as sent; until then a message is pending.
+import { ApiError } from '../api';
+import * as W from './client';
+import { apply, emptyRun, isDone, leadId, seed, type RunFold } from './fold';
+import { follow, type Conn } from './sse';
+import { loadActive, upsertConversation, w2 } from './store.svelte';
+import type { Conversation, Delivery, Message, WorkEvent } from './types';
+
+export type Pending = { client_msg_id: string; text: string; kind: Delivery; state: 'sending' | 'failed'; error?: string; files: number };
+const cmid = () => (globalThis.crypto?.randomUUID?.() ?? `c${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`);
+
+export class ConvView {
+  cid = $state<string | null>(null);
+  conv = $state<Conversation | null>(null);
+  messages = $state<Message[]>([]);
+  phase = $state<'idle' | 'loading' | 'ready' | 'missing' | 'error'>('idle');
+  error = $state('');
+  /** folded runs by id; replaced as a whole on every batch (immutable, see fold.ts) */
+  runs = $state.raw<Record<string, RunFold>>({});
+  /** the run being followed live */
+  current = $state<string | null>(null);
+  conn = $state<Conn>('off');
+  /** agents whose token deltas are streamed besides the lead (the one shown in the Agents panel) */
+  focus = $state<string | null>(null);
+  pending = $state<Pending[]>([]);
+  actionError = $state('');
+
+  private stops = new Map<string, () => void>();
+  private bufs = new Map<string, WorkEvent[]>();
+  private raf = 0;
+  private epoch = 0;
+
+  /** The run a new message would go to: the followed run while it is not finished. */
+  get live(): RunFold | null { const f = this.current ? this.runs[this.current] : null; return f && !isDone(f) ? f : null; }
+  get busy() { return !!this.live; }
+
+  async open(cid: string) {
+    this.close();
+    const mine = ++this.epoch;
+    this.cid = cid; this.phase = 'loading'; this.error = ''; this.conv = null; this.messages = []; this.runs = {}; this.current = null; this.pending = []; this.focus = null; this.actionError = '';
+    try {
+      const [c, m] = await Promise.all([W.conversation(cid), W.messages(cid)]);
+      if (mine !== this.epoch) return;
+      this.conv = c; this.messages = m; this.phase = 'ready';
+      w2.title = c.title;
+      const latest = c.last_run_id ?? [...m].reverse().find((x) => x.run_id)?.run_id ?? null;
+      if (latest) await this.loadRun(latest, true);
+    } catch (e) {
+      if (mine !== this.epoch) return;
+      if (e instanceof ApiError && e.status === 404) { this.phase = 'missing'; return; }
+      this.phase = 'error'; this.error = W.errMsg(e);
+    }
+  }
+
+  /** A run's snapshot (agents, counters, plan). With `live`, also follow its events (a finished run is replayed once, then closed). */
+  async loadRun(rid: string, live = false) {
+    const mine = this.epoch;
+    if (!this.runs[rid]) this.runs = { ...this.runs, [rid]: emptyRun(rid) };
+    try {
+      const r = await W.run(rid);
+      if (mine !== this.epoch) return;
+      this.runs = { ...this.runs, [rid]: seed(this.runs[rid] ?? emptyRun(rid), r) };
+    } catch (e) {
+      if (mine !== this.epoch) return;
+      if (!(e instanceof ApiError && e.status === 404)) this.actionError = W.errMsg(e);
+      return;
+    }
+    if (live) { this.current = rid; this.follow(rid); }
+  }
+
+  /** Replay a finished run's events (to show its steps); idempotent. */
+  replay(rid: string) { if (!this.stops.has(rid)) this.follow(rid); }
+
+  private follow(rid: string) {
+    this.stops.get(rid)?.();
+    const f = this.runs[rid] ?? emptyRun(rid);
+    const lead = leadId(f);
+    const focus = [lead, rid === this.current ? this.focus : null].filter(Boolean).join(',');
+    const stop = follow(W.runEventsUrl(rid), (e) => this.queue(rid, e), {
+      since: f.lastId,
+      query: focus ? { focus } : {},
+      onState: (s) => { if (rid === this.current) this.conn = s; },
+      onGiveUp: (e) => { if (rid === this.current) this.actionError = e.status === 404 ? 'This run no longer exists.' : e.message; },
+      done: () => { const x = this.runs[rid]; return !!x && isDone(x); }
+    });
+    this.stops.set(rid, stop);
+  }
+
+  /** Stream token deltas of one more agent (the Agents panel focus); the lead's are always streamed. */
+  setFocus(aid: string | null) {
+    if (this.focus === aid) return;
+    this.focus = aid;
+    const rid = this.current;
+    if (rid && this.runs[rid] && !isDone(this.runs[rid])) this.follow(rid);
+  }
+
+  private queue(rid: string, e: WorkEvent) {
+    const b = this.bufs.get(rid) ?? []; b.push(e); this.bufs.set(rid, b);
+    if (this.raf) return;
+    const flush = () => {
+      this.raf = 0;
+      let next = this.runs, changed = false;
+      const finished: string[] = [];
+      for (const [id, evs] of this.bufs) {
+        if (!evs.length) continue;
+        const before = next[id] ?? emptyRun(id);
+        const after = apply(before, evs);
+        if (after !== before) {
+          next = { ...next, [id]: after }; changed = true;
+          // the lead became known: reconnect so its tokens stream too
+          if (!leadId(before) && leadId(after) && id === this.current && !isDone(after)) queueMicrotask(() => this.follow(id));
+          if (!isDone(before) && isDone(after)) finished.push(id);
+        }
+      }
+      this.bufs.clear();
+      if (changed) this.runs = next;
+      for (const id of finished) void this.finished(id);
+    };
+    this.raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(flush) : (setTimeout(flush, 30) as unknown as number);
+  }
+
+  /** A run ended: the saved answer replaces the live one, the badge updates, and a follow-up run (queued messages) is picked up. */
+  private async finished(rid: string) {
+    const cid = this.cid, mine = this.epoch;
+    if (!cid) return;
+    void loadActive();
+    // trailing events (the mirrored answer, last artifacts) arrive right after the terminal status; then the stream is not needed
+    setTimeout(() => { if (mine === this.epoch) { this.stops.get(rid)?.(); this.stops.delete(rid); } }, 5000);
+    try {
+      const [c, m] = await Promise.all([W.conversation(cid), W.messages(cid)]);
+      if (mine !== this.epoch) return;
+      this.conv = c; this.messages = m; upsertConversation(c);
+      if (c.last_run_id && c.last_run_id !== rid && !this.runs[c.last_run_id]) await this.loadRun(c.last_run_id, true);
+    } catch { /* the live view already shows the outcome */ }
+  }
+
+  close() {
+    this.epoch++;
+    for (const s of this.stops.values()) s();
+    this.stops.clear(); this.bufs.clear(); this.conn = 'off';
+    if (this.raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this.raf);
+    this.raf = 0;
+  }
+
+  /** Send a message. Without a running run it starts one; while one runs, `kind` says how it reaches the lead. `files` are
+   *  uploaded first (they become attachments of this message). Returns false when nothing was sent. */
+  async send(text: string, kind: Delivery = 'message', files: { file: File; to: 'conversation' | 'knowledge' }[] = []): Promise<boolean> {
+    const cid = this.cid;
+    if (!cid || !text.trim()) return false;
+    const p: Pending = { client_msg_id: cmid(), text: text.trim(), kind: this.busy ? kind : 'message', state: 'sending', files: files.length };
+    this.pending = [...this.pending, p];
+    this.actionError = '';
+    try {
+      const attachments = [];
+      for (const f of files) attachments.push(await this.attach(f.file, f.to));
+      const r = await W.sendMessage(cid, { text: p.text, kind: p.kind, client_msg_id: p.client_msg_id, ...(attachments.length ? { attachments } : {}) });
+      const m = await W.messages(cid).catch(() => null);
+      if (cid !== this.cid) return true;
+      if (m) this.messages = m;
+      this.pending = this.pending.filter((x) => x.client_msg_id !== p.client_msg_id);
+      if (r.delivered === 'new_run' && r.run_id) { await this.loadRun(r.run_id, true); void loadActive(); }
+      if (this.conv) { this.conv = { ...this.conv, last_active_at: Date.now() / 1000, ...(r.delivered === 'new_run' ? { last_run_id: r.run_id } : {}) }; upsertConversation(this.conv); }
+      return true;
+    } catch (e) {
+      this.pending = this.pending.map((x) => (x.client_msg_id === p.client_msg_id ? { ...x, state: 'failed', error: W.errMsg(e) } : x));
+      return false;
+    }
+  }
+  dismiss(client_msg_id: string) { this.pending = this.pending.filter((x) => x.client_msg_id !== client_msg_id); }
+
+  /** A file goes into the conversation's workspace (uploads/) or into the knowledge of the project (or of the profile when
+   *  the conversation has no project); the message refers to it. */
+  private async attach(file: File, to: 'conversation' | 'knowledge') {
+    const c = this.conv!;
+    if (to === 'knowledge') {
+      const k = await W.addKnowledgeFile(c.project_id ? { project: c.project_id } : { profile: c.profile_id }, file);
+      return { source_id: k.id, title: k.title || file.name };
+    }
+    const path = `uploads/${file.name}`;
+    await W.wsUpload(c.project_id ? { project: c.project_id } : { conversation: c.id }, path, file);
+    return { workspace_path: path, title: file.name };
+  }
+
+  private async act(fn: () => Promise<unknown>) {
+    this.actionError = '';
+    try { await fn(); return true; } catch (e) { this.actionError = W.errMsg(e); return false; }
+  }
+  stop() { const r = this.current; return r ? this.act(() => W.cancelRun(r)) : Promise.resolve(false); }
+  pause() { const r = this.current; return r ? this.act(() => W.pauseRun(r)) : Promise.resolve(false); }
+  resume() { const r = this.current; return r ? this.act(() => W.resumeRun(r)) : Promise.resolve(false); }
+  approvePlan(rid: string) { return this.act(() => W.approvePlan(rid)); }
+  revisePlan(rid: string, tasks: unknown[]) { return this.act(() => W.revisePlan(rid, tasks)); }
+  cancelAgent(aid: string) { return this.act(() => W.cancelAgent(aid)); }
+  /** A decision someone else (another tab) already made answers 409: the stream says how it ended, so that is not an error. */
+  async decide(tcid: string, d: 'approve' | 'deny', note?: string) {
+    this.actionError = '';
+    try { await W.decide(tcid, d, note); return true; }
+    catch (e) { if (e instanceof ApiError && e.status === 409) return true; this.actionError = W.errMsg(e); return false; }
+  }
+
+  async update(b: Parameters<typeof W.updateConversation>[1]) {
+    if (!this.cid) return false;
+    return this.act(async () => { const c = await W.updateConversation(this.cid!, b); this.conv = { ...this.conv, ...c }; upsertConversation(this.conv!); if (b.title) w2.title = c.title; });
+  }
+}

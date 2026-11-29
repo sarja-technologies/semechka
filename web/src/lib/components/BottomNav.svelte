@@ -4,7 +4,8 @@
   import { app } from '$lib/session.svelte';
   import { primaryNav, primaryOf } from '$lib/nav';
   import Icon from '$lib/components/Icon.svelte';
-  const tabs = $derived(primaryNav(app.me?.ui));
+  import { gate } from '$lib/work2/gate.svelte'; // ---- work2:web ----
+  const tabs = $derived(primaryNav(app.me?.ui, { work: gate.enabled }));
   const active = $derived(primaryOf(page.url.pathname));
 </script>
 
