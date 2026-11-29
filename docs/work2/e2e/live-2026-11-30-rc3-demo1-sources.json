@@ -1,0 +1,52 @@
+[
+ {
+  "id": "wks_ea25d3abcfb24fea8274",
+  "n": 1,
+  "run_id": "wr_41782220f7aa4ac19074",
+  "agent_id": "wa_df1bc2ff921444fdab68",
+  "url": "https://llmlearner.com/models/qwen3-6-35b-a3b",
+  "final_url": "https://llmlearner.com/models/qwen3-6-35b-a3b",
+  "title": "Qwen3.6-35B-A3B: Benchmarks, Pricing & Specs",
+  "site": "llmlearner.com",
+  "kind": "web",
+  "retrieved_at": 1795983877.2944899,
+  "status_code": 200,
+  "content_sha256": "eb42c75684d5a22902400475bcfdbe9cecf5cc2dccf3739aedd33ebe92686d94",
+  "meta": {
+   "published": "2026-10-11",
+   "byline": "",
+   "content_type": "text/html",
+   "bytes_sha256": "5e5f9eb5c973dc2b0bab9e0b402aec82d2978b94ca4aa43068c06dacbc92554b",
+   "robots": "allowed",
+   "render": false,
+   "pages": null,
+   "truncated": false,
+   "n": 1
+  }
+ },
+ {
+  "id": "wks_373ff17672ed44099ebd",
+  "n": 2,
+  "run_id": "wr_41782220f7aa4ac19074",
+  "agent_id": "wa_df1bc2ff921444fdab68",
+  "url": "https://eval.16x.engineer/blog/gpt-oss-120b-coding-evaluation-results",
+  "final_url": "https://eval.16x.engineer/blog/gpt-oss-120b-coding-evaluation-results",
+  "title": "gpt-oss-120b Coding Evaluation: New Top Open-Source Model",
+  "site": "eval.16x.engineer",
+  "kind": "web",
+  "retrieved_at": 1795984291.0050173,
+  "status_code": 200,
+  "content_sha256": "40339d71b1764fc18d32ebde975b2be6bf21de736decad266be29316c17fa276",
+  "meta": {
+   "published": "2025-07-16",
+   "byline": "",
+   "content_type": "text/html",
+   "bytes_sha256": "2065d99824952caaf7ee8ec2307d3ab98cc8de09d794fd8449f4078966e88fdf",
+   "robots": "no_robots",
+   "render": false,
+   "pages": null,
+   "truncated": false,
+   "n": 2
+  }
+ }
+]
