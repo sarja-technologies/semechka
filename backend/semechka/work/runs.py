@@ -200,8 +200,20 @@ def choose_model(st, s, principal, role: str, run_or_conv, *, requested: str | N
     prefs, pool, _p, _j, _c = _prefs(s, run_or_conv)
     if requested:
         info = mc.get_model(st, s, principal, requested)
+        listed = None
+        if info is None:          # 0.22.1: the orchestrator often names a model by its router id or label, not its m_... id
+            try:
+                listed = list(mc.list_models(st, s, principal))
+            except Exception:  # noqa: BLE001 - a registry without listing: keep the plain answer
+                listed = []
+            want = str(requested).strip().lower()
+            info = next((i for i in listed if want in (str(i.real_id).lower(), str(i.label).lower())), None)
         why = _ok_model(info, pool)
         if why:
+            if info is None and listed:
+                ready = [f"{i.id} ({i.label})" for i in listed if i.caps.work_ready and i.caps.tools != "none"][:12]
+                if ready:
+                    why += " Models you can give a helper: " + ", ".join(ready) + "."
             raise WorkError("bad_model", why, 422)
         return info
     if isinstance(run_or_conv, WkRun):   # keep a run on few models (modelcaps prefers the ones it already uses)

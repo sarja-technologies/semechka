@@ -609,3 +609,42 @@ def test_answer_citations_read_grouped_and_ranged_markers(st):
         got = runs.citations(st, s, run, text)
     assert [c["n"] for c in got] == [2, 3, 4, 5, 6, 7, 8]
     assert all(c["url"] == f"https://example.org/{c['n']}" and c["source_id"].startswith("wks_") for c in got)
+
+
+# ---- 0.22.1 follow-ups found in real Salted runs -------------------------------------------------------------------------------
+def test_paths_for_the_workspace_root():
+    from semechka.work.tools.core import norm_path
+    assert norm_path("/") == norm_path(".") == norm_path("/work") == norm_path("") == ""
+    assert norm_path("/work/a/b.txt") == "a/b.txt"
+
+
+def test_listing_the_root_of_a_workspace_the_host_has_not_made_yet_is_empty(w2):
+    real = w2.exec.list_files
+
+    async def not_made_yet(workspace_id, path="", depth=1):
+        if not w2.exec.files.get(workspace_id):
+            raise FileNotFoundError(path)      # the real host: "no such file or folder (or no such workspace yet)"
+        return await real(workspace_id, path, depth)
+    w2.exec.list_files = not_made_yet
+    cid = w2.conversation(mode="auto")
+    w2.model.script("lead", lambda t, m, tools: [call("list_files", path=""), say("empty")][min(t, 1)])
+    rid = w2.send(cid, "[[lead]] look around")["run_id"]
+    assert w2.wait_run(rid)["status"] == "succeeded"
+    tc = tool_calls(w2, rid, "list_files")[0]
+    assert tc.status == "succeeded" and not tc.error
+
+
+def test_a_helper_model_can_be_named_by_label_and_a_wrong_name_lists_the_choices(w2):
+    import dataclasses
+    w2.caps.models[1] = dataclasses.replace(w2.caps.models[1], real_id="router-alt", label="Balanced")
+    cid = w2.conversation(mode="auto")
+    w2.model.script("lead", lambda t, m, tools: [call("spawn_agent", title="Nope", brief="[[kid]] x", model="no-such-model"),
+                                                 call("spawn_agent", title="Kid", brief="[[kid]] do it", model="Balanced"),
+                                                 call("wait_for"), say("ok")][min(t, 3)])
+    w2.model.script("kid", lambda t, m, tools: say("kid done"))
+    rid = w2.send(cid, "[[lead]] delegate")["run_id"]
+    assert w2.wait_run(rid)["status"] == "succeeded"
+    bad, good = tool_calls(w2, rid, "spawn_agent")[:2]
+    assert bad.status == "failed" and "Models you can give a helper" in bad.error and "m_alt (Balanced)" in bad.error
+    assert good.status == "succeeded"
+    assert next(a for a in w2.agents(rid) if a.title == "Kid").model_id == "m_alt"

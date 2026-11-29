@@ -52,7 +52,7 @@ def norm_path(path: str | None, *, allow_root: bool = True) -> str:
     p = str(path or "").strip().replace("\\", "/")
     if "\x00" in p or len(p) > 1000:
         raise ToolError("Invalid path.")
-    if p in ("/work", "/work/"):
+    if p in ("/work", "/work/", "/", "."):
         p = ""
     elif p.startswith("/work/"):
         p = p[6:]
@@ -130,7 +130,9 @@ async def _list_files(ctx: ToolCtx, args: dict) -> ToolResult:
     try:
         rows = await be.list_files(ctx.workspace_id, path, depth=depth)
     except FileNotFoundError:
-        raise ToolError(f"There is no folder '{path}' in the workspace.") from None
+        if path:
+            raise ToolError(f"There is no folder '{path}' in the workspace.") from None
+        rows = []            # a new workspace the host has not created yet: the root is simply empty
     rows = sorted(rows, key=lambda e: e.path)
     shown = rows[:LIST_MAX]
     lines = [f"{e.path}/" if e.kind == "dir" else f"{e.path}  ({e.size} bytes)" for e in shown]
