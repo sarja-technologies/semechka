@@ -19,7 +19,11 @@
   let f = $state({ name: '', description: '', identity: '', instructions: '', background: '' });
   let models = $state<ModelPrefs>({}), research = $state<ResearchPrefs>({}), exec = $state<ExecPrefs>({}), mode = $state<Mode>('ask');
   let base = '';
-  const snap = () => JSON.stringify({ f, models, research, exec, mode });
+  // Unset and empty are the same choice: a checkbox or select bound to a setting the server left unset writes false or
+  // undefined back on first render, which must not count as an unsaved change. Keys are sorted for the same reason.
+  const set = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o)
+    .filter(([, v]) => !(v === undefined || v === null || v === false || v === '' || (Array.isArray(v) && !v.length))).sort(([a], [b]) => (a < b ? -1 : 1)));
+  const snap = () => JSON.stringify({ f: set(f), models: set(models), research: set(research), exec: set(exec), mode });
   function fill(x: Profile) {
     p = x;
     f = { name: x.name ?? '', description: x.description ?? '', identity: x.identity ?? '', instructions: x.instructions ?? '', background: x.background ?? '' };

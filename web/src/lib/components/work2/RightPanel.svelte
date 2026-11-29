@@ -32,7 +32,7 @@
     const msg = f.final ?? view.messages.find((m) => m.run_id === f.run.id && m.role === 'assistant');
     return (msg?.citations ?? []).filter((c) => c.url).map((c) => ({ id: c.source_id ?? `c${c.n}`, n: c.n, url: c.url!, title: c.title }));
   });
-  const EXEC = /^(exec|shell|bash|run|run_command|terminal|command)$/i;
+  const EXEC = /^(exec|shell|bash|run|run_command|run_python|terminal|command)$/i;
   const has: Record<Tab, boolean> = $derived({
     agents: !!f?.order.length,
     files: true,

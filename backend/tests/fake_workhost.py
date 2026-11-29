@@ -115,6 +115,7 @@ def default_program(host: "FakeWorkhost", ws: str, shell: str | None, argv: list
             m = re.match(r"^(.*?)\s*>\s*(\S+)$", text)
             if m:
                 host.files[(ws, m.group(2).removeprefix("/work/"))] = (m.group(1).strip("'\"") + "\n").encode()
+                host.mtimes[(ws, m.group(2).removeprefix("/work/"))] = time.time()
             else:
                 out.append((t, "stdout", text.strip("'\"") + "\n"))
         elif w[0] == "seq" and len(w) > 1:
@@ -152,6 +153,7 @@ class FakeWorkhost:
         self.calls: list[tuple[str, str, str]] = []
         self.workspaces: dict[str, dict] = {}
         self.files: dict[tuple[str, str], bytes] = {}
+        self.mtimes: dict[tuple[str, str], float] = {}     # when each file was last written (the tree reports it as mtime)
         self.sessions: dict[str, dict] = {}
         self.execs: dict[str, dict] = {}
         self.started: list[dict] = []           # every command really started
@@ -378,6 +380,7 @@ class FakeWorkhost:
                 if len(body) > FILE_MAX:
                     return self.err(413, "too_large", "Files are limited to 64 MiB per request.")
                 self.files[(ws, path)] = body
+                self.mtimes[(ws, path)] = time.time()
                 return JSONResponse({"path": path, "size": len(body), "sha256": hashlib.sha256(body).hexdigest()})
             if m == "GET":
                 try:
@@ -414,10 +417,12 @@ class FakeWorkhost:
                 segs = p[len(pre):].split("/")
                 for i in range(1, min(len(segs), depth) + 1):
                     sub = pre + "/".join(segs[:i])
+                    t = self.mtimes.get((ws, p), 1.0)
                     if i == len(segs):
-                        entries[sub] = {"path": sub, "kind": "file", "size": len(b), "mtime": 1.0}
+                        entries[sub] = {"path": sub, "kind": "file", "size": len(b), "mtime": t}
                     else:
-                        entries.setdefault(sub, {"path": sub, "kind": "dir", "size": 0, "mtime": 1.0})
+                        d = entries.setdefault(sub, {"path": sub, "kind": "dir", "size": 0, "mtime": t})
+                        d["mtime"] = max(d["mtime"], t)
             return JSONResponse({"path": path, "entries": sorted(entries.values(), key=lambda e: e["path"]), "truncated": False})
         if op == "move" and m == "POST":
             src, dst = j.get("from", ""), j.get("to", "")
@@ -426,6 +431,7 @@ class FakeWorkhost:
             if (ws, dst) in self.files and not j.get("overwrite"):
                 return self.err(409, "conflict", "The destination already exists.")
             self.files[(ws, dst)] = self.files.pop((ws, src))
+            self.mtimes[(ws, dst)] = self.mtimes.pop((ws, src), time.time())
             return JSONResponse({"from": src, "to": dst})
         return self.err(404, "not_found", "no route")
 

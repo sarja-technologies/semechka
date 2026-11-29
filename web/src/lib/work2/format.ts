@@ -122,3 +122,64 @@ export function titleFrom(text: string, max = 80): string {
   const sp = cut.lastIndexOf(' ');
   return `${(sp > max * 0.6 ? cut.slice(0, sp) : cut).replace(/[\s,.;:–-]+$/, '')}…`;
 }
+
+// ---- tool calls in words ------------------------------------------------------------------------------------------------
+// The server names a call by its tool and arguments only (tool_call events carry no title); these say what it does, from
+// those same arguments, so a row reads "Read beta-insights.net/reports/…" instead of "fetch_url".
+const clipArg = (v: unknown, max = 90) => { const s = typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : ''; return s.length > max ? `${s.slice(0, max - 1)}…` : s; };
+const shortUrl = (u: unknown) => { const s = clipArg(u, 200); try { const x = new URL(s); return clipArg(`${x.hostname.replace(/^www\./, '')}${x.pathname === '/' ? '' : x.pathname}`, 80); } catch { return clipArg(s, 80); } };
+/** The argument a tool's title already shows (left out of the argument list beside it). */
+export const MAIN_ARG: Record<string, string> = {
+  web_search: 'q', academic_search: 'q', search_knowledge: 'q', fetch_url: 'url', read_pdf: 'url', browser_open: 'url', browser_goto: 'url',
+  read_file: 'path', write_file: 'path', edit_file: 'path', delete_file: 'path', list_files: 'path', run_command: 'command',
+  record_finding: 'claim', remember: 'text', compile_report: 'title', publish_artifact: 'title', spawn_agent: 'title', propose_decision: 'title'
+};
+export function toolTitle(tool: string, args?: Record<string, unknown> | null): string {
+  const a = args ?? {}, q = clipArg(a.q ?? a.query), p = clipArg(a.path, 120);
+  switch (tool) {
+    case 'web_search': return q ? `Search the web for "${q}"` : 'Search the web';
+    case 'academic_search': return q ? `Search papers for "${q}"` : 'Search papers';
+    case 'search_knowledge': return q ? `Search the knowledge for "${q}"` : 'Search the knowledge';
+    case 'fetch_url': case 'read_pdf': return a.url ? `Read ${shortUrl(a.url)}` : 'Read a page';
+    case 'browser_open': case 'browser_goto': return a.url ? `Open ${shortUrl(a.url)} in the browser` : 'Open the browser';
+    case 'browser_click': { const t = clipArg(a.text ?? a.description ?? a.selector, 60); return t ? `Click "${t}"` : 'Click on the page'; }
+    case 'browser_type': return a.selector ? `Type into ${clipArg(a.selector, 60)}` : 'Type on the page';
+    case 'browser_press': return a.key ? `Press ${clipArg(a.key, 30)}` : 'Press a key';
+    case 'browser_scroll': return 'Scroll the page';
+    case 'browser_screenshot': return 'Take a screenshot';
+    case 'browser_extract': return 'Read the page in the browser';
+    case 'browser_close': return 'Close the browser';
+    case 'record_finding': return a.claim ? `Record a finding: ${clipArg(a.claim, 80)}` : 'Record a finding';
+    case 'list_sources': return 'List the sources';
+    case 'cross_reference': return 'Cross-check the sources';
+    case 'compile_report': return a.title ? `Compile the report "${clipArg(a.title, 80)}"` : 'Compile the report';
+    case 'list_files': return p ? `List the files in ${p}` : 'List the workspace files';
+    case 'read_file': return p ? `Read ${p}` : 'Read a file';
+    case 'write_file': return p ? `Write ${p}` : 'Write a file';
+    case 'edit_file': return p ? `Edit ${p}` : 'Edit a file';
+    case 'delete_file': return p ? `Delete ${p}` : 'Delete a file';
+    case 'run_command': return a.command ? `$ ${clipArg(a.command, 120)}` : 'Run a command';
+    case 'run_python': return 'Run Python code';
+    case 'publish_artifact': return a.title ? `Publish "${clipArg(a.title, 80)}"` : 'Publish an artifact';
+    case 'remember': return a.text ? `Remember: ${clipArg(a.text, 80)}` : 'Save to memory';
+    case 'propose_decision': return a.title ? `Propose a decision: ${clipArg(a.title, 80)}` : 'Propose a decision';
+    case 'plan_get': return 'Read the plan';
+    case 'plan_revise': { const n = Array.isArray(a.tasks) ? a.tasks.length : 0; return n ? `Plan ${n} task${n === 1 ? '' : 's'}` : 'Revise the plan'; }
+    case 'spawn_agent': return a.title ? `Start an agent: ${clipArg(a.title, 80)}` : 'Start an agent';
+    case 'wait_for': return 'Wait for the agents';
+    case 'get_result': return "Read an agent's result";
+    case 'message_agent': return 'Message an agent';
+    case 'cancel_agent': return 'Stop an agent';
+    case 'finish': return 'Finish';
+    default: return tool ? tool.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()) : 'Tool call';
+  }
+}
+
+/** A finished command's saved result ("exit code: N\n--- stdout ---\n…\n--- stderr ---\n…", tools/core.py run_exec) as the
+ *  output a terminal shows: stdout, then stderr. Text in any other shape is returned as it is. */
+export function execOutput(content: string): { output: string; exit: number | null } {
+  const m = /^exit code: (-?\d+)\n--- stdout ---\n([\s\S]*?)\n--- stderr ---\n([\s\S]*)$/.exec(content ?? '');
+  if (!m) return { output: content ?? '', exit: null };
+  const out = m[2].replace(/\n$/, ''), err = m[3].replace(/\n$/, '');
+  return { output: [out, err].filter(Boolean).join(out && !out.endsWith('\n') ? '\n' : ''), exit: Number(m[1]) };
+}

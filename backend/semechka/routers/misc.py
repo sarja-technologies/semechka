@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFil
 from sqlalchemy import select
 
 from .. import telemetry
-from ..deps import Ctx, current, get_db, get_state, require, audit_ctx
+from ..deps import Ctx, abegin_write, current, get_db, get_state, require, audit_ctx
 from ..models import Meta
 from ..state import AppState
 
@@ -49,6 +49,7 @@ async def save_image_asset(ctx: Ctx, file: UploadFile) -> dict:
     d = ctx.st.cfg.data_dir / "assets"
     d.mkdir(exist_ok=True, mode=0o700)
     (d / f"{aid}.{ext}").write_bytes(data)
+    await abegin_write(ctx)   # the upload is over: write the audit entry as a writer (a stale read would fail it at once)
     audit_ctx(ctx, "asset.upload", aid, {"type": mime, "bytes": len(data)})
     return {"id": f"{aid}.{ext}", "url": f"/api/assets/{aid}.{ext}"}
 

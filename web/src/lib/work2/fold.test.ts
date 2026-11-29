@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { apply, crew, emptyRun, isDone, leadId, pendingApprovals, seed, tree, OUTPUT_CAP } from './fold.ts';
 import { backoff, frames, readExecFrame, toEvent } from './frames.ts';
-import { duration, look, parseCsv, titleFrom, tokensText, viewKind } from './format.ts';
+import { duration, execOutput, look, parseCsv, titleFrom, tokensText, toolTitle, viewKind } from './format.ts';
 
 let n = 0;
 const ev = (type: string, f: Record<string, unknown> = {}) => ({ id: ++n, type, run_id: 'r1', ts: 1000 + n, ...f });
@@ -98,6 +98,80 @@ test('seed takes the snapshot: counters, tasks and agents; events still apply on
   assert.equal(f.tasks[0].status, 'succeeded'); assert.equal(f.agents.L.used_tokens_out, 5);
 });
 
+// ---- the real backend's shapes (backend/semechka/work/runner.py and runs.py, as tests/work2_devserver.py serves them) ------
+test('real shapes: a step names its reasoning and its calls; live reasoning is kept; calls get a title from their arguments', () => {
+  let f = start();
+  f = apply(f, [{ type: 'delta', agent_id: 'L', kind: 'reasoning', text: 'Three parts.' }]);
+  f = apply(f, [
+    ev('step', { agent_id: 'L', n: 2, text: 'I will split this.', has_reasoning: true, tool_calls: [{ id: 'c1', tool: 'plan_revise', status: 'approved' }] }),
+    ev('tool_call', { agent_id: 'L', tool_call_id: 'c1', tool: 'plan_revise', args: { tasks: [{}, {}, {}] }, call: { id: 'c1', tool: 'plan_revise' } }),
+    ev('step', { agent_id: 'L', n: 3, text: '', has_reasoning: true, tool_calls: [{ id: 'c2', tool: 'fetch_url' }] }),
+    ev('tool_call', { agent_id: 'L', call: { id: 'c2', tool: 'fetch_url', args: { url: 'https://www.beta-insights.net/reports/x' } } }),
+    ev('tool_result', { agent_id: 'L', tool_call_id: 'c2', tool: 'fetch_url', status: 'succeeded', summary: 'Read Beta Insights [1]', exit_code: null })
+  ]);
+  const step = f.timeline.find((i) => i.k === 'step');
+  assert.ok(step && step.k === 'step' && step.has_reasoning && step.reasoning === 'Three parts.' && step.n === 2);
+  assert.equal(f.timeline.filter((i) => i.k === 'step').length, 1, 'a step that only called a tool is not a step row');
+  assert.deepEqual(f.why.c2, { agent_id: 'L', n: 3, reasoning: undefined, has_reasoning: true });
+  assert.equal(f.tools.c1.title, 'Plan 3 tasks');
+  assert.equal(f.tools.c2.title, 'Read beta-insights.net/reports/x');
+  assert.equal(f.tools.c2.summary, 'Read Beta Insights [1]');
+});
+
+test('real shapes: budget totals are under run; the flat counters are the agent own', () => {
+  let f = start();
+  f = apply(f, [ev('budget', { agent_id: 'A', run: { tokens: 540, tool_calls: 25, agents: 4, budget: { tokens: 2000000 } }, used_tokens_in: 20, used_tokens_out: 7, used_tool_calls: 2 })]);
+  assert.equal(f.agents.A.used_tokens_in, 20); assert.equal(f.agents.A.used_tool_calls, 2);
+  assert.equal(f.run.used_tokens_in, undefined, 'an agent counter never lands on the run');
+  assert.equal(f.run.budget?.tokens, 2000000);
+});
+
+test('real shapes: the run total is the sum of the agents, not the jumping run.tokens of the event', () => {
+  let f = start();
+  // measured on a real run: the events' run.tokens went 27, 8246, 4204 while the agents had 27, 54 and 27
+  f = apply(f, [ev('budget', { agent_id: 'L', run: { tokens: 27 }, used_tokens_in: 20, used_tokens_out: 7, used_tool_calls: 0 }),
+    ev('budget', { agent_id: 'L', run: { tokens: 8246 }, used_tokens_in: 40, used_tokens_out: 14, used_tool_calls: 1 }),
+    ev('budget', { agent_id: 'R', run: { tokens: 4204 }, used_tokens_in: 20, used_tokens_out: 7, used_tool_calls: 0 })]);
+  assert.equal(f.run.used_tokens, 81); assert.equal(f.run.used_tool_calls, 1);
+  assert.equal(f.run.used_agents, 4, 'the lead and two researchers of start(), and R');
+  // a seeded total from the record is never lowered by a partial view of the agents
+  f = seed(f, { id: 'r1', conversation_id: 'c', status: 'running', used_tokens_in: 300, used_tokens_out: 100 } as any);
+  f = apply(f, [ev('budget', { agent_id: 'R', run: { tokens: 216 }, used_tokens_in: 40, used_tokens_out: 14 })]);
+  assert.equal(f.run.used_tokens, 400);
+});
+
+test('real shapes: a snapshot lists waiting approvals (approval_reason); the replayed request places it in the timeline once', () => {
+  let f = seed(emptyRun('r1'), { id: 'r1', conversation_id: 'c', status: 'running', used_tokens_in: 3, used_tokens_out: 4,
+    agents: [{ id: 'L', role: 'lead', status: 'waiting_approval', used: { tokens_in: 3, tokens_out: 4 } } as any],
+    approvals: [{ id: 'x1', agent_id: 'L', tool: 'run_command', args: { command: 'python3 chart.py' }, effect: 'exec', risk: '', status: 'awaiting_approval', approval_reason: 'Runs a command in the project container (no network)' }] });
+  assert.equal(f.run.used_tokens, 7); assert.equal(f.agents.L.used_tokens_in, 3);
+  assert.equal(pendingApprovals(f).length, 1);
+  assert.equal(f.approvals.x1.reason, 'Runs a command in the project container (no network)');
+  assert.equal(f.approvals.x1.title, '$ python3 chart.py');
+  f = apply(f, [ev('approval_request', { agent_id: 'L', tool_call_id: 'x1', tool: 'run_command', effect: 'exec', risk: '', reason: 'Runs a command in the project container (no network)', args: { command: 'python3 chart.py' } })]);
+  f = apply(f, [ev('approval_request', { agent_id: 'L', tool_call_id: 'x1', tool: 'run_command', args: { command: 'python3 chart.py' } })]);
+  assert.equal(f.timeline.filter((i) => i.k === 'approval').length, 1);
+  f = apply(f, [ev('approval_resolved', { tool_call_id: 'x1', decision: 'approve' })]);
+  assert.equal(pendingApprovals(f).length, 0);
+});
+
+test('real shapes: browser updates name the session by browser_id and session; the listed state is kept', () => {
+  let f = start();
+  f = apply(f, [ev('browser_update', { agent_id: 'B', browser_id: 'b1', url: 'https://g.eu/', title: 'G', session: { id: 'b1', agent_id: 'B', url: 'https://g.eu/', title: 'G', updated_at: 5 }, action: { action: 'goto', url: 'https://g.eu/' }, screenshot: false }),
+    ev('browser_update', { agent_id: 'B', browser_id: 'b1', session: { id: 'b1', url: 'https://g.eu/', state: 'closed' }, action: { action: 'screenshot' }, screenshot: true })]);
+  assert.equal(f.browser.b1.actions[0].text, 'Opened https://g.eu/'); assert.equal(f.browser.b1.shot, 1); assert.equal(f.browser.b1.state, 'closed');
+});
+
+test('tool titles and saved command output', () => {
+  assert.equal(toolTitle('web_search', { q: 'heat pumps' }), 'Search the web for "heat pumps"');
+  assert.equal(toolTitle('write_file', { path: 'notes/a.md', content: 'x' }), 'Write notes/a.md');
+  assert.equal(toolTitle('run_command', { command: 'python3 chart.py' }), '$ python3 chart.py');
+  assert.equal(toolTitle('some_new_tool', {}), 'Some new tool');
+  assert.deepEqual(execOutput('exit code: 0\n--- stdout ---\npython ran chart.py\n\n--- stderr ---\n'), { output: 'python ran chart.py', exit: 0 });
+  assert.deepEqual(execOutput('exit code: 127\n--- stdout ---\n\n--- stderr ---\nsh: 1: nope: not found\n'), { output: 'sh: 1: nope: not found', exit: 127 });
+  assert.deepEqual(execOutput('a\nb'), { output: 'a\nb', exit: null });
+});
+
 test('unknown event types are skipped (forward compatible)', () => {
   const f = start();
   const g = apply(f, [{ id: 50, type: 'something_new', x: 1 }]);
@@ -150,4 +224,15 @@ test('a title is cut at a word with an ellipsis, never mid-word', () => {
   assert.equal(titleFrom('Short request\nmore'), 'Short request');
   const t = titleFrom('What are the 2026 heat pump subsidies in Finland, Sweden and Norway, and which market is easiest to sell into?');
   assert.ok(t.length <= 80); assert.ok(t.endsWith('…')); assert.equal(t, 'What are the 2026 heat pump subsidies in Finland, Sweden and Norway, and which…');
+});
+
+test('real shapes: replaying a finished run never makes it look running again', () => {
+  let f = seed(emptyRun('r1'), { id: 'r1', conversation_id: 'c', status: 'succeeded', last_event_id: 50 } as any);
+  f = apply(f, [{ id: 2, type: 'run_status', run_id: 'r1', status: 'running' }, { id: 3, type: 'agent_started', run_id: 'r1', agent_id: 'L' },
+    { id: 4, type: 'agent_started', run_id: 'r1', agent_id: 'A', parent_agent_id: 'L' }]);
+  assert.equal(f.run.status, 'succeeded');
+  assert.ok(isDone(f));
+  // a newer event than the snapshot still applies (a run can only end once, but the rule is about order, not values)
+  f = apply(f, [{ id: 60, type: 'run_status', run_id: 'r1', status: 'running' }]);
+  assert.equal(f.run.status, 'running');
 });

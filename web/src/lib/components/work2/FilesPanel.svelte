@@ -87,7 +87,7 @@
     <div class="vh">
       <button class="btn ghost sm" onclick={() => (panel.file = null)} aria-label="Back to the files"><Icon name="chevleft" size={14} /> Files</button>
       <span class="path" title={sel}>{sel}</span>
-      <a class="btn ghost icon sm" href={W.wsFileUrl(owner, sel, true)} download={baseName(sel)} aria-label={`Download ${baseName(sel)}`} title="Download"><Icon name="download" size={15} /></a>
+      <a class="btn ghost icon sm" href={W.wsFileUrl(owner, sel)} download={baseName(sel)} aria-label={`Download ${baseName(sel)}`} title="Download"><Icon name="download" size={15} /></a>
       <button class="btn ghost icon sm" onclick={() => (confirm = sel)} aria-label={`Delete ${baseName(sel)}`} title="Delete"><Icon name="trash" size={15} /></button>
     </div>
     {#if selEntry?.mtime}<p class="tiny muted meta">Changed {when(selEntry.mtime)}{selEntry.size != null ? `, ${bytes(selEntry.size)}` : ''}</p>{/if}

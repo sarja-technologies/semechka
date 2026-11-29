@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import re
 import time
 
@@ -53,6 +54,10 @@ async def sync_models(session_factory, st, backend_id: str) -> dict:
                 s.commit()
         raise
     with session_factory() as s:
+        # This transaction writes the catalogue: take the write lock before the first read, on a worker thread (see
+        # deps.abegin_write). Read first and written later, it failed at once with "database is locked" whenever another
+        # request committed in between (seen in the first-run wizard's /api/setup/complete).
+        await asyncio.to_thread(st.db.upgrade, s)
         b = s.get(Backend, backend_id)
         b.options = {**(b.options or {}), "version": health.get("version"), "last_seen": time.time()}
         existing = {m.real_id: m for m in s.execute(select(Model).where(Model.backend_id == backend_id)).scalars()}

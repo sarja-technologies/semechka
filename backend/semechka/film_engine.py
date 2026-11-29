@@ -1014,6 +1014,13 @@ async def tick_once(st) -> int:
     dispatched = 0
     bg_tasks: list[asyncio.Task] = []
 
+    # No active film (the usual case): no write transaction. The write below waits for the database's write gate on the
+    # event loop, and a request handler that holds the gate needs the event loop to finish; an idle tick that queued for it
+    # stalled the whole server until the gate timed out (30 s), every 2.5 s tick while Work was busy.
+    with st.db.session() as s:
+        if s.execute(select(FilmProduction.id).where(FilmProduction.status.in_(ACTIVE_FILM_STATUSES)).limit(1)).first() is None:
+            return 0
+
     with st.db.session(write=True) as s:
         films = list(
             s.execute(

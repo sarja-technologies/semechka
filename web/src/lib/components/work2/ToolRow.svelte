@@ -4,10 +4,13 @@
   import Icon from '$lib/components/Icon.svelte';
   import DiffView from '$lib/components/workmode/DiffView.svelte';
   import StatusMark from './StatusMark.svelte';
+  import StepReasoning from './StepReasoning.svelte';
   import { toolResult, errMsg } from '$lib/work2/client';
-  import { duration } from '$lib/work2/format';
-  import type { ToolView } from '$lib/work2/fold';
-  let { t, who = '', onterminal }: { t: ToolView; who?: string; onterminal?: () => void } = $props();
+  import { duration, execOutput, MAIN_ARG } from '$lib/work2/format';
+  import type { RunFold, ToolView } from '$lib/work2/fold';
+  import type { ConvView } from '$lib/work2/conv.svelte';
+  let { t, who = '', onterminal, view, rid, why }:
+    { t: ToolView; who?: string; onterminal?: () => void; view?: ConvView; rid?: string; why?: RunFold['why'][string] } = $props();
 
   let open = $state(false);
   const running = $derived(t.status === 'running' || t.status === 'approved');
@@ -22,7 +25,10 @@
     return 'file';
   }
   const isExec = $derived(icon === 'terminal');
-  const args = $derived(t.args && typeof t.args === 'object' ? Object.entries(t.args).filter(([, v]) => v !== undefined && v !== null && v !== '') : []);
+  // the argument the title already shows is not listed again (a command, a path, a URL)
+  const args = $derived(t.args && typeof t.args === 'object' ? Object.entries(t.args).filter(([k, v]) => v !== undefined && v !== null && v !== '' && !(k === MAIN_ARG[t.tool] && t.title.length < 120)) : []);
+  // a finished call reads as what it did (the server's summary); a running one as what it is doing
+  const label = $derived(!running && t.summary ? t.summary : t.title || t.tool);
   const argText = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v, null, 2));
 
   let full = $state<string | null>(null), loading = $state(false), loadErr = $state('');
@@ -30,7 +36,7 @@
     open = !open;
     if (open && !t.output && full === null && !running && !['denied', 'cancelled', 'awaiting_approval'].includes(t.status)) {
       loading = true; loadErr = '';
-      try { const r = await toolResult(t.id); full = r.output ?? r.content ?? r.summary ?? ''; } catch (e) { loadErr = errMsg(e); full = ''; } finally { loading = false; }
+      try { const r = await toolResult(t.id); const c = r.output ?? r.content ?? ''; full = isExec ? execOutput(c).output : c; } catch (e) { loadErr = errMsg(e); full = ''; } finally { loading = false; }
     }
   }
   const output = $derived(t.output || full || '');
@@ -38,18 +44,19 @@
   $effect(() => { void output; if (pre && running) pre.scrollTop = pre.scrollHeight; });
 </script>
 
-<div class="tr" class:open data-tool={t.tool} data-status={t.status}>
+<div class="tr" class:open data-tool={t.tool} data-status={t.status} data-call={t.id}>
   <button type="button" class="line" aria-expanded={open} onclick={toggle}>
     <span class="chev" class:shut={!open} aria-hidden="true"><Icon name="chevdown" size={12} /></span>
     <span class="ic" aria-hidden="true"><Icon name={icon} size={14} /></span>
-    <span class="ttl" title={t.title}>{t.title || t.tool}</span>
+    <span class="ttl" title={label}>{label}</span>
     {#if who}<span class="who">{who}</span>{/if}
     {#if t.seconds != null && !running}<span class="sec">{duration(t.seconds * 1000)}</span>{/if}
     <StatusMark status={t.status} bare={t.status === 'succeeded'} />
   </button>
   {#if open}
     <div class="body">
-      {#if t.summary && t.summary !== t.title}<p class="sum">{t.summary}</p>{/if}
+      {#if t.summary && label !== t.title}<p class="sum">{t.title}</p>{/if}
+      {#if why?.has_reasoning && view && rid}<StepReasoning {view} {rid} aid={why.agent_id} n={why.n} text={why.reasoning ?? ''} />{/if}
       {#if args.length}
         <dl class="args">{#each args as [k, v] (k)}<dt>{k}</dt><dd><pre>{argText(v)}</pre></dd>{/each}</dl>
       {/if}

@@ -1,16 +1,28 @@
 <script lang="ts">
   // What the agents produced: reports, documents, charts, code and data. A report or document is rendered, an HTML page or
-  // chart is shown in a sandboxed frame (the server's preview, scripts only for artifacts marked interactive), a picture as
-  // itself; everything downloads.
+  // chart is shown in a sandboxed frame without scripts (the server's preview, itself served with a CSP sandbox), a picture
+  // from the preview too; a PDF has no preview here. Everything downloads (the content URL is always an attachment).
   import Icon from '$lib/components/Icon.svelte';
   import Markdown from '$lib/components/Markdown.svelte';
-  import { artifactContentUrl, artifactPreviewUrl } from '$lib/work2/client';
+  import { artifact as loadArtifact, artifactContentUrl, artifactPreviewUrl } from '$lib/work2/client';
   import { bytes, day } from '$lib/work2/format';
   import { panel, showTab } from '$lib/work2/panel.svelte';
   import type { ArtifactRec } from '$lib/work2/types';
 
   let { artifacts }: { artifacts: ArtifactRec[] } = $props();
-  const sel = $derived(artifacts.find((a) => a.id === panel.artifact) ?? null);
+  // an artifact_added event names the artifact (id, title, kind) but not its type or size: those come from GET /artifacts/{id}
+  let meta = $state<Record<string, ArtifactRec>>({});
+  const asked = new Set<string>();
+  $effect(() => {
+    for (const a of artifacts) {
+      if (a.mime || asked.has(a.id)) continue;
+      asked.add(a.id);
+      loadArtifact(a.id).then((r) => { meta[a.id] = r; }).catch(() => { /* listed with what the event said */ });
+    }
+  });
+  const full = (a: ArtifactRec): ArtifactRec => ({ ...a, ...(meta[a.id] ?? {}) });
+  const list = $derived(artifacts.map(full));
+  const sel = $derived(list.find((a) => a.id === panel.artifact) ?? null);
   const KIND: Record<string, string> = { report: 'Report', document: 'Document', chart: 'Chart', code: 'Code', data: 'Data', html: 'Web page', image: 'Picture', other: 'File' };
   type Show = 'frame' | 'markdown' | 'text' | 'image' | 'pdf' | 'none';
   function how(a: ArtifactRec): Show {
@@ -28,6 +40,7 @@
     if (!a) return;
     const h = how(a);
     if (h !== 'markdown' && h !== 'text') return;
+    if (!a.mime && !meta[a.id] && a.kind !== 'report' && a.kind !== 'document') return;   // wait for the type
     if (body?.for === a.id) return;
     body = { for: a.id, text: '', error: '', cut: false };
     fetch(artifactContentUrl(a.id), { credentials: 'same-origin' }).then(async (r) => {
@@ -45,13 +58,13 @@
       <button class="btn ghost sm" onclick={() => (panel.artifact = null)} aria-label="Back to the artifacts"><Icon name="chevleft" size={14} /> Artifacts</button>
       <span class="ttl" title={sel.title}>{sel.title}</span>
       {#if sel.workspace_path}<button class="btn ghost icon sm" onclick={() => showTab('files', { file: sel.workspace_path, artifact: null })} aria-label="Show in Files" title="Show in Files"><Icon name="folder" size={15} /></button>{/if}
-      <a class="btn ghost icon sm" href={artifactContentUrl(sel.id, true)} download aria-label={`Download ${sel.title}`} title="Download"><Icon name="download" size={15} /></a>
+      <a class="btn ghost icon sm" href={artifactContentUrl(sel.id)} download aria-label={`Download ${sel.title}`} title="Download"><Icon name="download" size={15} /></a>
     </div>
     <div class="view" data-testid="artifact-preview">
       {#if h === 'frame'}
-        <iframe src={artifactPreviewUrl(sel.id)} sandbox={sel.interactive ? 'allow-scripts' : ''} title={`Preview of ${sel.title}`} referrerpolicy="no-referrer"></iframe>
-      {:else if h === 'image'}<div class="img"><img src={artifactContentUrl(sel.id)} alt={sel.title} /></div>
-      {:else if h === 'pdf'}<iframe src={artifactContentUrl(sel.id)} title={`PDF ${sel.title}`}></iframe>
+        <iframe src={artifactPreviewUrl(sel.id)} sandbox="" title={`Preview of ${sel.title}`} referrerpolicy="no-referrer"></iframe>
+      {:else if h === 'image'}<div class="img"><img src={artifactPreviewUrl(sel.id)} alt={sel.title} /></div>
+      {:else if h === 'pdf'}<p class="small muted pad">PDF files have no preview here. Download it to open it.</p>
       {:else if h === 'none'}<p class="small muted pad">There is no preview for this kind of file. Download it to open it.</p>
       {:else if body?.for === sel.id}
         {#if body.error}<div class="notice bad small pad" role="alert"><div>{body.error}</div></div>
@@ -61,17 +74,17 @@
         {#if body.cut}<p class="tiny muted pad">Showing the first 1 MB. Download it for the rest.</p>{/if}
       {/if}
     </div>
-  {:else if !artifacts.length}
+  {:else if !list.length}
     <p class="small muted pad">Reports, documents, charts and data the agents produce appear here to preview and download.</p>
   {:else}
     <ul class="list">
-      {#each artifacts as a (a.id)}
+      {#each list as a (a.id)}
         <li>
           <button class="row" onclick={() => (panel.artifact = a.id)}>
             <Icon name={a.kind === 'chart' ? 'usage' : a.kind === 'code' ? 'code' : a.kind === 'image' ? 'image' : 'file'} size={16} />
             <span class="tx"><span class="nm">{a.title}</span><span class="tiny muted">{KIND[a.kind] ?? KIND.other}{a.size != null ? `, ${bytes(a.size)}` : ''}{a.created_at ? `, ${day(a.created_at)}` : ''}</span></span>
           </button>
-          <a class="btn ghost icon sm" href={artifactContentUrl(a.id, true)} download aria-label={`Download ${a.title}`} title="Download"><Icon name="download" size={15} /></a>
+          <a class="btn ghost icon sm" href={artifactContentUrl(a.id)} download aria-label={`Download ${a.title}`} title="Download"><Icon name="download" size={15} /></a>
         </li>
       {/each}
     </ul>

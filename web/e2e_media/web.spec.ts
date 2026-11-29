@@ -79,24 +79,25 @@ test('2 old addresses land where the function lives now; ?op= opens the composer
   await expect(page).toHaveURL(/\/chat/);
 });
 
-test('3 one conversation, one composer: Chat, Picture and Video in the same composer, a Chat | Work switch above it', async ({ page }) => {
+test('3 one conversation, one composer: Chat, Picture and Video in the same composer, no Chat | Work switch', async ({ page }) => {
   await page.goto('/chat?new=' + Date.now());
   await expect(page.getByLabel('Message', { exact: true })).toHaveCount(1);
   const what = page.getByRole('radiogroup', { name: 'What to make' });
   await expect(what.getByRole('radio')).toHaveText([/Text/, /Picture/, /Video/]);
   await expect(page.getByRole('button', { name: 'Add pictures, videos or files' })).toBeVisible();
-  const sw = page.getByRole('radiogroup', { name: 'Mode of this conversation' });
-  await expect(sw.getByRole('radio', { name: 'Chat' })).toHaveAttribute('aria-checked', 'true');
+  // 0.22.0: Work is its own page in the navigation, not a switch above the composer
+  await expect(page.getByRole('radiogroup', { name: 'Mode of this conversation' })).toHaveCount(0);
   await shot(page, '03-chat');
 });
 
-test('4 Work with no Work API on the server says so plainly, never a fake agent; Chat comes back unchanged (this server really has no /api/work/goose)', async ({ page }) => {
-  await page.goto('/chat?new=' + Date.now());
-  await page.getByRole('radio', { name: 'Work' }).click();
-  await expect(page.getByTestId('work-unavailable')).toContainText(/Work Mode is (not available on this server|turned off by your administrator)/);   // 404 from an older server, 'disabled' from this one
-  await expect(page.getByLabel('Message to the agent')).toHaveCount(0);
+test('4 Work switched off on the server says so plainly, never a fake agent; Chat comes back unchanged', async ({ page }) => {
+  // 0.22.0: Work is its own page (/work); this server has it switched off, and the page gives the server's reason
+  await page.goto('/work');
+  await expect(page.getByRole('heading', { name: 'Work is not available' })).toBeVisible();
+  await expect(page.getByText(/turned off by your administrator|not switched on for this server|no access to Work/)).toBeVisible();
+  await expect(page.getByRole('textbox')).toHaveCount(0);
   await shot(page, '04-work-unavailable');
-  await page.getByRole('radio', { name: 'Chat' }).click();
+  await page.getByRole('link', { name: 'Go to Chat' }).click();
   await expect(page.getByLabel('Message', { exact: true })).toBeVisible();
 });
 
@@ -382,7 +383,8 @@ async function savedConversation(page: Page) {
   return c.id as string;
 }
 
-test('14 [REPLAY of real Goose events] a real repository-fixing run: 14 questions answered (one denied), real tool names and output, the real file change', async ({ page }) => {
+// ---- work2:web ---- Work Mode left Chat in 0.22.0 (WorkPane is no longer mounted; Work is /work, covered by e2e_work2/); kept for the record
+test.skip('14 [REPLAY of real Goose events] a real repository-fixing run: 14 questions answered (one denied), real tool names and output, the real file change', async ({ page }) => {
   await replay(page, recorded('events-repo'));
   const id = await savedConversation(page);
   await page.goto(`/chat/${id}`);
@@ -399,7 +401,8 @@ test('14 [REPLAY of real Goose events] a real repository-fixing run: 14 question
   expect(await serious(page)).toEqual([]);
 });
 
-test('15 [REPLAY of real Goose events] a real cancelled turn reads as stopped', async ({ page }) => {
+// ---- work2:web ---- Work Mode left Chat in 0.22.0 (WorkPane is no longer mounted; Work is /work, covered by e2e_work2/); kept for the record
+test.skip('15 [REPLAY of real Goose events] a real cancelled turn reads as stopped', async ({ page }) => {
   await replay(page, recorded('events-cancel'));
   const id = await savedConversation(page);
   await page.goto(`/chat/${id}`);

@@ -140,9 +140,9 @@ Event and record shapes (PLAN 5.1 and the web client):
 
 Test doubles: the scripted fake router now gives every tool call a unique id (it reused `call_0` on every turn).
 
-## Web client vs backend: remaining differences (for the web workstream; web/ was not edited)
+## Web client vs backend: differences (all resolved on `work2/webint`)
 
-Checked against `web/src/lib/work2/{client,types,fold,sse,frames}.ts` and the open questions in `web.md`. Answers first:
+The web workstream's first client was written against its own mock. Answers to its open questions:
 
 - Event payloads are flat. `toEvent` needs no `payload` unwrapping, but it does no harm.
 - Deltas carry no `offset`. They are ephemeral and are sent only to streams that focus the agent
@@ -154,31 +154,59 @@ Checked against `web/src/lib/work2/{client,types,fold,sse,frames}.ts` and the op
 - A finished run's stream ends with `: end`. A queued message gets its own run when the current one ends; the old run's
   stream carries a `notice` with `kind: follow_up` and `next_run_id`, so the client can switch at once instead of polling.
 
-Differences the web should change:
+The differences this section used to list, and the ones the real backend showed once the browser suite ran against it
+(workstream integration-web, branch `work2/webint`). Each is fixed in the web unless it says otherwise.
 
-1. `browserSessions()` reads `items(..., 'sessions')`; the server returns a bare list, which `items` accepts. Rows also have
-   `state` (`open` / `closed` / `lost`). The fold's `browser_update` should read `ev.browser_id` or `ev.session.id`. It
-   already does, but `ev.id` is the event id and must never be used as the session id.
-2. `budget` events: the run's totals are under `ev.run` (`tokens`, `tool_calls`, `agents`, `budget`). The flat counters are
-   the agent's. The fold assigns the flat ones to the agent, which is right, but never updates the run counters from
-   events (they come from `seed` only).
-3. Workspace files are always served as `application/octet-stream` with `Content-Disposition: attachment`. This is
-   deliberate: agent-written HTML or SVG must never render on the Semechka origin. Consequences:
-   - `FileViewer`'s PDF `<iframe src={wsFileUrl}>` downloads instead of showing the PDF;
-   - `<img src={wsFileUrl}>` relies on image sniffing (unverified in a browser);
-   - `wsFileUrl(..., download)` passes `download=1`, which the server ignores.
+| # | The real backend | Fix |
+|---|---|---|
+| 1 | Browser sessions are a bare list with `state`; `ev.id` is the event id. | `BrowserPanel` reads the list and `state`; the fold takes the session from `session.id` / `browser_id` / `session_id`, never `ev.id`. |
+| 2 | `budget`: run totals under `ev.run`, flat counters are the agent's. While several agents work, `run.tokens` jumps (27, 8246, 4204, ... then the true total); see the open engine bugs. | The fold keeps the agents' own counters and shows the run total as their sum (never lowered); `run.budget` is still taken from the event. Test: `fold.test.ts` "the run total is the sum of the agents". |
+| 3 | Workspace files are `application/octet-stream` attachments; `download=1` is ignored. | Previews are fetched and shown from a typed `Blob` URL (`client.ts`); the download link is the plain file URL. |
+| 4 | Artifact content is an attachment under `CSP: sandbox`; `/preview` serves raster, SVG, text and HTML; PDF answers 415; interactive HTML only for `kind == 'html'`. | `ArtifactsPanel` previews through `/preview` in a `sandbox=""` iframe or `<img>`; no preview means a download only. The interactive mode is not offered. |
+| 5 | `GET /runs/{rid}`: `pending_approvals` is a count, `approvals` the waiting calls with `approval_reason`. | The fold seeds approvals from `approvals` and reads `approval_reason`; a replayed request does not duplicate the card. |
+| 6 | `Status` has `exec.{configured, reachable, capabilities, capacity, problems}`, `models_ready`, `orchestrator`, `tools_unavailable`. | Typed in `types.ts`. |
+| 7 | No endpoint lists a person's past workspace commands. | Unchanged: the Terminal shows the agents' commands (from the run) and this page's own; it says so. |
+| 8 | `step` carries `has_reasoning`, not the text; the text is in the agent transcript. | `StepReasoning.svelte`: a small "Reasoning" disclosure that loads the transcript on first open. The live step streams it from `delta` frames. |
+| 9 | `tool_call` has no title; `tool_result` has a `summary`. | `format.ts` `toolTitle()` names each call from its tool and arguments ("Searched the web for ..."); the row shows the summary. |
+| 10 | `GET /profiles` (the list) leaves out `model_prefs`, so the composer showed "Server default model" and no tool-calling notes. | Backend: `work_v2_profiles.list_profiles` adds `model_prefs` to each row. |
+| 11 | A queued message is filed under the current run (`notice kind=message_received, delivery=queue`); a stopped run says `queue_dropped`. | The conversation keeps the queued message under its run: "Queued: starts when the current run ends", or after a stop "Not started: the run it was queued behind was stopped". |
+| 12 | A finished run's event replay starts with its old `run_status: running`. | The fold ignores a status older than the snapshot's `last_event_id` once the run is final. Before, a finished run looked running for a moment and re-opened the panel the person had closed. |
+| 13 | `GET /status` answered 403 while Work was switched off, for every person who holds `mode.work`. The app asks it on every page load, so every page logged a failed request (main e2e `admin.spec.ts:24` failed on it). | Backend: `/status` runs the gate itself and answers `{enabled: false, code, message}` when Work is switched off; without `mode.work` it is still 403. `gate.svelte.ts` shows that message. Test: `tests/test_work2_status_gate.py`. |
+| 14 | The profile form compared bound values that Svelte writes back (`false`, `undefined`, `''`), so "Save changes" showed on load. | The page compares a normalised snapshot. |
 
-   Use `fetch` and a typed `Blob` URL for previews.
-4. Artifacts: `/artifacts/{aid}/content` is always an attachment under `CSP: sandbox`, so `ArtifactsPanel`'s `<img>` and
-   PDF `<iframe>` on the content URL should use `/artifacts/{aid}/preview`. Raster images, SVG, text and HTML have a
-   preview; PDF has none (415). Interactive HTML needs `/preview?interactive=1` and `kind == 'html'`. `artifactPreviewUrl()`
-   never adds it, and `ArtifactRec.interactive` is not sent (derive it from `kind`).
-5. `RunRec.pending_approvals` is a count and `approvals` the waiting calls (`call_out` records:
-   `id, tool, args, effect, risk, approval_reason, agent_id`). `ApprovalView.reason` should read `approval_reason` when it
-   seeds from `GET /runs/{rid}`.
-6. `Status.exec` also carries `configured`, `reachable`, `capabilities`, `capacity` and `problems`. `Status` also has
-   `models_ready`, `orchestrator` and `tools_unavailable` (engine additions).
-7. Terminal history: there is still no endpoint that lists a person's own past workspace commands (unchanged from `web.md`).
+## Backend fixes made while integrating the web
+
+- **Write-gate deadlock (shared code, `film_engine.py`, `media_queue.py`).** `film_engine.tick_once` (every 2.5 s) and
+  `media_queue.dispatch_once` (every ~3 s) opened a write session on the event loop thread even with nothing to do. A
+  request's `get_db` write session takes the gate in a worker thread, but its teardown needs the event loop. When a pump
+  waited on the gate on the loop, the request could not finish: the server froze for 30 s and the pumps logged
+  "database is locked (write queue timed out)". A lock-tracing wrapper showed the gate holder was a request's `get_db`
+  session while the loop thread was blocked at `film_engine.py` `tick_once`. Both pumps now read first and only take the
+  gate when there is work. The pattern is unchanged when films are active or media jobs are queued (see Not verified).
+  Before: 30 to 60 s stalls and failed fixtures in the Work browser suite, and "pump tick failed" / "media pump failed" /
+  "job pump iteration failed" lines in the 0.21.0 main e2e log. After: none in four runs.
+- **Two read-then-write transactions in shared code (`backends_svc.sync_models`, `routers/misc.save_image_asset`).** Both
+  read in a deferred transaction and then wrote (the upload after awaiting the file). SQLite fails such a write at once with "database is
+  locked" (the busy timeout does not apply) when another connection committed in between. In the main e2e suite this failed
+  the first-run wizard's `/api/setup/complete` once (`wizard.spec.ts`), and once a branding logo upload's audit entry
+  (`admin.spec.ts:215`, and then `smoke.spec.ts:4`, which saw the brand name that test never reverted). Both now take the write
+  lock first, on a worker thread, as `deps.abegin_write` does; neither waits for it on the event loop.
+- **Dev server for the browser suite.** `tests/work2_devserver.py --script web` runs `tests/work2_webscript.py`: the
+  scripted run above, written so every screen has real content (a run in Ask mode with two approvals, files, a terminal
+  command, a browser session, a chart and a report artifact). `--speed` scales it.
+  `fake_work2_router.py` streams reasoning, a sentence before tool calls, and words at `word_delay`. `fake_workhost.py`
+  keeps real modification times (it used to say 1970).
+
+## Open engine bugs (for the engine owner; engine files were not edited here)
+
+1. **Stop right after Resume leaves the run stuck.** `POST /runs/{rid}/cancel` within about 100 ms of `/resume` leaves the
+   lead `queued` and the run `cancelling` for good. Reproduced over HTTP: a message, queue another, pause, wait for
+   paused, resume, cancel 0.1 s later. The browser test waits for the agents to leave Paused before it stops.
+2. **`budget.run.tokens` jumps while agents run in parallel** (`runner.py` around line 818 reads in-memory run counters).
+   The finished record is right: it equals the sum of the agents. The web shows the sum, so the screen is right either way.
+3. **The compiled report's "Sources" section renders as one paragraph** (`tools/research.py` `compile_report`: the
+   bibliography lines are joined with a single newline and have no list marker, so Markdown runs them together; visible in
+   `docs/work2/screenshots/integration/artifact-report-*.png`). Joining with a blank line, or `- [n] ...`, fixes it.
 
 ## The real-backend dev server (for the web end-to-end tests)
 
@@ -190,7 +218,7 @@ Start it on Aurora, from `backend/`:
 
 ```
 PATH=$HOME/ffstatic:$PATH PYTHONPATH=. ~/work/semechka-h3refs/.venv/bin/python -m tests.work2_devserver \
-    --port 8931 --data /mnt/storage/semechka-work-dev/<you>/devdata [--web-dir ../web/build] [--speed 1.0]
+    --port 8931 --data /mnt/storage/semechka-work-dev/<you>/devdata [--web-dir ../web/build] [--speed 1.0] [--script research|web]
 ```
 
 - It prints `PORT <n>`, then `CREDENTIALS <path>`, once it is listening. `<path>` is `<data>/devserver-credentials.json`,
@@ -211,6 +239,9 @@ PATH=$HOME/ffstatic:$PATH PYTHONPATH=. ~/work/semechka-h3refs/.venv/bin/python -
 
   `[[research]]` runs the variant where the lead starts two subagents with `spawn_agent` instead.
 
+  `--script web` runs `tests/work2_webscript.py` instead (the browser suite's run; see "Backend fixes made while integrating
+  the web").
+
 ## Evidence (Aurora, 2026-11-30, tree at the commits of this workstream)
 
 - `tests/test_work2_integration.py` + `tests/test_work2_devserver.py`: 14 passed. With all `tests/test_work2_*.py` and
@@ -230,13 +261,87 @@ PATH=$HOME/ffstatic:$PATH PYTHONPATH=. ~/work/semechka-h3refs/.venv/bin/python -
   401 without a session, and an unknown `/api/work/v2/...` path answers 404.
 - Python 3.12 byte-compile of all 190 files under `backend/semechka` plus the new test files: 0 failures.
 
+## Evidence: the web against the real backend (workstream integration-web, Aurora, 2026-11-30)
+
+Branch `work2/webint` (from `feature/work-overhaul` at 5b250b2). The 0.21.0 baseline is commit 09913e1, run in its own
+directory on the same machine.
+
+| Check | `work2/webint` | 0.21.0 |
+|---|---|---|
+| `svelte-check` | 0 errors, 0 warnings | |
+| `npm test` (unit) | 141/141 | |
+| `vite build` | OK | |
+| `scripts/design-lint.sh` | rc 1, the same findings as 0.21.0 | rc 1 |
+| Work browser suite, real backend (`playwright.work2-real.config.ts`, 22 tests) | 22/22 (7.5 min); no "write queue timed out" | (it ran against a mock) |
+| Backend: `test_work2_status_gate`, `test_work2_engine`, `test_work2_devserver`, `test_work2_integration`, `test_film_orchestrator`, `test_video_queue` | 51 passed, 1 failed: baseline #1 (`test_vertical_slice_30s_film...`, ffmpeg "before EOF"; fails the same on 0.21.0) | |
+| Main e2e (`playwright.config.ts`) | MAINRESULT | 58 passed, 2 failed (`admin.spec.ts:95`, `auth.spec.ts:9`), 21 did not run |
+| Media e2e (`playwright.media.config.ts`) | MEDIARESULT | 117 passed, 9 failed, 73 did not run |
+
+Chat regressions the overhaul caused, and what was done:
+
+- `admin.spec.ts:24` ("every administration page loads ... no errors"): every page logged the 403 of `GET /api/work/v2/status`.
+  Fixed in the backend (difference 13 above).
+- `e2e_media/unified.spec.ts` tests 1, 3, 4 and 9 and `e2e_media/web.spec.ts` tests 3, 4, 14 and 15 drove the Chat | Work
+  switch that 0.22.0 removed (commit 844b7c4; `WorkPane` is no longer mounted). Tests 1, 4 and 9 and web 3 now check that
+  Chat has no such switch and keep the rest of their checks. Web 4 now opens `/work` and expects the server's reason and the
+  way back to Chat. Unified 3 and web 14 and 15 are skipped with a note, as the web workstream did for web 11: they test
+  Work inside Chat. `e2e_media/staging/unified.spec.ts` test 1 is updated the same way (staging only; not run here).
+- `e2e/wizard.spec.ts` (1 failure in 7 runs) and `admin.spec.ts:215` with `smoke.spec.ts:4` (1 in 3): "database is locked"
+  from a read-then-write transaction. The code is unchanged since 0.21.0; fixed anyway (see "Backend fixes").
+- Tests that fail at 0.21.0 too, and fail the same: `media.spec.ts:33`, `chat-attachments.spec.ts:65`, `h3-refs.spec.ts:65`,
+  `resolution-screens.spec.ts:32`, `unified.spec.ts` "a picture and a video are made from the same composer",
+  `video-settings.spec.ts:28`, `web.spec.ts` 7 "Videos: the length is seconds only" and 8 "Experiments lists every advanced
+  tool" (checked on the 0.21.0 tree), `zz-oj-studio.spec.ts:165`. The suites run their files in serial mode, so a failure
+  hides the tests after it. The two changed files were also run without their 0.21.0 failures: RESTRESULT
+
+What the Work browser suite does in the real app (`web/e2e_work2/`):
+
+- `run.spec.ts`: Ask mode, model chip and tool-calling notes; streaming text and expandable reasoning; four agents in the
+  tree, one focused; approve a file write, deny a command with a note (the lead says it leaves the chart out); the answer's
+  table, "Worked for", the activity with each decision; a citation opens Sources on that source; artifacts. Steering:
+  Send now, Queue, Pause, Resume, Stop (the queued message says it was not started). Interrupt, redirect and queue, then
+  the queued message starts as the next run. Reload in the middle of a run continues it without repeating anything.
+  A conversation outside a project. Keyboard (Esc, Shift+Enter). Full mode capped by the profile. Model capabilities.
+- `panel.spec.ts`: open, close and resize, remembered across reloads; agents with results and reasoning; files (CSV table,
+  Markdown, HTML source and sandboxed preview, upload, download, delete); terminal (the lead's command and its output, `ls`
+  and an unknown command streamed from the host with their exit codes); the browser session with its screenshot and
+  actions; artifacts (sandboxed chart, rendered report, download); sources and findings; the empty Browser tab under More.
+- `settings.spec.ts`: profile form saved and kept, a knowledge note indexed, memory accept, edit and delete (checked on the
+  server); project brief, mode, decisions, findings, history, knowledge, artifacts, archive; sidebar profile switch, new
+  project, rename and delete a conversation.
+- `shell.spec.ts`: the Work tab, no Chat | Work switch, the old `?mode=work` link, the first profile, phone sheets, a
+  missing conversation.
+- `shots.spec.ts`: the screenshots below, each checked for sideways overflow, and no console or page errors.
+
+Screenshots, `docs/work2/screenshots/integration/`, each at `1440` and `390`, `light` and `dark` (52 files), looked at one
+by one: `first-profile`, `empty` (a new conversation in a project), `run-agents` (a live run, four agents, panel open),
+`approval`, `report-sources` (the finished report, a citation opened in Sources), `terminal`, `files`, `artifact` (the
+sandboxed chart), `artifact-report`, `browser`, `profile`, `project`; phone only: `report`, `sidebar-sheet`. Fixed after
+looking at them: the phone composer chips were cut to "Heat pumps ..." (they wrap now and show the whole value), files said
+"Changed Jan 1, 1970" (fake host), the live token count was wrong (difference 2), the terminal placeholder, the phone
+sidebar's search text sat above its icon.
+
+AntiSlop audit (`antislop-audit.mjs web/src --url` on `/work`, a finished conversation, a project and a profile, rendered at
+1440 and 390, signed in, against the real dev server):
+
+- 1 FAIL, AS008 `src/app.html:7` "`/favicon.svg` does not exist": the file is `web/static/favicon.svg`, served at
+  `/favicon.svg` (200, `image/svg+xml`); the scanner looks under `src/`. Not Work code.
+- In Work code, REVIEW AS033 only (a button without a click handler). Statically, the scanner does not read Svelte 5's
+  `onclick=` attribute; rendered, Svelte 5 attaches click listeners at the root, so CDP finds none on the button. Every one of
+  these controls is clicked by the suites above. No overflow, focus, colour, eyebrow or status findings on the Work pages.
+- The other REVIEW findings are in admin, editor and media code, outside Work.
+
 ## Not verified here
 
-- The web UI against this dev server (the web workstream's Playwright suite still runs against its mock). The dev server is
-  verified only through its HTTP API (`test_work2_devserver.py`).
 - A real llama.cpp router, a real workhost, a real embedding model: only their doubles. The doubles follow the measured
   shapes in `models.md`, `workhost/API.md` and `knowledge.md`.
-- Whether `<img>` renders a workspace image served as `application/octet-stream` (item 3 above).
+- In the browser: a workspace image or PDF previewed from a `Blob` URL, and an artifact PDF's "no preview" state (the scripted
+  run makes no such files). Interactive HTML previews are not offered.
+- Terminal history after a reload: there is no endpoint for a person's own past commands.
+- The two open engine bugs above (left to the engine owner).
+- The write-gate fix covers idle pumps only. With active films or queued media jobs, a pump still takes the gate on the event
+  loop.
+- `e2e_media/staging/unified.spec.ts` (staging only).
 - That clean venv resolved FastAPI 0.165.0, newer than the 0.163.1 the tests run with. In 0.165.0, `app.routes` holds
   `_IncludedRouter` objects instead of flat routes. The routes work, but code that lists paths from `app.routes`, such as
   `test_security_hardening`'s route enumeration, would see none there. Deploys use `pip --no-deps` and keep the Spark

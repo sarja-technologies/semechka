@@ -21,11 +21,11 @@ async function chooseModel(page: Page, kind: RegExp, pick: RegExp) {
 }
 const facts: Record<string, unknown> = {};
 
-test('1 layout: Chat and Experiments, one composer, Chat | Work above it, Text | Picture | Video inside it', async ({ page }) => {
+test('1 layout: Chat and Experiments, one composer, no Chat | Work switch, Text | Picture | Video inside it', async ({ page }) => {
   await page.goto('/chat?new=' + Date.now());
   await expect(msg(page)).toHaveCount(1);
   await expect(page.getByRole('navigation', { name: 'Main' }).first().getByRole('link')).toHaveText(['Chat', 'Experiments']);
-  await expect(page.getByRole('radiogroup', { name: 'Mode of this conversation' }).getByRole('radio')).toHaveText([/Chat/, /Work/]);
+  await expect(page.getByRole('radiogroup', { name: 'Mode of this conversation' })).toHaveCount(0);   // 0.22.0: Work is its own page
   await expect(page.getByRole('radiogroup', { name: 'What to make' }).getByRole('radio')).toHaveText([/Text/, /Picture/, /Video/]);
   await expect(page.getByRole('button', { name: 'Add pictures, videos or files' })).toBeVisible();
   await shot(page, '1-layout');

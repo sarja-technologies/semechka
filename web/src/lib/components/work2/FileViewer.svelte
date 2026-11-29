@@ -1,19 +1,28 @@
 <script lang="ts">
   // A read-only view of one workspace file: highlighted text and code, rendered Markdown, a CSV table, a picture, a PDF,
   // or HTML as source with a preview in a sandboxed frame (no scripts, no same-origin access). Large files are cut and say so.
+  // The server sends every workspace file as a download (application/octet-stream), so a picture or a PDF is shown from a
+  // typed copy in this page (an object URL), never by pointing the page at the file.
   import hljs from 'highlight.js/lib/core';
   import Markdown from '$lib/components/Markdown.svelte';
-  import { wsFileUrl, wsText, errMsg, type WsOwner } from '$lib/work2/client';
+  import { wsBlobUrl, wsText, errMsg, type WsOwner } from '$lib/work2/client';
   import { langFor, parseCsv, viewKind } from '$lib/work2/format';
   let { owner, path, mime = '' }: { owner: WsOwner; path: string; mime?: string } = $props();
 
   const kind = $derived(viewKind(path, mime));
-  let text = $state(''), truncated = $state(false), loading = $state(false), error = $state(''), htmlPreview = $state(false);
+  let text = $state(''), truncated = $state(false), loading = $state(false), error = $state(''), htmlPreview = $state(false), blob = $state('');
+  const TYPE: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif', bmp: 'image/bmp', svg: 'image/svg+xml' };
   $effect(() => {
     const p = path, k = kind;
-    text = ''; error = ''; truncated = false; htmlPreview = false;
-    if (k === 'image' || k === 'pdf' || k === 'binary') return;
+    text = ''; error = ''; truncated = false; htmlPreview = false; blob = '';
+    if (k === 'binary') return;
     loading = true;
+    if (k === 'image' || k === 'pdf') {
+      let url = '', gone = false;
+      const type = k === 'pdf' ? 'application/pdf' : (mime.startsWith('image/') ? mime : TYPE[(p.split('.').pop() ?? '').toLowerCase()] ?? 'image/png');
+      wsBlobUrl(owner, p, type).then((u) => { url = u; if (gone) URL.revokeObjectURL(u); else blob = u; }).catch((e) => { if (!gone) error = errMsg(e); }).finally(() => { if (!gone) loading = false; });
+      return () => { gone = true; if (url) URL.revokeObjectURL(url); };
+    }
     wsText(owner, p).then((r) => { if (p === path) { text = r.text; truncated = r.truncated; } }).catch((e) => { if (p === path) error = errMsg(e); }).finally(() => { if (p === path) loading = false; });
   });
   const lang = $derived(langFor(path));
@@ -26,8 +35,8 @@
 <div class="fv">
   {#if loading}<p class="small muted pad" role="status">Opening…</p>
   {:else if error}<div class="notice bad small pad" role="alert"><div>{error}</div></div>
-  {:else if kind === 'image'}<div class="img"><img src={wsFileUrl(owner, path)} alt={path} /></div>
-  {:else if kind === 'pdf'}<iframe class="pdf" src={wsFileUrl(owner, path)} title={`PDF ${path}`}></iframe>
+  {:else if kind === 'image' && blob}<div class="img"><img src={blob} alt={path} /></div>
+  {:else if kind === 'pdf' && blob}<iframe class="pdf" src={blob} title={`PDF ${path}`}></iframe>
   {:else if kind === 'binary'}<p class="small muted pad">There is no preview for this kind of file. Download it to open it.</p>
   {:else}
     {#if truncated}<p class="tiny muted pad">Showing the first 1 MB. Download the file for the rest.</p>{/if}

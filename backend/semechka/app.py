@@ -180,6 +180,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     # ---- work2:engine ----
     from .routers import work_v2
     app.include_router(work_v2.router)
+    app.include_router(work_v2.status_router)   # GET /status: the gate runs inside (Work off -> {enabled: false})
     # ---- end work2:engine ----
 
     web = cfg.web_dir

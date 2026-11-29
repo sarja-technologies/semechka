@@ -39,12 +39,18 @@
   const ownerLabel = $derived(project ? `Project workspace: ${project.name}` : 'Workspace of this conversation');
 
   // ---- the column: user message, its run, its answer; messages sent while a run worked go inside that run --------------
-  type Row = { kind: 'user'; m: Message; queued: boolean } | { kind: 'run'; rid: string; steering: Message[] } | { kind: 'answer'; m: Message; rid: string | null };
+  // a queued message stays with the run it was sent to (the server files it there) until the next run starts with it; the
+  // run's stream says which messages were queued. If that run was stopped, the queued message never started.
+  type Row = { kind: 'user'; m: Message; queued: boolean; dropped?: boolean } | { kind: 'run'; rid: string; steering: Message[] } | { kind: 'answer'; m: Message; rid: string | null };
   const rows = $derived.by<Row[]>(() => {
-    const out: Row[] = [], seenRun = new Set<string>(), steering = new Map<string, Message[]>(), answers = new Map<string, Message>();
+    const out: Row[] = [], seenRun = new Set<string>(), steering = new Map<string, Message[]>(), answers = new Map<string, Message>(), queuedOf = new Map<string, Message[]>();
     for (const m of view.messages) {
       if (m.role === 'assistant' && m.run_id) answers.set(m.run_id, m);
-      else if (m.role === 'user' && m.run_id) { if (seenRun.has(m.run_id)) steering.set(m.run_id, [...(steering.get(m.run_id) ?? []), m]); else seenRun.add(m.run_id); }
+      else if (m.role === 'user' && m.run_id) {
+        if (!seenRun.has(m.run_id)) { seenRun.add(m.run_id); continue; }
+        const into = view.runs[m.run_id]?.queued.includes(m.id) ? queuedOf : steering;
+        into.set(m.run_id, [...(into.get(m.run_id) ?? []), m]);
+      }
     }
     seenRun.clear();
     for (const m of view.messages) {
@@ -56,6 +62,8 @@
           out.push({ kind: 'run', rid: m.run_id, steering: steering.get(m.run_id) ?? [] });
           const a = answers.get(m.run_id) ?? view.runs[m.run_id]?.final ?? null;
           if (a) out.push({ kind: 'answer', m: a, rid: m.run_id });
+          const f = view.runs[m.run_id];
+          for (const q of queuedOf.get(m.run_id) ?? []) out.push({ kind: 'user', m: q, queued: true, dropped: !!f && isDone(f) });
         }
       } else if (m.role === 'assistant' && (!m.run_id || !seenRun.has(m.run_id))) {
         if (m.run_id && !seenRun.has(m.run_id)) { seenRun.add(m.run_id); out.push({ kind: 'run', rid: m.run_id, steering: steering.get(m.run_id) ?? [] }); }
@@ -145,7 +153,8 @@
               <div class="you">
                 <div class="bubble">{r.m.content}</div>
                 {#if r.m.attachments?.length}<ul class="att">{#each r.m.attachments as a, i (i)}<li><Icon name="file" size={13} />{a.title}</li>{/each}</ul>{/if}
-                {#if r.queued}<span class="tiny muted">Queued: starts when the current run ends</span>{/if}
+                {#if r.dropped}<span class="tiny muted">Not started: the run it was queued behind was stopped</span>
+                {:else if r.queued}<span class="tiny muted">Queued: starts when the current run ends</span>{/if}
               </div>
             {:else if r.kind === 'run'}
               <RunBlock {view} f={runOf(r.rid)} {now} steering={r.steering} />

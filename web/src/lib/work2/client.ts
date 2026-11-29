@@ -55,7 +55,9 @@ export const projectRuns = async (prj: string) => items<RunRec>(await get(`${BAS
 
 // ---- artifacts -----------------------------------------------------------------------------------------------------------
 export const artifact = (aid: string) => get<ArtifactRec>(`${BASE}/artifacts/${e(aid)}`);
-export const artifactContentUrl = (aid: string, download = false) => `${BASE}/artifacts/${e(aid)}/content${download ? '?download=1' : ''}`;
+/** The artifact's bytes. The server always answers it as an attachment (a link to it downloads); fetch() reads it as text. */
+export const artifactContentUrl = (aid: string) => `${BASE}/artifacts/${e(aid)}/content`;
+/** A page-safe rendering (images, SVG, text and HTML; PDF has none and answers 415), served with a CSP sandbox. */
 export const artifactPreviewUrl = (aid: string) => `${BASE}/artifacts/${e(aid)}/preview`;
 
 // ---- conversations and messages -----------------------------------------------------------------------------------------
@@ -89,7 +91,19 @@ export const screenshotUrl = (bid: string, v?: number | string) => `${BASE}/brow
 export type WsOwner = { project: string } | { conversation: string };
 export const wsBase = (o: WsOwner) => ('project' in o ? `${BASE}/projects/${e(o.project)}/workspace` : `${BASE}/conversations/${e(o.conversation)}/workspace`);
 export const wsTree = async (o: WsOwner, path = '') => items<FileEntry>(await get(`${wsBase(o)}/tree${qs({ path })}`), 'entries');
-export const wsFileUrl = (o: WsOwner, path: string, download = false) => `${wsBase(o)}/file${qs({ path, download: download ? 1 : '' })}`;
+/** A workspace file. The server answers every file as an application/octet-stream attachment: a link to it downloads it,
+ *  and a page shows it only from a typed copy (wsBlobUrl). */
+export const wsFileUrl = (o: WsOwner, path: string) => `${wsBase(o)}/file${qs({ path })}`;
+/** A same-page object URL of a workspace file with the type the viewer needs (an image, a PDF); revoke it when done. */
+export async function wsBlobUrl(o: WsOwner, path: string, type: string, max = 50_000_000): Promise<string> {
+  let r: Response;
+  try { r = await fetch(wsFileUrl(o, path), { credentials: 'same-origin' }); }
+  catch { throw new ApiError(0, { code: 'offline', message: 'Cannot reach the server. Check your connection.' }); }
+  if (!r.ok) { const b = await r.json().catch(() => null); throw new ApiError(r.status, b?.detail && typeof b.detail === 'object' ? b.detail : { message: r.statusText }); }
+  const buf = await r.arrayBuffer();
+  if (buf.byteLength > max) throw new ApiError(413, { code: 'too_large', message: 'This file is too large to show here. Download it to open it.' });
+  return URL.createObjectURL(new Blob([buf], { type }));
+}
 export function wsUpload(o: WsOwner, path: string, file: File) {
   const fd = new FormData(); fd.append('file', file, file.name);
   return sendForm<FileEntry>('PUT', `${wsBase(o)}/file${qs({ path })}`, fd);

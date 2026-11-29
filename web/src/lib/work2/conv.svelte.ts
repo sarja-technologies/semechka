@@ -27,6 +27,7 @@ export class ConvView {
   actionError = $state('');
 
   private stops = new Map<string, () => void>();
+  private txs = new Map<string, Promise<{ steps: any[] }>>();
   private bufs = new Map<string, WorkEvent[]>();
   private raf = 0;
   private epoch = 0;
@@ -141,8 +142,21 @@ export class ConvView {
     }
   }
 
+  /** The reasoning of one model step. Step events only say a step had reasoning (has_reasoning); the text is in the agent's
+   *  transcript, read once per agent and read again when it does not have the step yet (a running agent). */
+  async reasoning(rid: string, aid: string, n: number | undefined): Promise<string> {
+    const key = `${rid}:${aid}`;
+    const pick = (steps: any[]) => String(steps.find((x) => x?.n === n && x?.reasoning)?.reasoning ?? '');
+    const have = this.txs.get(key);
+    if (have) { try { const got = pick((await have).steps ?? []); if (got) return got; } catch { /* read it again below */ } }
+    const p = W.transcript(rid, aid);
+    this.txs.set(key, p);
+    try { return pick((await p).steps ?? []); } catch (e) { this.txs.delete(key); throw e; }
+  }
+
   close() {
     this.epoch++;
+    this.txs.clear();
     for (const s of this.stops.values()) s();
     this.stops.clear(); this.bufs.clear(); this.conn = 'off';
     if (this.raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this.raf);

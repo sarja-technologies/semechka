@@ -13,10 +13,14 @@ export type Status = {
   enabled: boolean;
   ready: boolean;
   problems: string[];
-  exec?: { backend: string; ready: boolean; detail?: string };
+  exec?: { backend: string; ready: boolean; detail?: string; configured?: boolean; reachable?: boolean; capabilities?: Record<string, unknown>;
+    capacity?: Record<string, unknown>; problems?: string[] };
   research?: { search?: boolean; browser?: boolean; fetch?: boolean };
   modes?: { id: Mode; label: string; allowed: boolean; reason?: string }[];
   limits?: { max_parallel_agents?: number; max_depth?: number; [k: string]: unknown };
+  models_ready?: number;
+  orchestrator?: { running?: boolean; agents_running_here?: number };
+  tools_unavailable?: string[];
 };
 
 export type ModelRec = {
@@ -153,6 +157,8 @@ export type RunRec = {
   agents?: AgentRec[];
   used_tokens_in?: number;
   used_tokens_out?: number;
+  /** the run's token total (budget events send the total, not in and out) */
+  used_tokens?: number;
   used_tool_calls?: number;
   used_agents?: number;
   used_wall_ms?: number;
@@ -163,6 +169,8 @@ export type RunRec = {
   started_at?: number | null;
   finished_at?: number | null;
   pending_approvals?: number;
+  /** the tool calls waiting for a person now (call records: id, agent_id, tool, args, effect, risk, approval_reason) */
+  approvals?: (Record<string, any> & { id: string; agent_id?: string; tool: string; status?: string })[];
 };
 
 export type SourceRec = {
@@ -220,7 +228,7 @@ export type KnowledgeRec = { id: string; kind: 'file' | 'note' | 'url' | 'resear
 
 export type FileEntry = { path: string; kind: 'file' | 'dir'; size?: number; mtime?: number; mime?: string };
 
-export type BrowserSession = { id: string; agent_id?: string | null; url: string; title?: string; updated_at?: number };
+export type BrowserSession = { id: string; agent_id?: string | null; url: string; title?: string; state?: 'open' | 'closed' | string; updated_at?: number };
 
 export type ToolCallStatus = 'requested' | 'awaiting_approval' | 'approved' | 'running' | 'succeeded' | 'failed' | 'denied' | 'interrupted' | 'cancelled';
 

@@ -7,6 +7,7 @@
   import StreamText from '$lib/components/StreamText.svelte';
   import Thinking from '$lib/components/chat/Thinking.svelte';
   import ToolRow from './ToolRow.svelte';
+  import StepReasoning from './StepReasoning.svelte';
   import ApprovalCard from './ApprovalCard.svelte';
   import AgentTree from './AgentTree.svelte';
   import StatusMark from './StatusMark.svelte';
@@ -91,9 +92,12 @@
         {#if row.m}
           <div class="steer"><span class="tiny muted">You, while it worked</span><div class="bubble">{row.m.content}</div></div>
         {:else if row.it?.k === 'step'}
-          <div class="step"><Markdown text={row.it.text} /></div>
+          <div class="step">
+            {#if row.it.has_reasoning || row.it.reasoning}<StepReasoning {view} {rid} aid={row.it.agent_id} n={row.it.n} text={row.it.reasoning ?? ''} />{/if}
+            <Markdown text={row.it.text} />
+          </div>
         {:else if row.it?.k === 'tool' && f.tools[row.it.id]}
-          <ToolRow t={f.tools[row.it.id]} who={whoOf(row.it.agent_id) === 'Lead' ? '' : whoOf(row.it.agent_id)} onterminal={() => showTab('terminal')} />
+          <ToolRow t={f.tools[row.it.id]} who={whoOf(row.it.agent_id) === 'Lead' ? '' : whoOf(row.it.agent_id)} onterminal={() => showTab('terminal')} {view} {rid} why={f.why[row.it.id]} />
         {:else if row.it?.k === 'approval' && f.approvals[row.it.id]}
           <ApprovalCard a={f.approvals[row.it.id]} who={whoOf(row.it.agent_id)} ondecide={(id, d, n) => view.decide(id, d, n)} />
         {:else if row.it?.k === 'notice'}

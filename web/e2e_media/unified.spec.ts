@@ -31,18 +31,15 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
-test('1 one conversation, one composer: a single message box carries text, attachments, pictures and videos; Chat | Work sits above it', async ({ page }) => {
+test('1 one conversation, one composer: a single message box carries text, attachments, pictures and videos; no Chat | Work switch', async ({ page }) => {
   await page.goto('/chat?new=' + Date.now());
   await expect(msg(page)).toHaveCount(1);
   await expect(page.locator('.composer')).toHaveCount(1);
   await expect(page.getByRole('radiogroup', { name: 'What to make' }).getByRole('radio')).toHaveText([/Text/, /Picture/, /Video/]);
   await expect(page.getByRole('button', { name: 'Add pictures, videos or files' })).toBeVisible();
-  const sw = page.getByRole('radiogroup', { name: 'Mode of this conversation' });
-  await expect(sw.getByRole('radio')).toHaveText([/Chat/, /Work/]);
-  await expect(sw.getByRole('radio', { name: 'Chat' })).toHaveAttribute('aria-checked', 'true');
-  // the switch is above the composer, and neither the main navigation nor the page offers a second composer
-  const a = await sw.boundingBox(), b = await composer(page).boundingBox();
-  expect(a!.y + a!.height).toBeLessThan(b!.y);
+  // 0.22.0: Work is its own page in the navigation (when the server offers it), so Chat has no Chat | Work switch; neither
+  // the main navigation nor the page offers a second composer
+  await expect(page.getByRole('radiogroup', { name: 'Mode of this conversation' })).toHaveCount(0);
   await expect(page.getByRole('navigation', { name: 'Main' }).first().getByRole('link')).toHaveText(['Chat', 'Experiments']);
   await shot(page, '1-desktop-chat');
   await page.getByRole('radio', { name: 'Picture' }).click();
@@ -75,7 +72,8 @@ test('2 a picture and a video are made from the same composer and land in the sa
   await expect(page.locator('article').filter({ hasText: 'hello' }).first()).toBeVisible();
 });
 
-test('3 switching to Work and back keeps the draft, the attached file, the thread and the chosen operation', async ({ page }) => {
+// ---- work2:web ---- the Chat | Work switch left Chat in 0.22.0 (Work is /work, covered by e2e_work2/); kept for the record
+test.skip('3 switching to Work and back keeps the draft, the attached file, the thread and the chosen operation', async ({ page }) => {
   await page.goto('/chat?new=' + Date.now());
   await msg(page).fill('first');
   await msg(page).press('Enter');
@@ -97,7 +95,7 @@ test('3 switching to Work and back keeps the draft, the attached file, the threa
   await expect(page.locator('article').filter({ hasText: 'first' }).first()).toBeVisible();
 });
 
-test('4 phone width: one composer, a compact tool switch, nothing scrolls sideways, Work is one tap away', async ({ page }) => {
+test('4 phone width: one composer, a compact tool switch, nothing scrolls sideways', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/chat?new=' + Date.now());
   await expect(msg(page)).toBeVisible();
@@ -105,12 +103,10 @@ test('4 phone width: one composer, a compact tool switch, nothing scrolls sidewa
   expect(over).toBeLessThanOrEqual(0);
   const c = await composer(page).boundingBox();
   expect(c!.x).toBeGreaterThanOrEqual(0); expect(c!.x + c!.width).toBeLessThanOrEqual(390);
-  await expect(page.getByRole('radio', { name: 'Work' })).toBeVisible();
+  await expect(page.getByRole('radiogroup', { name: 'Mode of this conversation' })).toHaveCount(0);   // 0.22.0: Work is its own page
   await shot(page, '5-mobile-chat');
   await page.getByRole('radio', { name: 'Video' }).click();
   await shot(page, '6-mobile-video');
-  await page.getByRole('radio', { name: 'Work' }).click();
-  await shot(page, '7-mobile-work');
 });
 
 // ---- inline reasoning (0.13.1) -----------------------------------------------------------------------------------------------------------------------
@@ -204,16 +200,14 @@ test('8 stopping while it reasons keeps what was exposed, says Stopped, and noth
   await expect(page.getByText('never reached')).toHaveCount(0);
 });
 
-test('9 Chat | Work keeps the reasoning, saved reloads show the answer only (reasoning is never stored), a no-save chat shows it too', async ({ page }) => {
+test('9 opened reasoning stays open, saved reloads show the answer only (reasoning is never stored), a no-save chat shows it too', async ({ page }) => {
   await queue(page, { reasoning: LINES.slice(0, 5), content: 'Kept answer.', delay: 0.05 });
   await page.goto('/chat?new=' + Date.now());
   await send(page, 'remember this');
   await expect(page.getByText('Kept answer.')).toBeVisible({ timeout: 20_000 });
   await expect(page.getByRole('button', { name: 'Read more' })).toBeVisible();
   await page.getByRole('button', { name: 'Read more' }).click();
-  await page.getByRole('radio', { name: 'Work' }).click();
-  await page.getByRole('radio', { name: 'Chat' }).click();
-  await expect(page.getByRole('button', { name: 'Show less' })).toBeVisible();        // still open, still there
+  await expect(page.getByRole('button', { name: 'Show less' })).toBeVisible();        // open, all of it there (0.22.0: no Chat | Work switch to cross)
   expect(await think(page).locator('.tx').innerText()).toContain('Step 5');
   await page.reload();
   await expect(page.getByText('Kept answer.')).toBeVisible();
