@@ -5,6 +5,8 @@
 import * as W from './client';
 import { follow } from './sse';
 import { OUTPUT_CAP } from './fold';
+import { readExecFrame } from './frames';
+export { readExecFrame };
 
 export type Exec = {
   id: string; owner: string; command: string; state: 'starting' | 'running' | 'done' | 'failed' | 'cancelled';
@@ -19,18 +21,6 @@ export const execsFor = (o: W.WsOwner) => term.execs.filter((x) => x.owner === k
 function patch(id: string, p: Partial<Exec>) {
   const i = term.execs.findIndex((x) => x.id === id);
   if (i >= 0) term.execs[i] = { ...term.execs[i], ...p };
-}
-
-/** Read one exec-stream frame. The stream sends output chunks and, at the end, the exit code; field names vary between the
- *  exec backends ({text} / {data} / {chunk} / {stdout} / {stderr}), so each is accepted, and nothing else is invented. */
-export function readExecFrame(ev: Record<string, any>): { text: string; exit?: number | null; end: boolean; error?: string; lost?: boolean } {
-  const text = ['text', 'chunk', 'stdout', 'stderr', 'output'].map((k) => ev[k]).find((v) => typeof v === 'string')
-    ?? (typeof ev.data === 'string' ? ev.data : '');
-  const exit = typeof ev.exit_code === 'number' ? ev.exit_code : undefined;
-  const lost = ev.state === 'lost' || ev.type === 'lost';
-  const end = exit !== undefined || lost || ['exit', 'done', 'end', 'finished', 'cancelled'].includes(String(ev.type)) || ev.state === 'done';
-  const error = ev.type === 'error' ? String(ev.message ?? ev.error ?? 'The command failed to run.') : lost ? 'The workspace lost this process.' : undefined;
-  return { text, exit, end: end || !!error, error };
 }
 
 export async function runCommand(o: W.WsOwner, command: string, cwd?: string): Promise<boolean> {

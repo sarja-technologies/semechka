@@ -127,12 +127,18 @@ export class ConvView {
     void loadActive();
     // trailing events (the mirrored answer, last artifacts) arrive right after the terminal status; then the stream is not needed
     setTimeout(() => { if (mine === this.epoch) { this.stops.get(rid)?.(); this.stops.delete(rid); } }, 5000);
-    try {
-      const [c, m] = await Promise.all([W.conversation(cid), W.messages(cid)]);
-      if (mine !== this.epoch) return;
-      this.conv = c; this.messages = m; upsertConversation(c);
-      if (c.last_run_id && c.last_run_id !== rid && !this.runs[c.last_run_id]) await this.loadRun(c.last_run_id, true);
-    } catch { /* the live view already shows the outcome */ }
+    // a queued message becomes the next run once the server has started it, which may take a moment: look a few times
+    for (let i = 0; i < 6; i++) {
+      try {
+        const [c, m] = await Promise.all([W.conversation(cid), W.messages(cid)]);
+        if (mine !== this.epoch) return;
+        this.conv = c; this.messages = m; upsertConversation(c);
+        if (c.last_run_id && c.last_run_id !== rid && !this.runs[c.last_run_id]) { await this.loadRun(c.last_run_id, true); void loadActive(); return; }
+        if (!m.some((x) => x.role === 'user' && !x.run_id)) return;
+      } catch { return; /* the live view already shows the outcome */ }
+      await new Promise((r) => setTimeout(r, 500 * (i + 1)));
+      if (mine !== this.epoch || this.current !== rid) return;
+    }
   }
 
   close() {

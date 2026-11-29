@@ -9,8 +9,9 @@
     "preview": "vite preview",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "e2e": "playwright test",
+    "e2e:work2": "playwright test -c playwright.work2.config.ts",
     "contrast": "python3 ../scripts/contrast_check.py",
-    "test": "node --test \"src/lib/work/*.test.ts\" \"src/lib/workmode/*.test.ts\" \"src/lib/media/*.test.ts\" \"src/lib/editor/*.test.ts\" \"src/lib/studio/inspector/*.test.ts\" \"src/lib/imajutsu/*.test.ts\" \"src/lib/admin/*.test.ts\" \"src/lib/chat/*.test.ts\""
+    "test": "node --test \"src/lib/work/*.test.ts\" \"src/lib/workmode/*.test.ts\" \"src/lib/media/*.test.ts\" \"src/lib/editor/*.test.ts\" \"src/lib/studio/inspector/*.test.ts\" \"src/lib/imajutsu/*.test.ts\" \"src/lib/admin/*.test.ts\" \"src/lib/chat/*.test.ts\" \"src/lib/work2/*.test.ts\""
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.0",

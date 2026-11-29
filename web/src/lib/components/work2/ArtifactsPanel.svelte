@@ -42,7 +42,7 @@
   {#if sel}
     {@const h = how(sel)}
     <div class="vh">
-      <button class="btn ghost sm" onclick={() => (panel.artifact = null)}><Icon name="chevleft" size={14} /> Artifacts</button>
+      <button class="btn ghost sm" onclick={() => (panel.artifact = null)} aria-label="Back to the artifacts"><Icon name="chevleft" size={14} /> Artifacts</button>
       <span class="ttl" title={sel.title}>{sel.title}</span>
       {#if sel.workspace_path}<button class="btn ghost icon sm" onclick={() => showTab('files', { file: sel.workspace_path, artifact: null })} aria-label="Show in Files" title="Show in Files"><Icon name="folder" size={15} /></button>{/if}
       <a class="btn ghost icon sm" href={artifactContentUrl(sel.id, true)} download aria-label={`Download ${sel.title}`} title="Download"><Icon name="download" size={15} /></a>
