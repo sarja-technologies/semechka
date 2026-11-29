@@ -841,6 +841,8 @@ def append_message(st, s, conv: WorkConversation, *, role: str, text: str, run_i
 def list_messages(st, s, conv: WorkConversation, limit: int = 200) -> list[dict]:
     rows = s.execute(select(WorkMessage).where(WorkMessage.conversation_id == conv.id)
                      .order_by(WorkMessage.created_at.desc(), literal_column("rowid").desc()).limit(max(1, min(limit, 1000)))).scalars().all()
-    return [{"id": m.id, "role": m.role, "text": dec_org(st, conv.org_id, m.content_enc), "run_id": m.run_id,
+    # "content" is the PLAN/web field name (WorkMessage.content_enc without the suffix); "text" is kept for older callers
+    return [{"id": m.id, "conversation_id": conv.id, "role": m.role, **dict.fromkeys(("content", "text"), dec_org(st, conv.org_id, m.content_enc)),
+             "run_id": m.run_id,
              "citations": m.citations or [], "attachments": m.attachments or [], "client_msg_id": m.client_msg_id,
              "created_at": m.created_at} for m in reversed(rows)]

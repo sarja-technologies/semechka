@@ -25,6 +25,7 @@ import inspect
 import json
 import logging
 import re
+import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
@@ -830,11 +831,22 @@ async def _browser_call(ctx: ToolCtx, action: dict, *, create: bool = False) -> 
             raise ToolFail("private_address", "The browser ended up on a private or blocked address; its content was discarded. "
                            "Open another page.") from None
     await _db(ctx, lambda s: _touch(s, sess.id, url, title), write=True)
-    _emit(ctx, "browser_update", {"id": sess.id, "agent_id": ctx.agent_id, "url": url, "title": title})
-    if resp.get("screenshot_b64"):
+    shot = bool(resp.get("screenshot_b64"))
+    if shot:
         b64 = str(resp["screenshot_b64"])
         await _db(ctx, lambda s: S.blob_put(ctx.st, s, run_id=ctx.run_id, profile_id=ctx.profile_id, key=f"shot:{sess.id}",
                                             text=b64), write=True)
+    # The session id travels as browser_id / session.id: a durable event's own "id" is its wk_events id (events._row).
+    # The action is described without what was typed (it may be a password or a payment detail).
+    act = {k: action[k] for k in ("action", "selector", "key", "direction") if isinstance(action.get(k), str)}
+    if isinstance(action.get("url"), str):
+        act["url"] = action["url"][:500]
+    if action.get("action") == "click" and isinstance(action.get("text"), str):
+        act["text"] = action["text"][:200]          # the visible label clicked (typed text is never included)
+    _emit(ctx, "browser_update", {"browser_id": sess.id, "agent_id": ctx.agent_id, "url": url, "title": title,
+                                  "session": {"id": sess.id, "agent_id": ctx.agent_id, "url": url, "title": title,
+                                              "updated_at": time.time()},
+                                  "action": act or None, "screenshot": shot})
     return resp, sess
 
 

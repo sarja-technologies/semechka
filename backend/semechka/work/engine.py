@@ -373,8 +373,8 @@ class Supervisor:
             tc.result_summary = "No decision in time"
             tc.result_enc = enc(st, run.org_id, f"Nobody approved this action within {L.approval_timeout_s // 60} minutes, so it "
                                                 "did not run. Continue without it or explain what you need.")
-            runs._ev(st, s, run, "approval_resolved", {"tool_call_id": tc.id, "tool": tc.tool, "decision": "deny", "by": "timeout"},
-                     agent_id=tc.agent_id)
+            runs._ev(st, s, run, "approval_resolved", {"tool_call_id": tc.id, "tool": tc.tool, "decision": "deny", "by": "timeout",
+                                                       "decided_by": "timeout"}, agent_id=tc.agent_id)
         # 4. wake parked agents whose condition holds
         for a in agents:
             run = active[a.run_id]

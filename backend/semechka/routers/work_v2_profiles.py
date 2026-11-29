@@ -388,8 +388,9 @@ def list_research_sources(prj: str, ctx: Ctx = Depends(current)):
     sc = run(P.project_scope, ctx.st, ctx.s, ctx.principal, prj)
     rows = ctx.s.execute(select(WkSource).where(WkSource.profile_id == sc.profile_id, WkSource.project_id == prj)
                          .order_by(WkSource.retrieved_at.desc()).limit(500)).scalars()
-    return [{"id": r.id, "run_id": r.run_id, "url": r.url, "final_url": r.final_url, "title": r.title, "site": r.site, "kind": r.kind,
-             "retrieved_at": r.retrieved_at, "status_code": r.status_code, "content_sha256": r.content_sha256, "meta": r.meta or {}}
+    return [{"id": r.id, "n": (r.meta or {}).get("n"), "run_id": r.run_id, "agent_id": r.agent_id, "url": r.url,
+             "final_url": r.final_url, "title": r.title, "site": r.site, "kind": r.kind, "retrieved_at": r.retrieved_at,
+             "status_code": r.status_code, "content_sha256": r.content_sha256, "meta": r.meta or {}}
             for r in rows]
 
 

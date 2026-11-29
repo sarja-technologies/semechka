@@ -172,6 +172,13 @@ def list_runs(active: int = Query(0, ge=0, le=1), limit: int = Query(50, ge=1, l
     return runs.list_runs(ctx.st, ctx.s, ctx.user.id, active=bool(active), limit=limit)
 
 
+@router.get("/projects/{prj}/runs")
+def project_runs(prj: str, active: int = Query(0, ge=0, le=1), limit: int = Query(50, ge=1, le=200), ctx: Ctx = Depends(current)):
+    """The runs of one of the caller's projects, newest activity first (404 for a project that is not theirs)."""
+    p = run(runs.project_for, ctx.s, ctx.user.id, prj)
+    return {"runs": runs.list_runs(ctx.st, ctx.s, ctx.user.id, active=bool(active), limit=limit, project_id=p.id)}
+
+
 @router.get("/runs/{rid}")
 def get_run(rid: str, ctx: Ctx = Depends(current)):
     r = run(runs.run_for, ctx.s, ctx.user.id, rid)

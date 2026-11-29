@@ -241,8 +241,9 @@ class EventHub:
             self._cache[(run_id, after)] = (time.monotonic() + CACHE_TTL_S, gen, rows, status)
 
     # -- ephemeral deltas --
-    def delta(self, run_id: str, agent_id: str, kind: str, text: str) -> None:
-        """Queue a text/reasoning/stdout fragment; sent at most every DELTA_INTERVAL_S per agent, only to focusing streams."""
+    def delta(self, run_id: str, agent_id: str, kind: str, text: str, tool_call_id: str | None = None) -> None:
+        """Queue a text/reasoning/stdout fragment; sent at most every DELTA_INTERVAL_S per agent, only to focusing streams.
+        A command's stdout names its tool call (`tool_call_id`), so a client appends it to that call's output."""
         if not text:
             return
         key = (run_id, agent_id)
@@ -252,10 +253,10 @@ class EventHub:
                 return  # nobody watches this agent: the durable step carries the full text anyway
             self.stats["deltas_in"] += 1
             buf = self._buf.setdefault(key, [])
-            if buf and buf[-1][0] == kind:
+            if buf and buf[-1][0] == kind and buf[-1][2] == tool_call_id:
                 buf[-1][1] += text
             else:
-                buf.append([kind, text])
+                buf.append([kind, text, tool_call_id])
             if key in self._timers:
                 return
             wait = self._last.get(key, 0.0) + DELTA_INTERVAL_S - time.monotonic()
@@ -285,7 +286,7 @@ class EventHub:
             buf = self._buf.get(key)
             if not buf:
                 return
-            kind, text = buf.pop(0)
+            kind, text, tcid = buf.pop(0)
             if not buf:
                 self._buf.pop(key, None)
             self._last[key] = time.monotonic()
@@ -295,6 +296,8 @@ class EventHub:
                 self._timers.add(key)
             self.stats["frames_out"] += 1
         fr = {"type": "delta", "run_id": key[0], "agent_id": key[1], "kind": kind, "text": text, "ts": time.time()}
+        if tcid:
+            fr["tool_call_id"] = tcid
         for sb in subs:
             sb.push(fr)
         if more:
@@ -308,8 +311,10 @@ class EventHub:
             subs = [sb for sb in self._subs.get(run_id, ()) if agent_id in sb.focus] if buf else []
             if buf:
                 self._last[key] = time.monotonic()
-        for kind, text in buf or []:
+        for kind, text, tcid in buf or []:
             fr = {"type": "delta", "run_id": run_id, "agent_id": agent_id, "kind": kind, "text": text, "ts": time.time()}
+            if tcid:
+                fr["tool_call_id"] = tcid
             for sb in subs:
                 sb.push(fr)
 

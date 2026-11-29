@@ -530,7 +530,8 @@ class AgentRunner:
         def emit(type_: str, payload: dict) -> None:
             payload = dict(payload or {})
             if type_ == "delta":
-                h.delta(run.id, a.id, str(payload.get("kind") or "stdout"), str(payload.get("text") or ""))
+                kind = str(payload.get("kind") or "stdout")
+                h.delta(run.id, a.id, kind, str(payload.get("text") or ""), call_id if kind == "stdout" else None)
                 return
             kind = type_ if type_ in events.TYPES else "notice"
             payload.setdefault("tool_call_id", call_id)
@@ -573,7 +574,7 @@ class AgentRunner:
                                                  "summary": tc.result_summary, "is_error": True}, agent_id=a.id, task_id=a.task_id)
             return "budget"
         tc.status, tc.started_at = "running", time.time()
-        runs._ev(st, s, run, "tool_call", {"call": runs.call_out(st, tc, run.org_id)}, agent_id=a.id, task_id=a.task_id)
+        runs._ev(st, s, run, "tool_call", runs.call_event(st, tc, run.org_id), agent_id=a.id, task_id=a.task_id)
         return "ok"
 
     def _handle_tx(self, s, cid: str, handle: str) -> None:
@@ -606,9 +607,11 @@ class AgentRunner:
         a.used_tool_calls += 1
         a.used_wall_ms += int(seconds * 1000)
         data = res.data if len(json.dumps(res.data, default=str)) <= 16000 else {"truncated": True}
+        ex = data.get("exit_code") if isinstance(data, dict) else None
         runs._ev(st, s, run, "tool_result", {"tool_call_id": tc.id, "tool": tc.tool, "status": tc.status,
                                              "summary": tc.result_summary, "is_error": res.is_error, "seconds": tc.seconds,
-                                             "sources": tc.sources, "artifacts": tc.artifacts, "data": data},
+                                             "sources": tc.sources, "artifacts": tc.artifacts, "data": data,
+                                             "exit_code": ex if isinstance(ex, int) else None, "error": tc.error or None},
                  agent_id=a.id, task_id=a.task_id)
         seen = self._src_seen.get(cid, set())
         for x in tc.sources:
@@ -805,7 +808,7 @@ class AgentRunner:
                                       "tool_calls": [{"id": t.id, "tool": t.tool, "status": t.status} for t in rows],
                                       "has_reasoning": bool(res.reasoning)}, agent_id=a.id, task_id=a.task_id)
         for t in rows:
-            runs._ev(st, s, run, "tool_call", {"call": runs.call_out(st, t, run.org_id)}, agent_id=a.id, task_id=a.task_id)
+            runs._ev(st, s, run, "tool_call", runs.call_event(st, t, run.org_id), agent_id=a.id, task_id=a.task_id)
             if t.status == "awaiting_approval":
                 runs._ev(st, s, run, "approval_request", {"tool_call_id": t.id, "tool": t.tool, "effect": t.effect,
                                                           "risk": t.risk, "reason": t.approval_reason,
@@ -816,7 +819,11 @@ class AgentRunner:
                                                 "agents": run.used_agents, "budget": {k: (run.budget or {}).get(k) for k in
                                                                                       ("tokens", "tool_calls", "agents", "wall_s")}},
                                         "agent": {"tokens": a.used_tokens_in + a.used_tokens_out, "model_calls": a.used_model_calls,
-                                                  "tool_calls": a.used_tool_calls}}, agent_id=a.id, task_id=a.task_id)
+                                                  "tool_calls": a.used_tool_calls},
+                                        # the agent's counters flat, under their column names (the web reads these)
+                                        "used_tokens_in": a.used_tokens_in, "used_tokens_out": a.used_tokens_out,
+                                        "used_model_calls": a.used_model_calls, "used_tool_calls": a.used_tool_calls,
+                                        "step_n": a.step_n}, agent_id=a.id, task_id=a.task_id)
         self._warnings(s, run, a)
         if rows:
             loop_n = self._repeats(s, a, rows[-1])

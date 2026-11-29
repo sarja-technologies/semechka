@@ -48,7 +48,10 @@ def agent_out(a: WkAgent) -> dict:
             "used": {"tokens_in": a.used_tokens_in, "tokens_out": a.used_tokens_out, "model_calls": a.used_model_calls,
                      "tool_calls": a.used_tool_calls, "wall_ms": a.used_wall_ms},
             "waiting_on": a.waiting_on or {}, "result_summary": a.result_summary, "error": a.error, "crash_count": a.crash_count,
-            "created_at": a.created_at, "started_at": a.started_at, "finished_at": a.finished_at}
+            "created_at": a.created_at, "started_at": a.started_at, "finished_at": a.finished_at,
+            # the same counters under their column names (models.py), as the web reads them
+            "used_tokens_in": a.used_tokens_in, "used_tokens_out": a.used_tokens_out, "used_model_calls": a.used_model_calls,
+            "used_tool_calls": a.used_tool_calls, "used_wall_ms": a.used_wall_ms}
 
 
 def task_out(st, t: WkTask, org_id: str) -> dict:
@@ -68,6 +71,13 @@ def call_out(st, tc: WkToolCall, org_id: str) -> dict:
             "finished_at": tc.finished_at}
 
 
+def call_event(st, tc: WkToolCall, org_id: str) -> dict:
+    """A tool_call event: the full record under `call`, and its main fields flat too (the web reads them at the top level)."""
+    c = call_out(st, tc, org_id)
+    return {"call": c, "tool_call_id": c["id"], "tool": c["tool"], "args": c["args"], "effect": c["effect"], "risk": c["risk"],
+            "status": c["status"], "summary": c["result_summary"]}
+
+
 def run_out(run: WkRun) -> dict:
     b = run.budget or {}
     return {"id": run.id, "org_id": run.org_id, "profile_id": run.profile_id, "project_id": run.project_id,
@@ -78,7 +88,9 @@ def run_out(run: WkRun) -> dict:
                          "agents": run.used_agents, "wall_ms": run.used_wall_ms},
             "max_parallel_agents": run.max_parallel_agents, "cancel_requested": run.cancel_requested,
             "pause_requested": run.pause_requested, "last_event_id": run.last_event_id, "error": run.error,
-            "created_at": run.created_at, "started_at": run.started_at, "finished_at": run.finished_at, "updated_at": run.updated_at}
+            "created_at": run.created_at, "started_at": run.started_at, "finished_at": run.finished_at, "updated_at": run.updated_at,
+            "used_tokens_in": run.used_tokens_in, "used_tokens_out": run.used_tokens_out, "used_tool_calls": run.used_tool_calls,
+            "used_agents": run.used_agents, "used_wall_ms": run.used_wall_ms}
 
 
 # ---- ownership (404 for everything a person does not own) ----------------------------------------------------------------
@@ -293,6 +305,37 @@ def add_inbox(st, s, run: WkRun, *, text: str, kind: str = "message", sender: st
     return row
 
 
+ATTACH_KEYS = ("workspace_path", "source_id", "artifact_id", "title")
+
+
+def clean_attachments(attachments: list | None) -> list[dict]:
+    """The person's attachments ({workspace_path | source_id | artifact_id, title}): known keys only, short strings."""
+    out = []
+    for a in attachments or []:
+        if not isinstance(a, dict):
+            continue
+        x = {k: str(a[k]).strip()[:500] for k in ATTACH_KEYS if isinstance(a.get(k), str) and str(a[k]).strip()}
+        if "workspace_path" in x:
+            x["workspace_path"] = x["workspace_path"].removeprefix("/work/").lstrip("/")
+        if any(k in x for k in ATTACH_KEYS[:3]):
+            out.append(x)
+    return out[:20]
+
+
+def attachment_note(atts: list[dict]) -> str:
+    """What the agent reads about the attachments (the stored message keeps the person's text as written)."""
+    lines = []
+    for a in atts:
+        title = f" \"{a['title']}\"" if a.get("title") else ""
+        if a.get("workspace_path"):
+            lines.append(f"- workspace file /work/{a['workspace_path']}{title} (read it with read_file)")
+        elif a.get("artifact_id"):
+            lines.append(f"- artifact {a['artifact_id']}{title}")
+        else:
+            lines.append(f"- source {a['source_id']}{title}")
+    return ("\n\n[The person attached]\n" + "\n".join(lines)) if lines else ""
+
+
 def submit_message(st, s, *, user, principal, cid: str, text: str, kind: str | None = None, attachments: list | None = None,
                    client_msg_id: str | None = None, agent_id: str | None = None, strategy: str | None = None) -> dict:
     """POST /conversations/{cid}/messages: a new run when none is active, else the run's inbox (or its queue)."""
@@ -311,10 +354,12 @@ def submit_message(st, s, *, user, principal, cid: str, text: str, kind: str | N
             return {"message_id": old.id, "run_id": old.run_id,
                     "delivered": "queued" if ib is not None and ib.kind == "queue" else "inbox"}
     kind = kind or "message"
+    attachments = clean_attachments(attachments)
+    agent_text = text + attachment_note(attachments)       # attachments reach the agent, not only the message list
     run = active_run(s, conv.id)
     if run is None:
         idem = hashlib.sha1(f"{conv.id}:{client_msg_id}".encode()).hexdigest() if client_msg_id else None
-        run = new_run(st, s, user=user, principal=principal, conv=conv, goal=text, strategy=strategy, idempotency_key=idem)
+        run = new_run(st, s, user=user, principal=principal, conv=conv, goal=agent_text, strategy=strategy, idempotency_key=idem)
         msg = prof_mod.append_message(st, s, conv, role="user", text=text, run_id=run.id, attachments=attachments,
                                       client_msg_id=client_msg_id)
         s.flush()
@@ -329,7 +374,7 @@ def submit_message(st, s, *, user, principal, cid: str, text: str, kind: str | N
     msg = prof_mod.append_message(st, s, conv, role="user", text=text, run_id=run.id, attachments=attachments,
                                   client_msg_id=client_msg_id)
     s.flush()
-    add_inbox(st, s, run, text=text, kind=kind, target_agent_id=target, client_msg_id=client_msg_id, message_id=msg.id)
+    add_inbox(st, s, run, text=agent_text, kind=kind, target_agent_id=target, client_msg_id=client_msg_id, message_id=msg.id)
     interrupt = None
     if kind in ("interrupt", "redirect"):
         lead = lead_of(s, run.id)
@@ -357,7 +402,8 @@ def deliver_inbox(st, s, run: WkRun, a: WkAgent) -> int:
         a.step_n = n + 1
         r.status, r.delivered_agent_id, r.delivered_step, r.delivered_at = "delivered", a.id, n, time.time()
         _ev(st, s, run, "inbox_delivered", {"inbox_id": r.id, "kind": r.kind, "sender": r.sender, "step_n": n,
-                                            "message_id": body.get("message_id")}, agent_id=a.id, task_id=a.task_id)
+                                            "message_id": body.get("message_id"), "client_msg_id": r.client_msg_id},
+            agent_id=a.id, task_id=a.task_id)
     return len(rows)
 
 
@@ -790,7 +836,7 @@ def decide_call(st, s, tc: WkToolCall, run: WkRun, *, approve: bool, note: str =
         tc.result_enc = enc(st, run.org_id, "The person denied this action." + (f" Their note: {note}" if note else "")
                             + " Do not try the same thing again in another form.")
     _ev(st, s, run, "approval_resolved", {"tool_call_id": tc.id, "tool": tc.tool, "decision": "approve" if approve else "deny",
-                                          "by": by}, agent_id=tc.agent_id)
+                                          "by": by, "decided_by": by, "note": note}, agent_id=tc.agent_id)
     a = s.get(WkAgent, tc.agent_id)
     if approve and note and a is not None:
         add_inbox(st, s, run, text=f"The person approved {tc.tool} and added: {note}", sender="user", target_agent_id=a.id)
@@ -923,12 +969,13 @@ def _mirror(st, s, run: WkRun, *, status: str, result: str, error: str) -> None:
     if result:
         cites = citations(st, s, run, result)
         msg = prof_mod.append_message(st, s, conv, role="assistant", text=result, run_id=run.id, citations=cites)
-        _ev(st, s, run, "message", {"message_id": getattr(msg, "id", None), "role": "assistant", "text": clip(result, 20000),
+        body = clip(result, 20000)
+        _ev(st, s, run, "message", {"message_id": getattr(msg, "id", None), "role": "assistant", "text": body, "content": body,
                                     "citations": cites, "partial": status == "partial_success"})
     else:
         text = f"The run did not finish: {error or 'unknown error'}"
         msg = prof_mod.append_message(st, s, conv, role="system", text=text, run_id=run.id)
-        _ev(st, s, run, "message", {"message_id": getattr(msg, "id", None), "role": "system", "text": text})
+        _ev(st, s, run, "message", {"message_id": getattr(msg, "id", None), "role": "system", "text": text, "content": text})
 
 
 def _follow_up(st, s, run: WkRun) -> str | None:
@@ -967,7 +1014,8 @@ def _follow_up(st, s, run: WkRun) -> str | None:
         m = s.get(WorkMessage, mid) if mid else None
         if m is not None:
             m.run_id = nxt.id
-    _ev(st, s, run, "notice", {"kind": "follow_up", "run_id": nxt.id, "text": "Your queued message started a new run."})
+    # next_run_id, not run_id: a durable event's run_id is the run whose stream carries it (events._row)
+    _ev(st, s, run, "notice", {"kind": "follow_up", "next_run_id": nxt.id, "text": "Your queued message started a new run."})
     return nxt.id
 
 
@@ -983,8 +1031,10 @@ def run_view(st, s, run: WkRun) -> dict:
             "agents": [agent_out(a) for a in agents], "pending_approvals": pending, "approvals": approvals}
 
 
-def list_runs(st, s, user_id: str, *, active: bool, limit: int = 50) -> list[dict]:
+def list_runs(st, s, user_id: str, *, active: bool, limit: int = 50, project_id: str | None = None) -> list[dict]:
     q = select(WkRun).where(WkRun.user_id == user_id)
+    if project_id is not None:
+        q = q.where(WkRun.project_id == project_id)
     if active:
         q = q.where(WkRun.status.not_in(RUN_TERMINAL))
     out = []
