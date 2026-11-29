@@ -1229,11 +1229,22 @@ def main() -> int:
     ap.add_argument("--only", default="")
     ap.add_argument("--demo", action="store_true")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--salted-acceptance", action="store_true",
+                    help="the 0.22.0 deploy acceptance on Salted (port 8788) with throwaway accounts only: never restarts or "
+                         "kills the instance (no restart scenario, no --restart/--kill/--start command); Roasted and staging "
+                         "stay refused")
     a = ap.parse_args()
     port = urllib.parse.urlsplit(a.base).port
-    if port in REFUSED_PORTS or a.instance.lower() in REFUSED_NAMES or any(n in str(a.db or "") for n in REFUSED_NAMES):
-        sys.exit("refusing: this is a production or staging instance")
     names = [x.strip() for x in a.only.split(",") if x.strip()] or list(ALL)
+    if a.salted_acceptance:
+        if port != 8788 or a.instance.lower() != "salted":
+            sys.exit("refusing: --salted-acceptance is only for the Salted instance on port 8788")
+        if "restart" in names or a.restart_cmd or a.kill_cmd or a.start_cmd:
+            sys.exit("refusing: Salted is never restarted or killed by this script (drop the restart scenario and commands)")
+        if any(n in str(a.db or "") for n in ("roasted", "staging")):
+            sys.exit("refusing: this is a production or staging instance")
+    elif port in REFUSED_PORTS or a.instance.lower() in REFUSED_NAMES or any(n in str(a.db or "") for n in REFUSED_NAMES):
+        sys.exit("refusing: this is a production or staging instance")
     if a.demo and "demo" not in names:
         names.append("demo")
     MEM.start()
