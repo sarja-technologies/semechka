@@ -501,6 +501,8 @@ async def _plan_revise(ctx: ToolCtx, args: dict) -> ToolResult:
             f"{', '.join(ch['kept']) or 'none'}.")
     text += (" The plan now waits for the person's approval; tasks start after they approve it. Call wait_for to wait."
              if out["needs_approval"] else " Tasks start as soon as their dependencies are done. Call wait_for to collect results.")
+    text += (" Every planned task gets its own agent automatically: do not start planned tasks again with spawn_agent (that"
+             " duplicates the work); revise the plan instead.")
     return ToolResult(content=text, summary=f"Plan v{out['version']}", data=out)
 
 

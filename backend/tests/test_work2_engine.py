@@ -520,6 +520,8 @@ def test_deep_plan_waits_for_approval_then_runs_tasks_in_dependency_order(w2):
     assert "### a: Collect\ndata collected" in first_b
     first_a = w2.model.calls_for("ta")[0]["messages"][1]["content"]
     assert "depends on" not in first_a
+    plan_result = [x for x in w2.model.calls_for("lead")[1]["messages"] if x.get("role") == "tool"][-1]["content"]
+    assert "do not start planned tasks again with spawn_agent" in plan_result
     assert w2.api.post(f"/api/work/v2/runs/{rid}/plan/approve").status_code == 409
 
 
