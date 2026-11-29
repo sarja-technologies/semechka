@@ -56,5 +56,10 @@ case "$cmd" in
   images)
     as_account podman images --format 'table {{.Repository}}:{{.Tag}}\t{{.ID}}\t{{.Digest}}\t{{.Size}}'
     ;;
+  image-config)
+    ref="${2:-}"; [[ "$ref" =~ ^[a-z0-9./:@_-]+$ ]] || { echo "usage: ops.sh image-config <image>" >&2; exit 2; }
+    as_account podman image inspect --format 'user={{.Config.User}} entrypoint={{.Config.Entrypoint}} cmd={{.Config.Cmd}} workdir={{.Config.WorkingDir}} volumes={{.Config.Volumes}} ports={{.Config.ExposedPorts}}' "$ref"
+    as_account podman image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$ref" | sed -E 's/^([A-Za-z_]*(SECRET|KEY|TOKEN|PASS)[A-Za-z_]*)=.*/\1=<hidden>/'
+    ;;
   *) echo "unknown command $cmd" >&2; exit 2 ;;
 esac

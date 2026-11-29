@@ -74,7 +74,7 @@ def create_ws_dir(ws_root: Path, instance: str, ws: str) -> Path:
     p = ws_root / check_instance(instance) / check_id(ws)
     for d in (ws_root / instance, p):
         try:
-            os.mkdir(d, 0o750)
+            os.mkdir(d, 0o700)            # only workrun (= container user 1000 via keep-id) needs it
         except FileExistsError:
             pass
         st = os.lstat(d)

@@ -275,7 +275,9 @@ class Sessions:
                 names = c.get("Names") or []
                 name = names[0] if isinstance(names, list) and names else str(names)
                 containers[name] = c
+        handled: set[str] = set()                          # containers of sessions this pass knew about
         for s in self.store.sessions(state="running"):
+            handled.add(s["container"])
             c = containers.get(s["container"])
             if r.rc == 0 and c is None:
                 await self.execs.reconcile()
@@ -305,10 +307,10 @@ class Sessions:
                     for x in busy:
                         await self.execs.cancel(x["id"])
                     self.log("quota_runaway_cancelled", session=s["id"], workspace=s["workspace"])
-        known = {s["container"] for s in self.store.sessions(state="running")}
+        known = handled | {s["container"] for s in self.store.sessions(state="running")}
         for name, c in containers.items():
             labels = c.get("Labels") or {}
-            if labels.get("semechka.session") and name not in known:
+            if labels.get("semechka.session") and name not in known:     # no session row: left from a crash or a purge
                 await P.run(self.cfg, [self.cfg.podman, "rm", "-f", "-t", "2", name], timeout=60)
                 stats["orphans"] += 1
                 self.log("orphan_removed", container=name)
