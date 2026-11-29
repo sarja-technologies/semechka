@@ -1,0 +1,17 @@
+# semechka-browser:1 - template "browser": the work image plus headless Chromium (Playwright) and the in-container browser
+# daemon that keeps one persistent page per session. Chromium runs with --no-sandbox because the container itself is the
+# sandbox (no capabilities, no secrets, egress only through the host policy).
+FROM localhost/semechka-work:1
+USER root
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+RUN pip install --no-cache-dir playwright==1.65.2 \
+ && python3 -m playwright install --with-deps --only-shell chromium \
+ && rm -rf /var/lib/apt/lists/* \
+ && chmod -R a+rX /opt/ms-playwright \
+ && pip freeze > /opt/semechka/pip-freeze.txt
+COPY browserd.py bctl.py /opt/semechka/
+RUN chmod 0555 /opt/semechka/browserd.py /opt/semechka/bctl.py \
+ && python3 -m py_compile /opt/semechka/browserd.py /opt/semechka/bctl.py && rm -rf /opt/semechka/__pycache__
+LABEL org.semechka.work.template="browser"
+USER 1000:1000
+CMD ["python3", "-I", "/opt/semechka/browserd.py"]

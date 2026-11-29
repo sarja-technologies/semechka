@@ -1,0 +1,13 @@
+# semechka-research:1 - the research daemon (fetch, main-text extraction, PDF text, optional rendered fetch) that runs in
+# the research pod next to SearXNG. Built on the browser image so a rendered fetch can use the same headless Chromium.
+# All hostile HTML/PDF parsing happens here, inside the container, never in the workhost process.
+FROM localhost/semechka-browser:1
+USER root
+RUN pip install --no-cache-dir trafilatura==2.4.0 httpx==0.28.1 \
+ && pip freeze > /opt/semechka/pip-freeze.txt
+COPY researchd.py /opt/semechka/researchd.py
+RUN chmod 0555 /opt/semechka/researchd.py && python3 -m py_compile /opt/semechka/researchd.py \
+ && rm -rf /opt/semechka/__pycache__
+LABEL org.semechka.work.template="research"
+USER 1000:1000
+CMD ["python3", "-I", "/opt/semechka/researchd.py"]

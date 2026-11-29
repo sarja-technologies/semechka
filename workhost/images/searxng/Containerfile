@@ -1,0 +1,6 @@
+# semechka-searxng:1 - pinned SearXNG with our settings baked in (no host mounts at run time).
+# SEARXNG_IMAGE is pinned by digest in workhost/images/LOCK.md and passed by 70-build-images.sh.
+ARG SEARXNG_IMAGE
+FROM ${SEARXNG_IMAGE}
+COPY settings.yml /etc/searxng/settings.yml
+LABEL org.semechka.work.template="searxng"
