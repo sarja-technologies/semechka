@@ -33,7 +33,7 @@
 {/snippet}
 
 <div class="mp">
-  <h3>Models{scope === 'conversation' ? ' for this conversation' : ''}</h3>
+  {#if scope === 'conversation'}<h3>Models for this conversation</h3>{/if}
   {#if w2.modelsError}<p class="small err">{w2.modelsError}</p>{:else if !w2.models.length}<p class="small muted">The server reports no models for Work.</p>{/if}
   {#each ROLES as r (r)}
     {@const inh = inheritedFrom(r)}
