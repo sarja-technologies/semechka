@@ -9,12 +9,12 @@
   import type { KnowledgeRec } from '$lib/work2/types';
 
   let { owner, name }: { owner: { profile: string } | { project: string }; name: string } = $props();
-  let items = $state<KnowledgeRec[]>([]), state = $state<'loading' | 'ready' | 'error'>('loading'), error = $state('');
+  let items = $state<KnowledgeRec[]>([]), phase = $state<'loading' | 'ready' | 'error'>('loading'), error = $state('');
   const key = $derived(JSON.stringify(owner));
   async function load() {
-    try { items = await W.knowledge(owner); state = 'ready'; } catch (e) { error = W.errMsg(e); state = 'error'; }
+    try { items = await W.knowledge(owner); phase = 'ready'; } catch (e) { error = W.errMsg(e); phase = 'error'; }
   }
-  $effect(() => { void key; state = 'loading'; load(); });
+  $effect(() => { void key; phase = 'loading'; load(); });
   // keep checking while the server is still indexing something (bounded: stops when nothing is pending)
   $effect(() => { if (!items.some((k) => k.status === 'pending')) return; const t = setTimeout(load, 3000); return () => clearTimeout(t); });
 
@@ -42,8 +42,8 @@
     <button class="btn ghost sm" type="button" onclick={() => { nErr = ''; note = true; }}><Icon name="edit" size={14} /> Add a note</button>
     <input type="file" multiple hidden bind:this={picker} onchange={upload} aria-label={`Files to add to ${name}`} />
   </div>
-  {#if state === 'loading'}<p class="small muted" role="status">Loading…</p>
-  {:else if state === 'error'}<p class="small err">{error}</p>
+  {#if phase === 'loading'}<p class="small muted" role="status">Loading…</p>
+  {:else if phase === 'error'}<p class="small err">{error}</p>
   {:else if !items.length}<p class="small muted">Nothing yet. Files and notes added here are searched by the agents in every conversation of {name}.</p>
   {:else}
     <ul class="list">

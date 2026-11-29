@@ -2,6 +2,7 @@
   // The workspace's files (the project's, or this conversation's own when it has no project): a folder tree that loads as it
   // opens, upload into a folder, and one file at a time in the viewer with download and delete. Delete asks first and says
   // it cannot be undone; closing the viewer only goes back to the tree.
+  import { untrack } from 'svelte';
   import Icon from '$lib/components/Icon.svelte';
   import Modal from '$lib/components/Modal.svelte';
   import FileViewer from './FileViewer.svelte';
@@ -28,8 +29,9 @@
     } catch (err) { dirs[path] = { state: 'error', entries: [], error: W.errMsg(err) }; }
   }
   function refresh() { for (const p of Object.keys(open)) if (open[p]) load(p); }
-  $effect(() => { void ownerKey; dirs = {}; open = { '': true }; target = ''; load(''); });
-  $effect(() => { if (refreshKey) refresh(); });
+  // load() reads the tree it writes, so both run untracked: only the owner and the refresh key restart them
+  $effect(() => { void ownerKey; untrack(() => { dirs = {}; open = { '': true }; target = ''; load(''); }); });
+  $effect(() => { if (refreshKey) untrack(refresh); });
 
   function toggle(e: FileEntry) {
     if (e.kind === 'dir') { open[e.path] = !open[e.path]; target = e.path; if (open[e.path] && !dirs[e.path]) load(e.path); }

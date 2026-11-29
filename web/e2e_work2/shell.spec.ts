@@ -36,7 +36,7 @@ test.describe('phone', () => {
     await page.getByRole('button', { name: 'Show conversations' }).click();
     const side = page.getByRole('complementary', { name: 'Work' });
     await expect(side).toBeVisible();
-    await page.getByRole('button', { name: 'Heat pump market 2026' }).click();
+    await page.getByRole('button', { name: 'Heat pump market 2026', exact: true }).click();
     await page.getByRole('link', { name: 'Compare heat pump subsidies in the Nordics' }).click();
     await expect(side).toBeHidden();
     await expect(page.getByRole('table')).toBeVisible();

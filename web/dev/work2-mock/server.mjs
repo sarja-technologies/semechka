@@ -205,7 +205,7 @@ async function script(r, prompt) {
       }
       await wait(r, 400 + k * 200);
       emit(r, 'tool_result', { agent_id: a, tool_call_id: fc, tool: 'fetch', status: 'succeeded', summary: `${(14 + i * 3 + k).toFixed(0)} KB of text`, seconds: 0.8 + k });
-      const n = S.sources.filter((x) => x.run_id === r.id).length + 1;
+      const n = i * 2 + k + 1; // the number the canned steps and answer cite; the real server numbers by first retrieval
       emit(r, 'source_added', { agent_id: a, source: { id: rid('wps'), n, ...s, retrieved_at: now(), status_code: 200 } });
       spend(a, 5200, 340, 1);
     }

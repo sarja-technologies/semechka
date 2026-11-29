@@ -2,6 +2,7 @@
   // The panel beside a Work conversation. Tabs that have something to show for this conversation are listed; the others stay
   // one click away under "More". Drag its left edge (or use the arrow keys on it) to resize; the width, open state and tab are
   // remembered per person in this browser. Below 900 px it is a full-screen sheet. Closing it only hides it.
+  import { untrack } from 'svelte';
   import Icon from '$lib/components/Icon.svelte';
   import AgentsPanel from './AgentsPanel.svelte';
   import FilesPanel from './FilesPanel.svelte';
@@ -47,7 +48,7 @@
   // replay a finished run the first time a tab needs its events (steps, sources, artifacts, browser)
   $effect(() => {
     const run = f, t = panel.tab;
-    if (run && panel.open && !run.lastId && run.run.status && ['sources', 'artifacts', 'browser', 'terminal', 'agents'].includes(t)) view.replay(run.run.id);
+    if (run && panel.open && !run.lastId && run.run.status && ['sources', 'artifacts', 'browser', 'terminal', 'agents'].includes(t)) untrack(() => view.replay(run.run.id));
   });
 
   // ---- resize --------------------------------------------------------------------------------------------------------

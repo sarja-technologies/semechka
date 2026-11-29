@@ -320,7 +320,8 @@ export function crew(f: RunFold): string {
   return parts.join(', ');
 }
 
-export type Tree = { a: AgentView; kids: Tree[] }[];
+export type TreeNode = { a: AgentView; kids: TreeNode[] };
+export type Tree = TreeNode[];
 /** The agent tree in start order; children under their parent. An agent whose parent is unknown is shown at the root. */
 export function tree(f: RunFold): Tree {
   const by = new Map<string | null, AgentView[]>();

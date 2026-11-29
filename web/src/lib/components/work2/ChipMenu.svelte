@@ -17,8 +17,7 @@
     {#if icon}<Icon name={icon} size={14} />{/if}<span class="lb">{label}</span><Icon name="chevdown" size={13} />
   </button>
   {#if open}
-    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <div class="pop {align}" class:wide role="dialog" aria-label={name} bind:this={pop} onkeydown={key}>{@render children(() => close(true))}</div>
+    <div class="pop {align}" class:wide role="dialog" tabindex="-1" aria-label={name} bind:this={pop} onkeydown={key}>{@render children(() => close(true))}</div>
   {/if}
 </span>
 <style>

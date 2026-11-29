@@ -19,7 +19,7 @@ export async function shot(page: Page, name: string) {
 /** Open the finished conversation of the canned project. */
 export async function openFinished(page: Page) {
   await page.goto('/work');
-  await page.getByRole('button', { name: 'Heat pump market 2026' }).click();
+  await page.getByRole('button', { name: 'Heat pump market 2026', exact: true }).click();
   await page.getByRole('link', { name: 'Compare heat pump subsidies in the Nordics' }).click();
   await expect(page.getByRole('table')).toBeVisible();
 }

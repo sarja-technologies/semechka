@@ -9,15 +9,15 @@
   import type { MemoryRec } from '$lib/work2/types';
 
   let { profileId, projectId = null }: { profileId: string; projectId?: string | null } = $props();
-  let items = $state<MemoryRec[]>([]), state = $state<'loading' | 'ready' | 'error'>('loading'), error = $state('');
+  let items = $state<MemoryRec[]>([]), phase = $state<'loading' | 'ready' | 'error'>('loading'), error = $state('');
   async function load() {
     try {
       const all = await W.memories(profileId, projectId ? { project_id: projectId } : {});
       items = all.filter((m) => m.status !== 'rejected' && (projectId ? m.project_id === projectId : m.scope === 'profile' || !m.project_id));
-      state = 'ready';
-    } catch (e) { error = W.errMsg(e); state = 'error'; }
+      phase = 'ready';
+    } catch (e) { error = W.errMsg(e); phase = 'error'; }
   }
-  $effect(() => { void profileId; void projectId; state = 'loading'; load(); });
+  $effect(() => { void profileId; void projectId; phase = 'loading'; load(); });
   const proposed = $derived(items.filter((m) => m.status === 'proposed'));
   const active = $derived(items.filter((m) => m.status === 'active'));
   const KIND: Record<string, string> = { fact: 'Fact', preference: 'Preference', context: 'Context', lesson: 'Lesson' };
@@ -65,8 +65,8 @@
 {/snippet}
 
 <div class="ml">
-  {#if state === 'loading'}<p class="small muted" role="status">Loading…</p>
-  {:else if state === 'error'}<p class="small err">{error}</p>
+  {#if phase === 'loading'}<p class="small muted" role="status">Loading…</p>
+  {:else if phase === 'error'}<p class="small err">{error}</p>
   {:else}
     {#if proposed.length}
       <h3>Waiting for your review</h3>

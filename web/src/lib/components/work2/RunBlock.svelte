@@ -61,7 +61,7 @@
   const whoOf = (aid: string) => (!aid || aid === lead ? 'Lead' : roleLabel(f.agents[aid]?.role ?? 'agent'));
   const tasksTodo = $derived(f.tasks.filter((t) => !['cancelled', 'skipped'].includes(t.status)));
   let planBusy = $state(false);
-  async function removeTask(id: string) { planBusy = true; await view.revisePlan(rid, f.tasks.filter((t) => t.id !== id).map(({ id: _i, status: _s, ...t }) => t)); planBusy = false; }
+  async function removeTask(id: string) { planBusy = true; await view.revisePlan(rid, f.tasks.filter((t) => t.id !== id).map(({ status: _s, ...t }) => t)); planBusy = false; }
   async function startPlan() { planBusy = true; await view.approvePlan(rid); planBusy = false; }
 </script>
 

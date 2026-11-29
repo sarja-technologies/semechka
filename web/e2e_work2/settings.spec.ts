@@ -79,7 +79,7 @@ test('project settings: brief, permission mode, decisions, findings, history; ar
   await page.getByRole('button', { name: 'Archive project…' }).click();
   await page.getByRole('dialog', { name: 'Archive this project?' }).getByRole('button', { name: 'Archive project' }).click();
   await page.waitForURL(/\/work(\?|$)/);
-  await expect(page.getByRole('button', { name: 'Heat pump market 2026' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Heat pump market 2026', exact: true })).toHaveCount(0);
 });
 
 test('sidebar: switch profile, new project, rename and delete a conversation', async ({ page }) => {
