@@ -912,6 +912,12 @@ DEFS: list[Def] = [
     Def("work2.instance", W2, "Instance name on the execution host", "Separates this server's workspaces from other Semechka servers "
         "that share the execution host.", "string", "", scopes=["deployment"], edit_perm="admin.settings.edit"),
     # ---- end of the shared Work block; workstream sub-blocks follow ----------------------------------------------------------
+    # ---- work2:workhost ----
+    Def("work2.exec_backend", W2, "Where Work runs commands",
+        "Automatic: the execution host when its address is set, otherwise the Spark's no-network sandbox (Python and a few "
+        "tools only, no files kept). Off: Work cannot run commands.", "enum", "auto", choices=["auto", "aurora", "spark", "off"],
+        scopes=["deployment"], edit_perm="admin.settings.edit"),
+    # ---- end work2:workhost ----
 ]
 
 BY_ID: dict[str, Def] = {d.id: d for d in DEFS}
