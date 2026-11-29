@@ -590,7 +590,8 @@ class AgentRunner:
             return
         L = limits(st, s)
         content = clip(res.content or "", L.output_chars)
-        tc.status = status or ("failed" if res.is_error else "succeeded")
+        tc.status = status or ("cancelled" if a.status == "cancelling" or a.cancel_requested
+                               else "failed" if res.is_error else "succeeded")
         tc.result_enc = enc(st, run.org_id, content)
         tc.result_summary = clip(res.summary or first_line(content, 200), 590)
         tc.error = first_line(content, 300) if res.is_error else ""

@@ -282,14 +282,12 @@ async def run_exec(ctx: ToolCtx, *, shell: str, cwd: str, timeout_s: int, networ
                     await asyncio.sleep(0.5)
                 break
             await asyncio.wait([pump_t, cancel_t], timeout=2.0, return_when=asyncio.FIRST_COMPLETED)
+        if not pump_t.done():   # let the stream deliver its last chunks (bounded), then stop it
+            await asyncio.wait([pump_t], timeout=2.0)
     finally:
         cancel_t.cancel()
-        try:
-            await asyncio.wait_for(asyncio.shield(pump_t), 2.0)
-        except (asyncio.TimeoutError, asyncio.CancelledError):
+        if not pump_t.done():
             pump_t.cancel()
-        except Exception:
-            pass
     if res.state == "lost":
         return ToolResult(content="The command was lost: the execution host restarted or dropped it. It may have partly run; "
                                   "check the workspace before running it again.", summary=f"{label}: lost", is_error=True,
