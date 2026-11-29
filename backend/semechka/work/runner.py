@@ -480,7 +480,7 @@ class AgentRunner:
         if self.cancel_ev.is_set():
             ev.set()
         self.call_cancels[c.id] = ev
-        self._interruptible[c.id] = spec.effect == "read" or spec.replay == "reattach"
+        self._interruptible[c.id] = spec.effect == "read"   # an interrupt never kills a command or a write half-way
         self._emits[c.id] = []
         ctx = ToolCtx(st=st, run_id=run.id, agent_id=a.id, tool_call_id=c.id, idempotency_key=c.idempotency_key,
                       user_id=run.user_id, org_id=run.org_id, profile_id=run.profile_id, project_id=run.project_id,

@@ -190,6 +190,9 @@ def choose_model(st, s, principal, role: str, run_or_conv, *, requested: str | N
         if why:
             raise WorkError("bad_model", why, 422)
         return info
+    if isinstance(run_or_conv, WkRun):   # keep a run on few models (modelcaps prefers the ones it already uses)
+        prefs["in_run"] = sorted({m for (m,) in s.execute(select(WkAgent.model_id).where(WkAgent.run_id == run_or_conv.id)).all() if m})
+    prefs.setdefault("org_id", run_or_conv.org_id)
     info = mc.choose(st, s, principal, ROLE_PREF.get(role, "subagent"), prefs=prefs, pool=pool, need=frozenset(),
                      prefer_loaded=True, exclude=frozenset(exclude))
     if _ok_model(info, pool):

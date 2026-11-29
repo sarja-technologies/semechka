@@ -111,7 +111,21 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             work_task = asyncio.create_task(work_svc.sweeper(st))  # idle stop + periodic reconcile
         jobs_task = asyncio.create_task(jobs_svc.pump(st)) if cfg.background else None  # durable workspace jobs
         seen_task = asyncio.create_task(_seen_flusher(st)) if cfg.background else None
+        # ---- work2:engine ----
+        work2_started = False
+        if cfg.background:  # Work 0.22.0 orchestrator: boot reconcile (resume what a previous process left), then the supervisor
+            from .work import engine as work2_engine
+            try:
+                await work2_engine.start(st)
+                work2_started = True
+            except Exception:
+                log.exception("work2: the orchestrator did not start; Work runs wait until the next start")
+        # ---- end work2:engine ----
         yield
+        # ---- work2:engine ----
+        if work2_started:  # graceful drain: running agents -> interrupted (resumed at the next start), container jobs keep running
+            await work2_engine.stop(st)
+        # ---- end work2:engine ----
         for t in (task, media_task, film_task, jobs_task, seen_task, work_task):
             if t:
                 t.cancel()
@@ -159,6 +173,10 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
     for r in (setup.router, auth.router, me.router, tokens.router, chat.router, media_extras.router, media.router, media_image.router, media_assets.router, history.router, editor.router, film.router, studio.router, studio3d.router, imajutsu.router, knowledge.router, assistants.router, queue.router, admin_people.router, admin_config.router, admin_content.router, admin_media.router, catalog.router, lifecycle.router, theme.router, misc.router, sso.router, orgs.router, files.router, agents.router, cloud_admin.router, trinodal.router, schemra.router, work.router, work.skills_router, work_goose.router):
         app.include_router(r)
+    # ---- work2:engine ----
+    from .routers import work_v2
+    app.include_router(work_v2.router)
+    # ---- end work2:engine ----
 
     web = cfg.web_dir
     if web and web.exists():

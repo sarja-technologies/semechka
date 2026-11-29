@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import threading
 import time
 from collections import deque
@@ -25,6 +26,8 @@ from sqlalchemy import event as sa_event, select, update
 
 from .journal import RUN_TERMINAL, dec, enc
 from .models import WkEvent, WkRun
+
+log = logging.getLogger("semechka.work")
 
 DELTA_INTERVAL_S = 0.1      # <= 10 frames per second per agent
 SAFETY_POLL_S = 10.0
@@ -60,6 +63,17 @@ def add(st, s, *, run_id: str, org_id: str, type: str, payload: dict | None = No
 
 def _publish_after_commit(st, s, run_id: str) -> None:
     s.info.setdefault("wk_publish", set()).add(run_id)
+    _listen(st, s)
+
+
+def on_commit(st, s, fn) -> None:
+    """Run fn() once after this session's next commit, never on rollback: wake the supervisor only when what it should act
+    on is visible to it (a kick before the commit can find nothing and let it sleep)."""
+    s.info.setdefault("wk_after", []).append(fn)
+    _listen(st, s)
+
+
+def _listen(st, s) -> None:
     if s.info.get("wk_listening"):
         return
     s.info["wk_listening"] = True
@@ -68,9 +82,15 @@ def _publish_after_commit(st, s, run_id: str) -> None:
     def committed(sess):
         for rid in sess.info.pop("wk_publish", set()):
             h.publish(rid)
+        for fn in sess.info.pop("wk_after", []):
+            try:
+                fn()
+            except Exception:
+                log.exception("work2: after-commit hook failed")
 
     def rolled_back(sess, _tx=None):
         sess.info.pop("wk_publish", None)
+        sess.info.pop("wk_after", None)
 
     sa_event.listen(s, "after_commit", committed)
     sa_event.listen(s, "after_soft_rollback", rolled_back)
