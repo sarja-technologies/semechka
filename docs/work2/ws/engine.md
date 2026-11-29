@@ -154,7 +154,7 @@ The supervisor, runner, policy, tools, events and HTTP routes are the real code.
 
 ## Test evidence
 
-See the section "Evidence" at the end (commands and pass counts as run on Aurora).
+See "Evidence" at the end (commands and pass counts on Aurora).
 
 ## Known limitations / not verified
 
@@ -213,3 +213,34 @@ See the section "Evidence" at the end (commands and pass counts as run on Aurora
   `: end` as the end of the run stream.
 
 ## Evidence
+
+Run on Aurora (Python 3.14 venv `~/work/semechka-h3refs/.venv`, `nice -n 10`), 2026-11-30, branch `work2/engine`:
+
+- `pytest -q tests/test_work2_policy.py tests/test_work2_engine.py tests/test_settings_audit_ops.py` gave **49 passed**:
+  8 policy/hub/context unit tests, 27 engine tests and 14 existing settings-registry tests. Each run took about 125 s. The
+  run was repeated 3 times in a row with no flake, the last 2 after the final code change.
+- `test_work2_engine.py` covers:
+  - **Agents and delegation:** a single-agent answer, mirrored into the conversation (and idempotent on `client_msg_id`); a
+    lead starting 3 concurrent subagents (running intervals overlap; the lead is parked with no runner); depth-2 delegation
+    (the leaf at depth 2 has no `spawn_agent`); a dynamic follow-up spawn; a subagent cannot widen its mode.
+  - **Modes and approvals:** Ask-mode approve and deny, with the approval surviving a supervisor crash and restart;
+    Automatic runs commands but parks an elevated one (`curl | sh`), and an install with network runs; Full runs everything
+    except a forbidden command.
+  - **Budgets:** the token budget ends in a wrap-up turn and a `partial_success`; the tool-call budget is enforced.
+  - **Control:** a tree-wide cancel kills a running command through the host's `exec_cancel`; pause and resume; an inbox
+    message mid-run; an interrupt that stops a 30 s model turn; a queued message that starts a follow-up run.
+  - **Durability:** a simulated restart, both as a crash (new boot_id, `crash_count` 1, the command re-attached by its exec
+    handle and started exactly once) and as a graceful drain; lease fencing (a stale epoch is rejected and the stale runner
+    stops without writing); the reaper re-queuing an expired lease; an approval denied after its timeout.
+  - **Planning and errors:** a deep plan waits for approval, is edited by the person, then runs its tasks in dependency
+    order; transient model errors are retried and an unavailable model falls back to another one; loop detection stops a
+    repeating agent.
+  - **Events, views and API:** SSE `since` and Last-Event-ID resume; focus deltas (only for the focused agent; none without
+    focus); the transcript and tool-call result views; API auth (401 anonymous, 404 for another user's run, agent,
+    conversation and workspace); the workspace routes and the person's terminal (upload, tree, download, path refusal, exec
+    stream, forged exec id refused).
+- `pytest -q tests/test_security_hardening.py tests/test_commit_before_response.py` gave 33 passed and 1 failed. The failure
+  is `test_every_non_public_route_rejects_anonymous_callers` on `GET /api/media/assets/{aid}/download` (422), which is not a
+  Work route. It fails the same way on the base commit 2caf90d (checked on Aurora), so it is pre-existing. Every
+  `/api/work/v2` route answered 401.
+
