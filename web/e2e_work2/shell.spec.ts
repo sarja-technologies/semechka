@@ -1,7 +1,7 @@
 // Work in the app shell: the Work tab is in the navigation only when the server offers Work, Chat no longer has the
 // Chat | Work switch, a person without a profile is asked to create one, and phones get the sidebar and panel as sheets.
 import { expect, test } from '@playwright/test';
-import { mobile, openFinished, reset, shot } from './support';
+import { mobile, openFinished, reset, shot, openTab } from './support';
 
 test.beforeEach(async ({ request }) => { await reset(request); });
 
@@ -46,7 +46,7 @@ test.describe('phone', () => {
     const box = (await panel.boundingBox())!;
     expect(Math.round(box.width)).toBe(390);
     expect(Math.round(box.height)).toBeGreaterThan(800);
-    await panel.getByRole('tab', { name: 'Sources' }).click();
+    await openTab(panel, 'Sources');
     await expect(panel.locator('ol[aria-label="Sources"] > li')).toHaveCount(6);
     await panel.getByRole('button', { name: 'Close the panel' }).click();
     await expect(panel).toBeHidden();

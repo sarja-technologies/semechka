@@ -113,3 +113,12 @@ const LOOK: Record<string, StatusLook> = {
   cancelled: { label: 'Stopped', tone: 'idle', icon: 'stop' }
 };
 export const look = (s: string | undefined | null): StatusLook => LOOK[s ?? ''] ?? { label: s ? s.replace(/_/g, ' ') : 'Unknown', tone: 'idle', icon: 'ring' };
+
+/** A title from the first line of a request: whole words up to `max` characters, with an ellipsis when cut. */
+export function titleFrom(text: string, max = 80): string {
+  const line = text.trim().split('\n')[0].trim().replace(/\s+/g, ' ');
+  if (line.length <= max) return line;
+  const cut = line.slice(0, max - 1);
+  const sp = cut.lastIndexOf(' ');
+  return `${(sp > max * 0.6 ? cut.slice(0, sp) : cut).replace(/[\s,.;:–-]+$/, '')}…`;
+}

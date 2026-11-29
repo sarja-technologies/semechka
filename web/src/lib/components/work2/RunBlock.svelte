@@ -83,7 +83,7 @@
   {#if open}
     <div class="body">
       {#if f.order.length > 1}
-        <div class="tree"><AgentTree {f} {now} selected={panel.open && panel.tab === 'agents' ? panel.agent : null}
+        <div class="tree" class:dup={panel.open && panel.tab === 'agents'}><AgentTree {f} {now} selected={panel.open && panel.tab === 'agents' ? panel.agent : null}
           onselect={(id) => { view.setFocus(id === lead ? null : id); showTab('agents', { agent: id }); }} /></div>
       {/if}
       {#if done && !rows.length}<p class="tiny muted pad">{f.lastId ? 'No steps were recorded for this run.' : 'Loading the steps…'}</p>{/if}
@@ -151,4 +151,5 @@
   .plan li { font-size: 14px; } .plan li > * { vertical-align: middle; }
   .plan .pt { margin-right: 8px; }
   @media (max-width: 560px) { .det { display: none; } .body { margin-left: 6px; padding-left: 8px; } }
+  @media (min-width: 900px) { .tree.dup { display: none; } }
 </style>

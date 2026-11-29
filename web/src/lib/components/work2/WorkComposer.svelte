@@ -84,7 +84,7 @@
       </span>
       <input bind:this={picker} type="file" multiple hidden onchange={picked} aria-label="Choose files" />
       <div class="ctl">{@render controls?.()}</div>
-      <span class="spacer"></span>
+      <span class="acts">
       {#if busy}
         <span class="pop-wrap">
           <button type="button" class="chipb wc-trig" aria-haspopup="menu" aria-expanded={menu === 'kind'} onclick={() => (menu = menu === 'kind' ? null : 'kind')} title={KIND[kind][1]} data-testid="delivery">
@@ -101,6 +101,7 @@
         <button type="button" class="round stop" onclick={onstop} disabled={stopping} aria-label="Stop the run" title={stopping ? 'Stopping' : 'Stop the run and all its agents'}><Icon name="stop" size={15} /></button>
       {/if}
       <button type="button" class="round send" onclick={send} disabled={!canSend} aria-label={busy ? `${KIND[kind][0]}: send to the lead` : 'Send'} title={disabled ? why : 'Send (Enter)'}><Icon name="arrowup" size={18} /></button>
+      </span>
     </div>
   </div>
 </div>
@@ -112,9 +113,9 @@
   .box.off { opacity: 0.7; }
   textarea { all: unset; box-sizing: border-box; width: 100%; min-height: 24px; max-height: 280px; overflow-y: auto; font: inherit; font-size: 15px; line-height: 1.5; color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; padding: 2px 0; }
   textarea::placeholder { color: var(--fg-muted); }
-  .bar { display: flex; align-items: center; gap: 6px; min-width: 0; margin-left: -4px; }
-  .ctl { display: flex; align-items: center; gap: 4px; min-width: 0; flex-wrap: wrap; }
-  .spacer { flex: 1; }
+  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; margin-left: -4px; }
+  .ctl { flex: 1 1 auto; display: flex; align-items: center; gap: 4px; min-width: 0; }
+  .acts { display: flex; align-items: center; gap: 6px; margin-left: auto; flex: none; }
   .round { all: unset; box-sizing: border-box; flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; cursor: pointer; color: var(--fg-2); border: 1px solid var(--border); background: var(--composer-bg); }
   .round:hover:not(:disabled) { background: var(--hover); color: var(--fg); }
   .round:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -122,7 +123,7 @@
   .send { background: var(--btn-primary-bg); color: var(--btn-primary-fg); border-color: var(--btn-primary-bg); }
   .send:hover:not(:disabled) { background: color-mix(in srgb, var(--btn-primary-bg) 88%, var(--bg)); color: var(--btn-primary-fg); }
   .stop { color: var(--fg); }
-  .chipb { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 10px; border-radius: 999px; font-size: 13px; color: var(--fg-2); cursor: pointer; background: var(--bg-2); }
+  .chipb { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 10px; border-radius: 999px; font-size: 13px; color: var(--fg-2); cursor: pointer; background: var(--bg-2); white-space: nowrap; }
   .chipb:hover { color: var(--fg); background: var(--hover); } .chipb:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .pop-wrap { position: relative; display: inline-flex; }
   .wc-pop { position: absolute; z-index: 40; left: 0; bottom: calc(100% + 6px); min-width: 260px; max-width: min(340px, 86vw); padding: 4px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-menu); box-shadow: var(--shadow); display: grid; }
@@ -138,4 +139,6 @@
   .x { all: unset; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; cursor: pointer; color: var(--fg-muted); }
   .x:hover { background: var(--hover); color: var(--fg); } .x:focus-visible { outline: 2px solid var(--accent); }
   @media (pointer: coarse) { .round { width: 40px; height: 40px; } .chipb { height: 36px; } }
+  /* phones: the chips get their own row above the buttons, so neither is squeezed into an unreadable stub */
+  @media (max-width: 560px) { .ctl { order: -1; flex-basis: 100%; margin-left: 4px; } }
 </style>

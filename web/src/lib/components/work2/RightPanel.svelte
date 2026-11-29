@@ -41,7 +41,27 @@
     artifacts: artifacts.length > 0,
     sources: sources.length > 0
   });
-  const shown = $derived(TABS.filter((t) => has[t.id] || t.id === panel.tab));
+  // Tabs with something to show, as many as fit the header at their real measured width; the open tab always stays in the
+  // row, and everything else (empty tabs, and relevant ones that do not fit) is one click away under More.
+  const relevant = $derived(TABS.filter((t) => has[t.id] || t.id === panel.tab));
+  const PRIORITY: Tab[] = ['agents', 'sources', 'artifacts', 'files', 'terminal', 'browser'];
+  let hdW = $state(0), moreW = $state(0);
+  let tabW = $state<Record<string, number>>({});
+  const shown = $derived.by(() => {
+    if (!hdW) return relevant;
+    const w = (id: Tab) => (tabW[id] || 90) + 1;
+    const room = hdW - 12 - 32 - 4; // padding, close button, gap
+    const all = relevant.reduce((n, t) => n + w(t.id), 0);
+    if (all + (relevant.length < TABS.length ? moreW + 10 : 0) <= room) return relevant;
+    const keep = new Set<Tab>([panel.tab]);
+    let used = w(panel.tab);
+    for (const id of PRIORITY) {
+      if (keep.has(id) || !relevant.some((t) => t.id === id)) continue;
+      if (used + w(id) > room - moreW - 10) break;
+      keep.add(id); used += w(id);
+    }
+    return relevant.filter((t) => keep.has(t.id));
+  });
   const more = $derived(TABS.filter((t) => !shown.includes(t)));
   let moreOpen = $state(false);
 
@@ -80,7 +100,11 @@
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div class="grip" role="separator" aria-orientation="vertical" aria-label="Resize the panel" aria-valuemin={PANEL_MIN} aria-valuemax={PANEL_MAX} aria-valuenow={panel.width}
     aria-valuetext={`${panel.width} pixels wide`} tabindex="0" onpointerdown={startResize} onkeydown={resizeKey} data-testid="panel-grip"></div>
-  <div class="hd">
+  <div class="measure" aria-hidden="true">
+    {#each TABS as t (t.id)}<span class="tabm" bind:clientWidth={tabW[t.id]}><Icon name={t.icon} size={14} /><span>{t.label}</span></span>{/each}
+    <span class="tabm" bind:clientWidth={moreW}>More<Icon name="chevdown" size={13} /></span>
+  </div>
+  <div class="hd" bind:clientWidth={hdW}>
     <div class="tabs" role="tablist" aria-label="Panels" tabindex="-1" onkeydown={tabKey}>
       {#each shown as t (t.id)}
         <button role="tab" id={`wk-tab-${t.id}`} aria-selected={panel.tab === t.id} aria-controls="wk-tabpanel" tabindex={panel.tab === t.id ? 0 : -1} onclick={() => showTab(t.id)}>
@@ -119,6 +143,8 @@
   .tabs { display: flex; gap: 1px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
   .tabs::-webkit-scrollbar { display: none; }
   .tabs button { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 8px; border-radius: var(--radius-sm); font-size: 13px; color: var(--fg-muted); cursor: pointer; white-space: nowrap; flex: none; }
+  .measure { position: absolute; left: 0; top: 0; height: 0; overflow: hidden; visibility: hidden; pointer-events: none; display: flex; }
+  .tabm { display: inline-flex; align-items: center; gap: 5px; padding: 0 8px; font-size: 13px; font-weight: 500; white-space: nowrap; flex: none; }
   .tabs button:hover { color: var(--fg); background: var(--hover); }
   .tabs button[aria-selected='true'] { color: var(--fg); background: var(--selected); font-weight: 500; }
   .tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }

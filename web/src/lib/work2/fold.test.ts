@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { apply, crew, emptyRun, isDone, leadId, pendingApprovals, seed, tree, OUTPUT_CAP } from './fold.ts';
 import { backoff, frames, readExecFrame, toEvent } from './frames.ts';
-import { duration, look, parseCsv, tokensText, viewKind } from './format.ts';
+import { duration, look, parseCsv, titleFrom, tokensText, viewKind } from './format.ts';
 
 let n = 0;
 const ev = (type: string, f: Record<string, unknown> = {}) => ({ id: ++n, type, run_id: 'r1', ts: 1000 + n, ...f });
@@ -144,4 +144,10 @@ test('formatters: tokens, durations, status words with a shape, csv, file kinds'
   assert.equal(look('cancelled').label, 'Stopped');
   assert.deepEqual(parseCsv('a,b\n"x, y",2\n').rows, [['a', 'b'], ['x, y', '2']]);
   assert.equal(viewKind('notes.md'), 'markdown'); assert.equal(viewKind('chart.png'), 'image'); assert.equal(viewKind('run.py'), 'text'); assert.equal(viewKind('model.bin'), 'binary');
+});
+
+test('a title is cut at a word with an ellipsis, never mid-word', () => {
+  assert.equal(titleFrom('Short request\nmore'), 'Short request');
+  const t = titleFrom('What are the 2026 heat pump subsidies in Finland, Sweden and Norway, and which market is easiest to sell into?');
+  assert.ok(t.length <= 80); assert.ok(t.endsWith('…')); assert.equal(t, 'What are the 2026 heat pump subsidies in Finland, Sweden and Norway, and which…');
 });

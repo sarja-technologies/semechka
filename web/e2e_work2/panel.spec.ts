@@ -1,7 +1,7 @@
 // The panel beside a conversation, on the finished canned conversation: open and close (remembered), resize by dragging and
 // by keyboard (remembered), and every tab: agents, files (viewer, upload, download, delete), terminal, artifacts, sources.
 import { expect, test } from '@playwright/test';
-import { openFinished, reset, shot } from './support';
+import { openFinished, reset, shot, openTab } from './support';
 import path from 'node:path';
 import { writeFileSync, mkdtempSync } from 'node:fs';
 import os from 'node:os';
@@ -47,14 +47,14 @@ test('agents, files, terminal, artifacts and sources tabs', async ({ page }) => 
   if (!(await panel.isVisible())) await page.getByTestId('panel-toggle').click();
 
   // agents: the run's real tree, and a finished agent's result
-  await panel.getByRole('tab', { name: 'Agents' }).click();
+  await openTab(panel, 'Agents');
   await expect(panel.getByRole('treeitem')).toHaveCount(4);
   await panel.getByRole('treeitem').nth(2).click();
   await expect(panel.getByTestId('agent-detail')).toContainText('ROT deduction at invoice');
   await expect(panel.getByTestId('agent-detail')).toContainText('Qwen3 30B A3B Instruct');
 
   // files: tree, CSV as a table, Markdown rendered, upload, download, delete with confirm
-  await panel.getByRole('tab', { name: 'Files' }).click();
+  await openTab(panel, 'Files');
   await panel.getByRole('button', { name: 'data', exact: true }).click();
   await panel.getByRole('button', { name: /subsidies\.csv/ }).click();
   await expect(panel.getByRole('columnheader', { name: 'max_eur' })).toBeVisible();
@@ -66,17 +66,19 @@ test('agents, files, terminal, artifacts and sources tabs', async ({ page }) => 
 
   const dir = mkdtempSync(path.join(os.tmpdir(), 'w2-'));
   const file = path.join(dir, 'upload-check.txt'); writeFileSync(file, 'uploaded from the browser test\n');
+  // the last folder opened is the upload target, and the panel says so
+  await expect(panel.getByText('Uploads go to data/')).toBeVisible();
   await panel.getByLabel('Files to upload').setInputFiles(file);
   const row = panel.getByRole('button', { name: /upload-check\.txt/ });
   await expect(row).toBeVisible();
   await row.click();
-  await expect(panel.getByRole('region', { name: /Contents of upload-check\.txt/ })).toContainText('uploaded from the browser test');
+  await expect(panel.getByRole('region', { name: 'Contents of data/upload-check.txt' })).toContainText('uploaded from the browser test');
   await panel.getByRole('button', { name: 'Delete upload-check.txt' }).click();
   await page.getByRole('dialog', { name: 'Delete this file?' }).getByRole('button', { name: 'Delete file' }).click();
   await expect(panel.getByRole('button', { name: /upload-check\.txt/ })).toHaveCount(0);
 
   // terminal: the agent's commands, and a command of our own with streamed output (not a PTY, and it says so)
-  await panel.getByRole('tab', { name: 'Terminal' }).click();
+  await openTab(panel, 'Terminal');
   await expect(panel.getByText('This is not an interactive terminal', { exact: false })).toBeVisible();
   await expect(panel.getByText('python3 chart.py', { exact: false }).first()).toBeVisible();
   const cmd = panel.getByLabel('Command to run in the workspace');
@@ -89,7 +91,7 @@ test('agents, files, terminal, artifacts and sources tabs', async ({ page }) => 
   await expect(panel.getByText('Exit code 127').last()).toBeVisible();
 
   // artifacts: list, a sandboxed chart preview, a rendered report, download
-  await panel.getByRole('tab', { name: 'Artifacts' }).click();
+  await openTab(panel, 'Artifacts');
   await panel.getByRole('button', { name: /Maximum support per household/ }).click();
   const frame = panel.locator('iframe[title^="Preview of"]');
   await expect(frame).toHaveAttribute('sandbox', '');
@@ -101,7 +103,7 @@ test('agents, files, terminal, artifacts and sources tabs', async ({ page }) => 
   await expect(panel.getByRole('link', { name: /Download Nordic heat pump support 2026/ })).toHaveAttribute('href', /download=1/);
 
   // sources: numbered with address and date, and the project's findings by status
-  await panel.getByRole('tab', { name: 'Sources' }).click();
+  await openTab(panel, 'Sources');
   await expect(panel.locator('ol[aria-label="Sources"] > li')).toHaveCount(6);
   await expect(panel.getByText(/retrieved /).first()).toBeVisible();
   for (const h of ['Verified', 'Conflicting', 'Assumptions', 'Open questions']) await expect(panel.getByRole('heading', { name: h })).toBeVisible();

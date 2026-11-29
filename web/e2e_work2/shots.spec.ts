@@ -1,7 +1,7 @@
 // Screenshots for visual review at 1440x900 and 390x844, light and dark: new conversation, a run waiting for approval,
 // the finished conversation with the panel, profile and project settings. Each picture is also checked for sideways overflow.
 import { expect, test, type Browser, type Page } from '@playwright/test';
-import { chooseMode, reset, shot } from './support';
+import { chooseMode, reset, shot, openTab } from './support';
 
 const SIZES = [{ name: '1440', viewport: { width: 1440, height: 900 }, phone: false }, { name: '390', viewport: { width: 390, height: 844 }, phone: true }];
 const SCHEMES = ['light', 'dark'] as const;
@@ -36,7 +36,7 @@ for (const s of SIZES) for (const scheme of SCHEMES) {
     await shot(page, `run-approval-${tag}`); await noOverflow(page);
     if (s.phone) {
       await page.getByTestId('panel-toggle').click();
-      await page.getByTestId('right-panel').getByRole('tab', { name: 'Agents' }).click();
+      await openTab(page.getByTestId('right-panel'), 'Agents');
       await shot(page, `run-agents-sheet-${tag}`);
       await page.getByTestId('right-panel').getByRole('button', { name: 'Close the panel' }).click();
     }
@@ -51,7 +51,7 @@ for (const s of SIZES) for (const scheme of SCHEMES) {
     await expect(page.getByTestId('right-panel').getByRole('tab', { name: 'Sources' })).toHaveAttribute('aria-selected', 'true');
     await shot(page, `done-sources-${tag}`); await noOverflow(page);
     if (!s.phone) {
-      await page.getByTestId('right-panel').getByRole('tab', { name: 'Agents' }).click();
+      await openTab(page.getByTestId('right-panel'), 'Agents');
       await shot(page, `done-agents-${tag}`);
     } else await page.getByTestId('right-panel').getByRole('button', { name: 'Close the panel' }).click();
     await page.evaluate(() => document.querySelector('.scroll')?.scrollTo({ top: 0 }));

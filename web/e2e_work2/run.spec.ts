@@ -2,7 +2,7 @@
 // agent, approving and denying, the browser session, the final answer with citations and its sources; then steering a
 // running lead (message, queue), pause and resume, and stop.
 import { expect, test } from '@playwright/test';
-import { chooseMode, reset, shot } from './support';
+import { chooseMode, reset, shot, openTab } from './support';
 
 test.beforeEach(async ({ request }) => { await reset(request); });
 
@@ -59,12 +59,12 @@ test('send in Ask mode: tree, focus, approve one and deny one, browser, answer w
   await expect(panel.locator('ol[aria-label="Sources"] > li')).toHaveCount(6);
 
   // the browser session of the Swedish researcher
-  await panel.getByRole('tab', { name: 'Browser' }).click();
+  await openTab(panel, 'Browser');
   await expect(panel.getByText('skatteverket.se', { exact: false }).first()).toBeVisible();
   await expect(panel.getByText(/^Clicked /)).toBeVisible();
 
   // artifacts arrived
-  await panel.getByRole('tab', { name: 'Artifacts' }).click();
+  await openTab(panel, 'Artifacts');
   await expect(panel.getByRole('button', { name: /Nordic heat pump support 2026/ })).toBeVisible();
   await shot(page, 'run-done-1440-light');
 });

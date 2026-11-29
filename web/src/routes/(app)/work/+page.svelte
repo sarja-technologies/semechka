@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { titleFrom } from '$lib/work2/format';
   // A new Work conversation, or, for someone without a profile yet, creating the first one. The conversation is created on
   // the first send (in the chosen project, or on its own) and opened; its first message is sent from there.
   import { goto } from '$app/navigation';
@@ -22,7 +23,7 @@
   async function start(text: string, _kind: Delivery, files: { file: File; to: 'conversation' | 'knowledge' }[]) {
     if (!prof) return false;
     try {
-      const title = text.trim().split('\n')[0].slice(0, 80);
+      const title = titleFrom(text);
       let c = await W.createConversation({ profile_id: prof.id, ...(project ? { project_id: project.id } : {}), title });
       if (mode || Object.keys(overrides).length) c = { ...c, ...(await W.updateConversation(c.id, { ...(mode ? { permission_mode: mode } : {}), ...(Object.keys(overrides).length ? { model_overrides: overrides } : {}) })) };
       upsertConversation(c);
@@ -60,7 +61,7 @@
     <div class="mid">
       <h1>{project ? project.name : 'New conversation'}</h1>
       {#if project?.brief}<p class="muted brief">{project.brief}</p>{/if}
-      <WorkComposer onsend={start} knowledgeLabel={project ? `${project.name} knowledge` : 'profile knowledge'} placeholder="Describe the work: what to find out, build or decide">
+      <WorkComposer onsend={start} knowledgeLabel={project ? `${project.name} knowledge` : 'profile knowledge'} placeholder="What should the agents work on?">
         {#snippet controls()}
           <ChipMenu label={project ? project.name : 'No project'} icon="folder" name="Project" title="Where this conversation is kept" testid="project-chip">
             {#snippet children(close)}

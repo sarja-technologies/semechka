@@ -66,7 +66,7 @@ test('project settings: brief, permission mode, decisions, findings, history; ar
   await dlg.getByLabel('Title').fill('Report format');
   await dlg.getByLabel('Decision').fill('One page per country.');
   await dlg.getByRole('button', { name: 'Record decision' }).click();
-  await expect(page.locator('#decisions').getByText('Report format')).toBeVisible();
+  await expect(page.locator('#decisions').getByText('Report format', { exact: true })).toBeVisible();
   await page.getByLabel('Status of Currency').selectOption('active');
   await expect(page.getByLabel('Status of Currency')).toHaveValue('active');
 

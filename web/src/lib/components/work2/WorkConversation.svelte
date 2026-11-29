@@ -78,7 +78,7 @@
 
   // ---- clock for running timers (only while something runs) ---------------------------------------------------------
   let now = $state(Date.now() / 1000);
-  $effect(() => { if (!view.busy) return; const t = setInterval(() => (now = Date.now() / 1000), 1000); return () => clearInterval(t); });
+  $effect(() => { if (!view.busy) return; now = Date.now() / 1000; const t = setInterval(() => (now = Date.now() / 1000), 1000); return () => clearInterval(t); });
 
   // ---- open the panel when something worth seeing appears (once per kind per conversation); never close it on its own ------
   let opened = new Set<string>();
@@ -188,6 +188,9 @@
 
 <style>
   .wk { flex: 1; min-height: 0; display: flex; min-width: 0; }
+  /* Markdown tables in answers, steps and the panel: columns as wide as their longest word, wide tables scroll sideways */
+  .wk :global(.prose table) { display: block; max-width: 100%; overflow-x: auto; }
+  .wk :global(.prose th), .wk :global(.prose td) { overflow-wrap: break-word; }
   .main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
   .bar { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 10px; flex: none; }
   .proj { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border-radius: var(--radius-sm); color: var(--fg-2); text-decoration: none; font-size: 13px; min-width: 0; }

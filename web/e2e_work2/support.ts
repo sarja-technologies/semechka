@@ -1,5 +1,5 @@
 // Shared steps for the Work browser tests. The mock (dev/work2-mock) is reset before every test.
-import { expect, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,3 +29,13 @@ export async function chooseMode(page: Page, label: 'Ask' | 'Automatic' | 'Full 
   await page.getByRole('radio', { name: new RegExp(`^${label}`) }).click();
 }
 export const mobile = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true };
+/** Open a tab of the right panel: from the tab row when it is there, else from More (tabs that do not fit move there). */
+export async function openTab(panel: Locator, name: string) {
+  const tab = panel.getByRole('tab', { name, exact: true });
+  if (await tab.count()) await tab.click();
+  else {
+    await panel.getByRole('button', { name: 'More' }).click();
+    await panel.getByRole('menuitem', { name, exact: true }).click();
+  }
+  await expect(panel.getByRole('tab', { name, exact: true })).toHaveAttribute('aria-selected', 'true');
+}

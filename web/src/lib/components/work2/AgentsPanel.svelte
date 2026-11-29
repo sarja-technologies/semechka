@@ -63,7 +63,8 @@
 
         <div class="items">
           {#each sel.items as it (it.key)}
-            {#if it.k === 'step'}<div class="step"><Markdown text={it.text} /></div>
+            {#if it.k === 'step' && it.final}<details class="fin"><summary>Wrote the answer</summary><div class="step"><Markdown text={it.text} /></div></details>
+            {:else if it.k === 'step'}<div class="step"><Markdown text={it.text} /></div>
             {:else if it.k === 'tool' && f.tools[it.id]}<ToolRow t={f.tools[it.id]} onterminal={() => showTab('terminal')} />
             {:else if it.k === 'notice'}<p class="note {it.level}"><Icon name="info" size={13} />{it.text}</p>
             {/if}
@@ -97,6 +98,7 @@
   .res { border-left: 2px solid var(--border-strong); padding-left: 10px; font-size: 14px; }
   .items { display: grid; gap: 2px; min-width: 0; }
   .step { font-size: 13.5px; margin: 4px 0; color: var(--fg-2); }
+  .fin summary { cursor: pointer; font-size: 13px; color: var(--fg-2); padding: 4px 0; } .fin summary:hover { color: var(--fg); }
   .note { display: flex; gap: 6px; align-items: flex-start; margin: 2px 0; font-size: 13px; }
   .note :global(svg) { flex: none; margin-top: 3px; }
   .note.bad { color: var(--danger); } .note.warn { color: var(--warn); }
