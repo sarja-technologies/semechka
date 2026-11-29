@@ -40,6 +40,7 @@ class AppState:
         cfg.ensure()
         db = Database(cfg.db_url)
         from . import models_film, models_goose  # noqa: F401  (additive tables)
+        from .work import models as _work2_models  # noqa: F401  (0.22.0 Work tables, additive)
         db.create_all()
         migrations.apply(db, cfg.data_dir)
         vault = Vault(load_or_create_master_key(cfg.key_path))

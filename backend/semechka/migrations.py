@@ -776,7 +776,7 @@ def apply(db: Database, data_dir: Path | None = None) -> list[str]:
 
 # Additive tables created by `create_all` with no migration step: a new table changes nothing for an older program, which simply ignores it, so the schema
 # version is not raised (that would make the previous release refuse the data). `downgrade` still removes them.
-UNVERSIONED_TABLES = ["studio_projects", "editor_projects", "studio3d_jobs", "studio3d_uploads", "studio3d_projects", "api_tokens", "agent_job_records"]  # 0.9.0 OpenJutsu Studio projects; 0.14.0 Video Editor projects; 0.18.0 3D Studio; 0.20.0 MCP scoped tokens & batch/idempotency records
+UNVERSIONED_TABLES = ["studio_projects", "editor_projects", "studio3d_jobs", "studio3d_uploads", "studio3d_projects", "api_tokens", "agent_job_records"] + __import__("semechka.work.models", fromlist=["WORK2_TABLES"]).WORK2_TABLES  # 0.22.0 Work overhaul (additive)  # 0.9.0 OpenJutsu Studio projects; 0.14.0 Video Editor projects; 0.18.0 3D Studio; 0.20.0 MCP scoped tokens & batch/idempotency records
 
 
 def downgrade(db: Database, target: int, data_dir: Path | None = None) -> list[str]:
