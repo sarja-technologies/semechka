@@ -308,6 +308,8 @@ class AgentRunner:
         text = dec(st, run.org_id, task.brief_enc) if task is not None else dec(st, run.org_id, run.goal_enc)
         if task is not None and task.attempt > 0:
             text += "\n\n" + self._previous_attempt(s, run, task)
+        if task is not None and task.depends_on:
+            text += self._dependency_results(s, run, task, info_model.caps.context if info_model is not None else 0)
         b = run.budget or {}
         rdepth = "deep" if b.get("strategy") == "deep" else str(((prof.research_prefs if prof else None) or {}).get("depth") or "standard")
         return {"role": a.role, "depth": a.depth, "mode": a.mode, "title": a.title, "strategy": b.get("strategy", "auto"),
@@ -323,6 +325,25 @@ class AgentRunner:
                 "conversation_id": run.conversation_id, "run_id": run.id, "agent_id": a.id,
                 "context": (info_model.caps.context if info_model is not None else 0) or 16384,
                 "query": dec(st, run.org_id, run.goal_enc) if a.role == "lead" else text}
+
+    def _dependency_results(self, s, run: WkRun, task: WkTask, context: int) -> str:
+        """A planned task starts when the tasks it depends on succeeded; it gets their results with its brief (the live run
+        2026-11-30 showed a review task without them spawning helpers to go and look for the data). Clipped to a share of
+        the model's window; get_result has the full text."""
+        rows = [s.execute(select(WkTask).where(WkTask.run_id == run.id, WkTask.key == k)).scalar_one_or_none()
+                for k in task.depends_on or []]
+        rows = [r for r in rows if r is not None and r.status == "succeeded"]
+        if not rows:
+            return ""
+        total = max(4000, min(24000, context or 16384))   # a quarter of the window: tokens * ~4 characters / 4
+        each = max(1500, total // len(rows))
+        parts = []
+        for r in rows:
+            body = dec(self.st, run.org_id, r.result_enc) or r.result_summary or "(no result text)"
+            cut = clip(body, each)
+            parts.append(f"### {r.key}: {r.title}\n{cut}" + ("\n[Clipped: get_result with this key gives the full text.]"
+                                                             if len(cut) < len(body) else ""))
+        return "\n\nResults of the tasks this one depends on:\n\n" + "\n\n".join(parts)
 
     def _previous_attempt(self, s, run: WkRun, task: WkTask) -> str:
         prev = s.execute(select(WkAgent).where(WkAgent.task_id == task.id, WkAgent.id != self.agent_id)

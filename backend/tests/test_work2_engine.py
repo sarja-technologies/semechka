@@ -515,6 +515,11 @@ def test_deep_plan_waits_for_approval_then_runs_tasks_in_dependency_order(w2):
     assert by["Collect"].role == "research" and by["Analyse"].role == "coding"
     assert by["Analyse"].started_at >= by["Collect"].finished_at
     assert "analyse it carefully" in w2.messages(cid)[-1][1]
+    first_b = w2.model.calls_for("tb")[0]["messages"][1]["content"]     # the dependent task gets what it depends on
+    assert first_b.startswith("[[tb]] analyse it carefully") and "Results of the tasks this one depends on" in first_b
+    assert "### a: Collect\ndata collected" in first_b
+    first_a = w2.model.calls_for("ta")[0]["messages"][1]["content"]
+    assert "depends on" not in first_a
     assert w2.api.post(f"/api/work/v2/runs/{rid}/plan/approve").status_code == 409
 
 

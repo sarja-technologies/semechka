@@ -673,8 +673,11 @@ def core_tools() -> list[ToolSpec]:
                  timeout_s=60),
         ToolSpec("plan_get", "Read the current plan and the status of every task.", _obj({}), "orchestrate", _plan_get,
                  roles={"lead"}, timeout_s=30),
-        ToolSpec("plan_revise", "Write or revise the plan: the full list of tasks (key, title, brief, role, depends_on). Tasks "
-                                "that already started are kept as they are; pending ones not in the list are removed.",
+        ToolSpec("plan_revise", "Write or revise the plan: the full list of tasks (key, title, brief, role, depends_on). A task "
+                                "starts when every task in its depends_on has succeeded and receives their results; a task "
+                                "without depends_on starts at once, so a review, analysis or report task that works on "
+                                "other tasks' results must list their keys. Tasks that already started are kept as they "
+                                "are; pending ones not in the list are removed.",
                  _obj({"tasks": {"type": "array", "items": _obj({
                      "key": S, "title": S, "brief": S,
                      "role": {"type": "string", "enum": ["subagent", "research", "coding", "review"]},
