@@ -167,7 +167,7 @@ def _plan(body: dict) -> dict:
     if rf:
         if not f["structured"]:
             return {"content": "Paris is the capital of France."}
-        if "wrongshape" in last and not any("could not be used" in _text_of(x) for x in msgs):
+        if "alwayswrong" in every or ("wrongshape" in last and not any("could not be used" in _text_of(x) for x in msgs)):
             return {"content": json.dumps({"city": "Paris"})}
         return {"content": json.dumps({"city": "Paris", "country": "France", "population_millions": 2.1, "is_capital": True})}
     if "JSON schema" in system and "Paris" in last:  # prompt-emulated response_format

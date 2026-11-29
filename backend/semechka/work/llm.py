@@ -208,10 +208,11 @@ class RouterModelClient:
                 if not ok:
                     raise _Refused("permanent", why or "You may not use this model.")
                 label_user = u.display_name or "Work"
+            if not m.available or not b.enabled:
+                raise _Refused("unavailable", "This model is not available right now.")
+            # A runtime that did not answer the registry's last look is NOT refused here: the adapter tries, and its own
+            # error says what is wrong (unreachable -> transient, not listed -> unavailable, blocked -> unavailable).
             info = modelcaps.info_for(st, s, model_id)
-            if info is None or info.state == "unavailable":
-                raise _Refused("unavailable", ((info.caps.limitations or ["This model is not available right now."])[0])
-                               if info else "This model is not available right now.")
             def g(key: str, default):
                 try:
                     v = st.settings.deployment(s, key)
@@ -269,11 +270,14 @@ class RouterModelClient:
         elif mode == "json":
             msgs = to_json_protocol(messages, tools or [])
         if response_format:
-            if plan.backend_kind in ("llamacpp", "openai_compat") and mode != "json":
-                params["response_format"] = response_format
-            elif schema is not None:
-                msgs = _merge_system(msgs, "Answer with one JSON value matching this JSON schema, and nothing else:\n"
-                                           + json.dumps(schema, ensure_ascii=False))
+            if plan.backend_kind in ("llamacpp", "openai_compat") and not tools:
+                params["response_format"] = response_format  # a server-side grammar; never together with tools (it would forbid calls)
+            if schema is not None and "response_format" not in params:
+                hint = ('When you give your final answer, the value of "final" must be one JSON value that matches this JSON '
+                        "schema:\n" if mode == "json" else
+                        "When you answer (rather than call a tool), reply with one JSON value that matches this JSON schema, and "
+                        "nothing else:\n" if tools else "Answer with one JSON value matching this JSON schema, and nothing else:\n")
+                msgs = _merge_system(msgs, hint + json.dumps(schema, ensure_ascii=False))
         buffered = mode == "json" or schema is not None
 
         try:
@@ -313,12 +317,19 @@ class RouterModelClient:
                     cw.cancel()
                     with contextlib.suppress(Exception):
                         await updates.aclose()
-            if plan.exclusive:
+            if plan.exclusive:  # an engine with one chat model slot: never switch it under another client's reply
                 from .. import lifecycle_svc
-                with contextlib.suppress(AdapterError):
+                try:
                     async for _ in lifecycle_svc.wait_for_chat_slot(plan.adapter, plan.engine_id, plan.want_ctx,
                                                                     time.monotonic() + plan.queue["max_wait"]):
-                        pass
+                        if cancel.is_set():
+                            yield LLMEvent("done", finish_reason="cancelled")
+                            return
+                except TimeoutError:
+                    yield LLMEvent("error", text="The engine stayed busy with another client's reply.", error_kind="busy")
+                    return
+                except AdapterError:
+                    pass  # the call itself reports the engine's state
             # ---- one call, plus at most one repair turn ----
             for attempt in range(2):
                 out = {"text": [], "reasoning": [], "calls": [], "finish": None, "error": None}
@@ -347,13 +358,23 @@ class RouterModelClient:
                     calls = final = None
                     if act is not None:
                         calls, final, why = proto.check_action(act, index)
+                    answer = None
+                    if not why and not calls:
+                        answer = final if isinstance(final, str) else json.dumps(final, ensure_ascii=False)
+                        if schema is not None:  # the final answer must also match the requested schema
+                            val, why = (final, "") if not isinstance(final, str) else _parse_json_answer(final)
+                            why = why or proto.validate(schema, val) or ""
+                            if why:
+                                why = f'the "final" value does not match the requested JSON schema: {why}'
+                            else:
+                                answer = json.dumps(val, ensure_ascii=False)
                     if not why:
                         if calls:
                             for name, args in calls:
                                 yield LLMEvent("tool_call", tool_call={"id": "jc_" + uuid.uuid4().hex[:12], "name": name,
                                                                        "arguments": json.dumps(args, ensure_ascii=False)})
                         else:
-                            yield LLMEvent("text", text=final if isinstance(final, str) else json.dumps(final, ensure_ascii=False))
+                            yield LLMEvent("text", text=answer)
                         yield _usage_event(have_usage, usage_in, usage_out, t_start, ttft, attempt)
                         yield LLMEvent("done", finish_reason="tool_calls" if calls else "stop")
                         return

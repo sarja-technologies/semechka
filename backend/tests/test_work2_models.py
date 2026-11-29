@@ -599,6 +599,31 @@ def test_response_format_passes_through_and_is_validated_with_one_repair(wapp, s
     evs = stream(st, model_id=mid, messages=user_msg("wrongshape Paris"), response_format=rf)
     assert json.loads(next(e.text for e in evs if e.kind == "text"))["is_capital"] is True and len(chat_bodies()) == 2
     assert "could not be used" in chat_bodies()[1]["messages"][-1]["content"]
+    fr.CALLS.clear()
+    evs = stream(st, model_id=mid, messages=user_msg("alwayswrong Paris"), response_format=rf)
+    assert evs[-1].error_kind == "bad_output" and "does not match the requested schema" in evs[-1].text and len(chat_bodies()) == 2
+
+
+def test_tools_and_a_schema_together(wapp, st):
+    """With tools offered, no server-side grammar is set (it would forbid tool calls); the schema goes into the prompt and the
+    final answer is validated. In JSON-protocol mode the "final" value itself must match the schema."""
+    reset(st, loaded=["qwen3.6-35b-a3b"])
+    rf = {"type": "json_schema", "json_schema": {"name": "city", "schema": proto.CITY_SCHEMA}}
+    evs = stream(st, model_id=ids(st)["qwen3.6-35b-a3b"], messages=user_msg("size?"), tools=[proto.FILE_TOOL], response_format=rf)
+    assert [e.tool_call["name"] for e in evs if e.kind == "tool_call"] == ["get_file_size"]
+    body = chat_bodies()[-1]
+    assert "response_format" not in body and "rather than call a tool" in body["messages"][0]["content"]
+    _probe_olmo(st)
+    hist = user_msg("How many bytes is the file /data/report.txt?") + [
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {
+            "name": "get_file_size", "arguments": "{\"path\": \"/data/report.txt\"}"}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "4242"}]
+    evs = stream(st, model_id=ids(st)["olmo-json-7b"], messages=hist, tools=[proto.FILE_TOOL], response_format=rf)
+    # the fake's prose "final" fails the schema; after the repair turn it answers with a (valid) tool call instead
+    assert not [e for e in evs if e.kind == "text"] and evs[-1].finish_reason == "tool_calls"
+    first, second = chat_bodies()
+    assert 'the value of "final" must be one JSON value' in first["messages"][0]["content"]
+    assert "does not match the requested JSON schema" in second["messages"][-1]["content"]
 
 
 @pytest.mark.parametrize("prompt, kind", [("toolong", "context_overflow"), ("busy503", "transient"), ("busy429", "busy")])
@@ -1003,3 +1028,32 @@ def test_the_recorded_spark_probe_file_imports(wapp, st):
     with st.db.session() as s:
         rows = {r.real_id: r for r in s.execute(select(WkModelProbe)).scalars()}
     assert rows["qwen3.6-35b-a3b"].results["summary"]["concurrent_overlapped"] is True
+
+
+def test_yaob_models_never_claim_native_tools(app, st):
+    """The Yaob adapter does not forward tools: even a probe row saying "native" becomes the JSON fallback (when that was
+    validated) or nothing. The runtime is down here (closed port, no systemd unit), so the state is honest too."""
+    with st.db.session() as s:
+        b = Backend(name="Yaob (test)", adapter="yaob", base_url=f"http://127.0.0.1:{_free_port()}/v1", options={})
+        s.add(b)
+        s.flush()
+        m = Model(backend_id=b.id, real_id="yaob-n119m-c4b", alias="Yaob N119M-C4B", enabled=True, capabilities=["chat"],
+                  meta={"context": 32768})
+        s.add(m)
+        s.flush()
+        row = WkModelProbe(backend_id=b.id, model_id=m.id, real_id=m.real_id, fingerprint=proto.fingerprint(m.real_id, 32768, 1, ""),
+                           ctx_size=32768, parallel=1, verdict="native",
+                           results={"summary": {"verdict": "native", "tools": "native", "json_action": False, "multi_turn": True}})
+        s.add(row)
+        s.commit()
+        mid, rid = m.id, row.id
+    with st.db.session() as s:
+        i = modelcaps.info_for(st, s, mid)
+    assert i.backend_kind == "yaob" and i.state == "unavailable" and i.caps.tools == "none" and not i.caps.work_ready
+    assert any("does not forward tools" in x for x in i.caps.limitations)
+    with st.db.session() as s:
+        r = s.get(WkModelProbe, rid)
+        r.results = {"summary": {"verdict": "native", "tools": "native", "json_action": True, "multi_turn": True}}
+        s.commit()
+    with st.db.session() as s:
+        assert modelcaps.info_for(st, s, mid).caps.tools == "json"
