@@ -285,6 +285,21 @@ def _purge(st, s, profile_id: str, project_id: str | None) -> dict:
             c.append(model.project_id == project_id)
         return c
 
+    # host workspaces (execution host files) of the projects / standalone conversations removed here: deleted after commit
+    wsq = select(WorkProject.workspace_id).where(WorkProject.profile_id == profile_id)
+    if project_id:
+        wsq = wsq.where(WorkProject.id == project_id)
+    host_ws = [w for (w,) in s.execute(wsq).all() if w]
+    if project_id is None:
+        host_ws += [w for (w,) in s.execute(select(WorkConversation.workspace_id).where(
+            WorkConversation.profile_id == profile_id, WorkConversation.project_id.is_(None))).all() if w]
+    if host_ws:
+        from . import events, hostgc
+
+        def _gc(ws=host_ws):
+            hostgc.enqueue(st, workspaces=ws)
+            hostgc.schedule_drain(st)
+        events.on_commit(st, s, _gc)
     refs = [r for (r,) in s.execute(select(WorkSource.blob_ref).where(*where(WorkSource))).all() if r]
     refs += [r for (r,) in s.execute(select(WorkArtifact2.blob_ref).where(*where(WorkArtifact2))).all() if r]
     runs = [r for (r,) in s.execute(select(WkRun.id).where(*where(WkRun))).all()]

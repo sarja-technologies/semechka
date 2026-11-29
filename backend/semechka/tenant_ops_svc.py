@@ -137,6 +137,8 @@ def purge_org(st, s, org: Org, *, actor: str = "operator") -> dict:
               "members": s.query(OrgMember).filter(OrgMember.org_id == oid).count()}
     from . import work_svc
     work_svc.purge_sessions(st, s, org_id=oid)  # Work Mode sessions (containers, volumes, artifacts) before their runs go
+    from .work import purge as work2_purge
+    work2_purge.purge_org(st, s, oid)          # 0.22.0 Work: profiles, projects, runs, artifacts, host workspaces
     run_ids = [r for (r,) in s.execute(select(AgentRun.id).where(AgentRun.org_id == oid))]
     if run_ids:
         s.query(AgentStep).filter(AgentStep.run_id.in_(run_ids)).delete(synchronize_session=False)

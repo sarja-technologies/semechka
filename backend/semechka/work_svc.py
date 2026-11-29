@@ -372,7 +372,10 @@ def purge_sessions(st, s, *, user_id: str | None = None, org_id: str | None = No
 
 
 def purge_user(st, s, user_id: str) -> int:
-    return purge_sessions(st, s, user_id=user_id)
+    n = purge_sessions(st, s, user_id=user_id)
+    from .work import purge as work2_purge  # 0.22.0 Work: profiles, projects, runs, artifacts, host workspaces
+    work2_purge.purge_user(st, s, user_id)
+    return n
 
 
 # ---- events ------------------------------------------------------------------------------------------------
