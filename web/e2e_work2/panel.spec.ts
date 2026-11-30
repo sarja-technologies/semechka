@@ -62,8 +62,7 @@ test('agents, files, terminal, browser, artifacts and sources tabs', async ({ pa
   const detail = panel.getByTestId('agent-detail');
   await expect(detail).toContainText('The five largest makers hold 47 to 58 percent');
   await expect(detail).toContainText('qwen3.6-35b-a3b');
-  await detail.locator('[data-tool="fetch_url"]').first().locator('button.line').click();
-  await detail.getByTestId('reasoning-toggle').first().click();
+  await expect(detail.getByTestId('thinking').first()).toBeVisible();
   await expect(detail.getByTestId('thinking').first()).toContainText('work it out');
 
   // files: the tree, a CSV as a table, Markdown rendered, HTML source and sandboxed preview, upload, download, delete
@@ -104,7 +103,7 @@ test('agents, files, terminal, browser, artifacts and sources tabs', async ({ pa
   await openTab(panel, 'Terminal');
   await expect(panel.getByText('This is not an interactive terminal', { exact: false })).toBeVisible();
   const agentCmd = panel.getByTestId('exec').filter({ hasText: 'python3 chart.py' });
-  await expect(agentCmd.locator('.who')).toHaveText('Lead');
+  await expect(agentCmd.locator('.who')).toHaveText('Main agent');
   if ((await agentCmd.locator('button.hd').getAttribute('aria-expanded')) !== 'true') await agentCmd.locator('button.hd').click();
   await expect(agentCmd.locator('pre.term')).toContainText('python ran chart.py');
   const cmd = panel.getByLabel('Command to run in the workspace');

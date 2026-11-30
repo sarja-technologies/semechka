@@ -198,10 +198,13 @@ def get_run(rid: str, ctx: Ctx = Depends(current)):
 @router.get("/runs/{rid}/events")
 async def run_events(rid: str, request: Request, since: int = Query(0, ge=0), focus: str = Query("", max_length=400),
                      ctx: Ctx = Depends(current)):
-    """SSE: durable events after `since` (or Last-Event-ID), then live; `delta` frames only for the focused agent ids."""
+    """SSE: durable events after `since` (or Last-Event-ID), then live; `delta` frames only for the focused agent ids
+    (`focus=*`: every agent of this run). A turn already in progress is sent from its first word."""
     r = run(runs.run_for, ctx.s, ctx.user.id, rid)
     want = {x for x in focus.split(",") if x.strip()}
-    if want:
+    if events.ALL in want:
+        want = {events.ALL}
+    elif want:
         ids = {a for (a,) in ctx.s.execute(select(WkAgent.id).where(WkAgent.run_id == r.id)).all()}
         want &= ids
     last = since

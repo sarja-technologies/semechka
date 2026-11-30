@@ -123,6 +123,53 @@ def frame(ev: dict) -> str:
 
 
 # ---- in-process hub ------------------------------------------------------------------------------------------------------
+ALL = "*"                    # focus: the deltas of every agent of the run
+LIVE_PARTS = ("reasoning", "text", "args")
+
+
+def units(text: str) -> int:
+    """Length in UTF-16 code units: offsets are applied to the browser's strings, where an emoji counts as two."""
+    return len(text) if text.isascii() else len(text) + sum(1 for c in text if c > "\uffff")
+
+
+class Live:
+    """What one agent's current model call has produced so far (in memory, for this call only; the saved step replaces it).
+    A page opened in the middle of a thought gets it from the first word, whether or not anyone was watching before."""
+    __slots__ = ("parts", "size", "tool", "index", "status")
+
+    def __init__(self):
+        self.parts: dict[str, list[str]] = {k: [] for k in LIVE_PARTS}
+        self.size: dict[str, int] = dict.fromkeys(LIVE_PARTS, 0)
+        self.tool, self.index, self.status = "", -1, ""
+
+    def add(self, kind: str, text: str) -> int:
+        """Append to a part; returns the offset the text starts at."""
+        at = self.size[kind]
+        if text:
+            self.parts[kind].append(text)
+            self.size[kind] = at + units(text)
+        self.status = ""
+        return at
+
+    def tail(self, kind: str, n: int) -> str:
+        out, have = [], 0
+        for piece in reversed(self.parts[kind]):
+            out.append(piece)
+            have += len(piece)
+            if have >= n:
+                break
+        return "".join(reversed(out))[-n:]
+
+    def head(self, kind: str, n: int) -> str:
+        out, have = [], 0
+        for piece in self.parts[kind]:
+            out.append(piece)
+            have += len(piece)
+            if have >= n:
+                break
+        return "".join(out)[:n]
+
+
 class Sub:
     """One SSE stream. Lives on the loop that serves the request; producers on any thread reach it via call_soon_threadsafe."""
 
@@ -134,6 +181,9 @@ class Sub:
         self.dropped = 0
         self.wake = asyncio.Event()
         self.closed = False
+
+    def wants(self, agent_id: str) -> bool:
+        return agent_id in self.focus or ALL in self.focus
 
     def _threadsafe(self, fn, *a) -> None:
         if self.closed:
@@ -177,7 +227,8 @@ class EventHub:
     def __init__(self):
         self._lock = threading.Lock()
         self._subs: dict[str, set[Sub]] = {}
-        self._buf: dict[tuple[str, str], list[list]] = {}    # (run, agent) -> [[kind, text], ...]
+        self._buf: dict[tuple[str, str], list[list]] = {}    # (run, agent) -> [[kind, text, call id, extra fields], ...]
+        self._live: dict[tuple[str, str], Live] = {}         # agents with a model call in progress
         self._last: dict[tuple[str, str], float] = {}
         self._timers: set[tuple[str, str]] = set()
         self._cache: dict[tuple[str, int], tuple[float, int, list, str]] = {}
@@ -189,7 +240,62 @@ class EventHub:
         sub = Sub(run_id, focus or set())
         with self._lock:
             self._subs.setdefault(run_id, set()).add(sub)
+            # the turns in progress, from their first word. Under the same lock: every later delta follows these frames, and
+            # one that is still buffered names its offset, so text that is already in them is not shown twice.
+            for (rid, aid), lv in self._live.items():
+                if rid == run_id and sub.wants(aid):
+                    sub.frames.extend(self._snapshot(rid, aid, lv))
+            if sub.frames:
+                sub.wake.set()
         return sub
+
+    @staticmethod
+    def _snapshot(run_id: str, agent_id: str, lv: Live) -> list[dict]:
+        base = {"type": "delta", "run_id": run_id, "agent_id": agent_id, "ts": time.time()}
+        out = [{**base, "kind": "begin", "text": lv.status}]
+        for kind in LIVE_PARTS:
+            if kind == "args" and lv.index >= 0:
+                out.append({**base, "kind": kind, "text": "".join(lv.parts[kind]), "offset": 0, "tool": lv.tool, "index": lv.index})
+            elif kind != "args" and lv.parts[kind]:
+                out.append({**base, "kind": kind, "text": "".join(lv.parts[kind]), "offset": 0})
+        return out
+
+    # -- the model call in progress --
+    def _tell(self, run_id: str, agent_id: str, kind: str, text: str) -> None:
+        with self._lock:
+            subs = [sb for sb in self._subs.get(run_id, ()) if sb.wants(agent_id)]
+        fr = {"type": "delta", "run_id": run_id, "agent_id": agent_id, "kind": kind, "text": text, "ts": time.time()}
+        for sb in subs:
+            sb.push(fr)
+
+    def begin(self, run_id: str, agent_id: str) -> None:
+        """A model call starts: what an earlier attempt streamed is replaced, not continued."""
+        with self._lock:
+            self._live[(run_id, agent_id)] = Live()
+            self._buf.pop((run_id, agent_id), None)
+        self._tell(run_id, agent_id, "begin", "")
+
+    def status(self, run_id: str, agent_id: str, text: str) -> None:
+        """What the call waits for before it writes ("Loading <model> (30 s)"); the newest replaces the one before it."""
+        with self._lock:
+            lv = self._live.get((run_id, agent_id))
+            if lv is None or lv.status == text:
+                return
+            lv.status = text
+        self._tell(run_id, agent_id, "status", text)
+
+    def end(self, run_id: str, agent_id: str) -> None:
+        with self._lock:
+            self._live.pop((run_id, agent_id), None)
+
+    def peek(self, run_id: str, agent_id: str) -> dict | None:
+        """A glance at the call in progress, for lists of running agents: the newest words, or the call being written."""
+        with self._lock:
+            lv = self._live.get((run_id, agent_id))
+            if lv is None:
+                return None
+            return {"status": lv.status, "reasoning": lv.tail("reasoning", 400), "text": lv.tail("text", 400),
+                    "tool": lv.tool, "args": lv.head("args", 600)}
 
     def unsubscribe(self, sub: Sub) -> None:
         sub.closed = True
@@ -241,22 +347,37 @@ class EventHub:
             self._cache[(run_id, after)] = (time.monotonic() + CACHE_TTL_S, gen, rows, status)
 
     # -- ephemeral deltas --
-    def delta(self, run_id: str, agent_id: str, kind: str, text: str, tool_call_id: str | None = None) -> None:
-        """Queue a text/reasoning/stdout fragment; sent at most every DELTA_INTERVAL_S per agent, only to focusing streams.
-        A command's stdout names its tool call (`tool_call_id`), so a client appends it to that call's output."""
-        if not text:
+    def delta(self, run_id: str, agent_id: str, kind: str, text: str, tool_call_id: str | None = None, *,
+              tool: str = "", index: int = 0) -> None:
+        """Queue a text/reasoning/args/stdout fragment; sent at most every DELTA_INTERVAL_S per agent, only to focusing
+        streams. A command's stdout names its tool call (`tool_call_id`), so a client appends it to that call's output. `args`
+        is a tool call the model is still writing (`tool`, `index`), which is only ever shown: the complete call is what runs."""
+        if not text and kind != "args":
             return
         key = (run_id, agent_id)
         with self._lock:
+            extra: dict = {}
+            lv = self._live.get(key) if kind in LIVE_PARTS else None
+            if kind == "args":
+                if lv is None:
+                    return
+                if index != lv.index or tool != lv.tool:
+                    lv.parts["args"], lv.size["args"], lv.tool, lv.index = [], 0, tool, index
+                elif not text:
+                    return
+                extra = {"tool": tool, "index": index}
+            if lv is not None:
+                extra["offset"] = lv.add(kind, text)
             subs = self._subs.get(run_id)
-            if not subs or not any(agent_id in sb.focus for sb in subs):
-                return  # nobody watches this agent: the durable step carries the full text anyway
+            if not subs or not any(sb.wants(agent_id) for sb in subs):
+                return  # nobody watches this agent: a page opened later gets the turn so far, then the saved step
             self.stats["deltas_in"] += 1
             buf = self._buf.setdefault(key, [])
-            if buf and buf[-1][0] == kind and buf[-1][2] == tool_call_id:
-                buf[-1][1] += text
+            if (buf and buf[-1][0] == kind and buf[-1][2] == tool_call_id
+                    and all(buf[-1][3].get(k) == extra.get(k) for k in ("tool", "index"))):
+                buf[-1][1] += text   # the offset stays that of its first piece
             else:
-                buf.append([kind, text, tool_call_id])
+                buf.append([kind, text, tool_call_id, extra])
             if key in self._timers:
                 return
             wait = self._last.get(key, 0.0) + DELTA_INTERVAL_S - time.monotonic()
@@ -286,16 +407,16 @@ class EventHub:
             buf = self._buf.get(key)
             if not buf:
                 return
-            kind, text, tcid = buf.pop(0)
+            kind, text, tcid, extra = buf.pop(0)
             if not buf:
                 self._buf.pop(key, None)
             self._last[key] = time.monotonic()
-            subs = [sb for sb in self._subs.get(key[0], ()) if key[1] in sb.focus]
+            subs = [sb for sb in self._subs.get(key[0], ()) if sb.wants(key[1])]
             more = key in self._buf and key not in self._timers
             if more:
                 self._timers.add(key)
             self.stats["frames_out"] += 1
-        fr = {"type": "delta", "run_id": key[0], "agent_id": key[1], "kind": kind, "text": text, "ts": time.time()}
+        fr = {"type": "delta", "run_id": key[0], "agent_id": key[1], "kind": kind, "text": text, "ts": time.time(), **extra}
         if tcid:
             fr["tool_call_id"] = tcid
         for sb in subs:
@@ -308,11 +429,11 @@ class EventHub:
         key = (run_id, agent_id)
         with self._lock:
             buf = self._buf.pop(key, None)
-            subs = [sb for sb in self._subs.get(run_id, ()) if agent_id in sb.focus] if buf else []
+            subs = [sb for sb in self._subs.get(run_id, ()) if sb.wants(agent_id)] if buf else []
             if buf:
                 self._last[key] = time.monotonic()
-        for kind, text, tcid in buf or []:
-            fr = {"type": "delta", "run_id": run_id, "agent_id": agent_id, "kind": kind, "text": text, "ts": time.time()}
+        for kind, text, tcid, extra in buf or []:
+            fr = {"type": "delta", "run_id": run_id, "agent_id": agent_id, "kind": kind, "text": text, "ts": time.time(), **extra}
             if tcid:
                 fr["tool_call_id"] = tcid
             for sb in subs:

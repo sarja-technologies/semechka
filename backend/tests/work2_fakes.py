@@ -96,7 +96,7 @@ class FakeModel:
                      reasoning=None, user_id="", label="", rank=400, cancel=None):
         tag = tag_of(messages)
         turn = sum(1 for m in messages if m["role"] == "assistant")
-        entry = {"tag": tag, "turn": turn, "start": time.time(), "end": None, "model_id": model_id, "max_tokens": max_tokens,
+        entry = {"tag": tag, "turn": turn, "start": time.time(), "end": None, "model_id": model_id, "max_tokens": max_tokens, "reasoning": reasoning,
                  "tools": [t["function"]["name"] for t in (tools or [])], "messages": json.loads(json.dumps(messages))}
         with self.lock:
             self.log.append(entry)
@@ -414,8 +414,7 @@ class W2:
             return org.id
 
     def conversation(self, *, mode="auto", project=False, limits=None, prefs=None, tool_prefs=None, name=None) -> str:
-        # 0.22.1: runs get the administrator's mode (work2.max_mode); the person no longer chooses one. A test that wants a
-        # mode sets it there (the profile column is kept for older rows and is ignored by new runs).
+        # The administrator's limit and the profile's default, both: a test that raises one mid-run sets the limit itself.
         setting(self.api, "work2.max_mode", mode)
         org = self.org_id()
         with self.st.db.session(write=True) as s:

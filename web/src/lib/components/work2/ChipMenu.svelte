@@ -31,7 +31,8 @@
   .pop.left { left: 0; } .pop.right { right: 0; }
   .pop.wide { width: 380px; }
   @media (pointer: coarse) { .chipb { height: 36px; } }
-  @media (max-width: 560px) { .pop { position: fixed; left: 12px !important; right: 12px !important; bottom: 84px; width: auto; } .lb { max-width: 18ch; } }
-  /* phones: no chevron and a little less padding, so three chips still show their values */
+  /* phones: as wide as the composer box (the positioned ancestor) and above it, so it never covers the chip that opened it */
+  @media (max-width: 560px) { .cm { position: static; } .pop, .pop.wide { left: 0; right: 0; width: auto; max-width: none; } .lb { max-width: 18ch; } }
+  /* phones: no chevron and a little less padding, so the chips still show their values */
   @media (max-width: 560px) { .chipb { padding: 0 9px; } .chipb > :global(svg:last-child) { display: none; } }
 </style>

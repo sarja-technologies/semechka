@@ -70,6 +70,7 @@ class ModelCaps:
     tools: ToolMode = "none"          # native = verified tool round trip; json = validated JSON-action fallback; none
     structured: bool = False          # honours response_format / JSON schema (or reliable JSON fallback)
     reasoning: bool = False           # emits reasoning_content / thinking
+    reasoning_levels: list[str] = field(default_factory=list)   # choices the adapter really sends: on|off, or low|medium|high
     vision: bool = False
     streaming: bool = True
     context: int = 0                  # per-request window actually available (router ctx-size / parallel), tokens
@@ -94,9 +95,10 @@ class ModelInfo:
 
 @dataclass
 class LLMEvent:
-    kind: Literal["text", "reasoning", "tool_call", "usage", "status", "done", "error"]
+    kind: Literal["text", "reasoning", "tool_delta", "tool_call", "usage", "status", "done", "error"]
     text: str = ""                                   # text / reasoning delta, or status text ("Loading model")
     tool_call: dict | None = None                    # {"id", "name", "arguments": <json string>} (complete, not partial)
+    #                                                  tool_delta (display only): {"index", "name"}, `text` = the next piece
     usage: dict | None = None                        # {"prompt_tokens", "completion_tokens"}
     finish_reason: str | None = None
     error_kind: str | None = None                    # "transient" | "busy" | "context_overflow" | "unavailable" | "bad_output" | "permanent"

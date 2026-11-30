@@ -50,6 +50,15 @@ from .openai_compat import _headers, _scrub, _short
 
 _SAMPLING = ("temperature", "top_p", "max_tokens", "seed", "presence_penalty", "frequency_penalty", "stop")
 _EXTRA = ("top_k", "min_p", "repeat_penalty")
+EFFORTS = ("low", "medium", "high")
+
+
+def reasoning_levels(model: str, reasoning: bool) -> list[str]:
+    """The reasoning choices chat_stream can really send for this model: gpt-oss has effort levels, other reasoning models
+    have an on/off switch in their chat template, and a model that does not reason has none."""
+    if model.startswith("gpt-oss"):
+        return list(EFFORTS)
+    return ["on", "off"] if reasoning else []
 MIB = 1024 * 1024
 DEFAULT_HEADROOM_MIB = 8192
 DEFAULT_LOAD_TIMEOUT = 300.0
@@ -373,7 +382,9 @@ class LlamaCppAdapter(Adapter):
             # Reasoning on/off. Qwen-family templates read `enable_thinking` (whatever models.json says: the 0.8B model thinks by
             # default although it is not listed as a reasoning model); gpt-oss has effort levels instead; other templates ignore it.
             if model.startswith("gpt-oss"):
-                if not params["thinking"]:
+                if params.get("reasoning_effort") in EFFORTS:   # only Semechka Work sends a level; Chat sends on/off
+                    body["chat_template_kwargs"] = {"reasoning_effort": params["reasoning_effort"]}
+                elif not params["thinking"]:
                     body["chat_template_kwargs"] = {"reasoning_effort": "low"}
             else:
                 body["chat_template_kwargs"] = {"enable_thinking": params["thinking"]}
@@ -424,6 +435,9 @@ class LlamaCppAdapter(Adapter):
                                 slot["id"] = tc.get("id") or slot["id"]
                                 slot["name"] += fn.get("name") or ""
                                 slot["arguments"] += fn.get("arguments") or ""
+                                if params.get("tool_deltas") and slot["name"]:
+                                    yield {"type": "tool_delta", "index": int(tc.get("index", len(calls) - 1)), "name": slot["name"],
+                                           "text": fn.get("arguments") or ""}
                             if choice.get("finish_reason"):
                                 finish = choice["finish_reason"]
                         if ch.get("usage"):

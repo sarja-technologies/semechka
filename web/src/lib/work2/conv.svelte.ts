@@ -2,7 +2,7 @@
 // and every action a person can take on it. Only what the server confirmed is shown as sent; until then a message is pending.
 import { ApiError } from '../api';
 import * as W from './client';
-import { apply, emptyRun, isDone, leadId, seed, type RunFold } from './fold';
+import { apply, emptyRun, isDone, seed, type RunFold } from './fold';
 import { follow, type Conn } from './sse';
 import { loadActive, upsertConversation, w2 } from './store.svelte';
 import type { Conversation, Delivery, Message, WorkEvent } from './types';
@@ -21,8 +21,6 @@ export class ConvView {
   /** the run being followed live */
   current = $state<string | null>(null);
   conn = $state<Conn>('off');
-  /** agents whose token deltas are streamed besides the lead (the one shown in the Agents panel) */
-  focus = $state<string | null>(null);
   pending = $state<Pending[]>([]);
   actionError = $state('');
 
@@ -39,7 +37,7 @@ export class ConvView {
   async open(cid: string) {
     this.close();
     const mine = ++this.epoch;
-    this.cid = cid; this.phase = 'loading'; this.error = ''; this.conv = null; this.messages = []; this.runs = {}; this.current = null; this.pending = []; this.focus = null; this.actionError = '';
+    this.cid = cid; this.phase = 'loading'; this.error = ''; this.conv = null; this.messages = []; this.runs = {}; this.current = null; this.pending = []; this.actionError = '';
     try {
       const [c, m] = await Promise.all([W.conversation(cid), W.messages(cid)]);
       if (mine !== this.epoch) return;
@@ -76,24 +74,14 @@ export class ConvView {
   private follow(rid: string) {
     this.stops.get(rid)?.();
     const f = this.runs[rid] ?? emptyRun(rid);
-    const lead = leadId(f);
-    const focus = [lead, rid === this.current ? this.focus : null].filter(Boolean).join(',');
     const stop = follow(W.runEventsUrl(rid), (e) => this.queue(rid, e), {
       since: f.lastId,
-      query: focus ? { focus } : {},
+      query: { focus: '*' },   // every agent's live words: each one can be watched without a new connection
       onState: (s) => { if (rid === this.current) this.conn = s; },
       onGiveUp: (e) => { if (rid === this.current) this.actionError = e.status === 404 ? 'This run no longer exists.' : e.message; },
       done: () => { const x = this.runs[rid]; return !!x && isDone(x); }
     });
     this.stops.set(rid, stop);
-  }
-
-  /** Stream token deltas of one more agent (the Agents panel focus); the lead's are always streamed. */
-  setFocus(aid: string | null) {
-    if (this.focus === aid) return;
-    this.focus = aid;
-    const rid = this.current;
-    if (rid && this.runs[rid] && !isDone(this.runs[rid])) this.follow(rid);
   }
 
   private queue(rid: string, e: WorkEvent) {
@@ -109,8 +97,6 @@ export class ConvView {
         const after = apply(before, evs);
         if (after !== before) {
           next = { ...next, [id]: after }; changed = true;
-          // the lead became known: reconnect so its tokens stream too
-          if (!leadId(before) && leadId(after) && id === this.current && !isDone(after)) queueMicrotask(() => this.follow(id));
           if (!isDone(before) && isDone(after)) finished.push(id);
         }
       }

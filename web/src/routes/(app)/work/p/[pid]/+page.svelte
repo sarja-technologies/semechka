@@ -172,23 +172,19 @@
 </Modal>
 
 <style>
-  .set { display: flex; gap: 32px; width: min(1040px, 100%); margin: 0 auto; padding: 20px 24px 64px; box-sizing: border-box; }
+  /* relative: keeps the absolutely placed .sr-only texts inside the scrolling page. Without it they stretch the document, and the
+     whole app (top bar and tab bar too) scrolls away */
+  .set { position: relative; display: flex; gap: 32px; width: min(1040px, 100%); margin: 0 auto; padding: 20px 24px 64px; box-sizing: border-box; }
   .toc { position: sticky; top: 16px; align-self: flex-start; display: grid; gap: 1px; width: 160px; flex: none; }
   .toc a { padding: 5px 10px; border-radius: var(--radius-sm); color: var(--fg-2); text-decoration: none; font-size: 13px; }
   .toc a:hover { background: var(--hover); color: var(--fg); }
   .body { flex: 1; min-width: 0; max-width: 680px; }
   h1 { font-size: 22px; margin-bottom: 8px; }
   section { padding: 20px 0; border-bottom: 1px solid var(--border); scroll-margin-top: 12px; }
-  section:last-child { border-bottom: 0; }
+  .body > section:last-child { border-bottom: 0; }
   h2 { font-size: 16px; margin-bottom: 10px; }
   h3 { font-size: 14px; margin: 10px 0 4px; }
   .sh { display: flex; align-items: center; justify-content: space-between; gap: 8px; } .sh h2 { margin-bottom: 6px; }
-  .ck { display: flex; align-items: center; gap: 8px; font-size: 14px; min-height: 28px; cursor: pointer; }
-  .ck input { margin: 0; accent-color: var(--accent); }
-  .modes { display: grid; gap: 6px; }
-  .mode { align-items: flex-start; } .mode input { margin-top: 3px; } .mode > span { display: grid; gap: 1px; }
-  .mode.off { opacity: 0.55; cursor: not-allowed; }
-  .cap { display: flex; gap: 6px; align-items: center; margin-top: 8px; color: var(--fg-2); }
   .filesbox { height: 360px; display: flex; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
   .rows { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--border); }
   .rows li { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 6px 2px; border-bottom: 1px solid var(--border); font-size: 14px; }

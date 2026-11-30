@@ -4,7 +4,7 @@
   import { tick } from 'svelte';
   import Icon from '$lib/components/Icon.svelte';
   import StatusMark from './StatusMark.svelte';
-  import { roleLabel, leadId, type RunFold } from '$lib/work2/fold';
+  import { agentName, leadId, type RunFold } from '$lib/work2/fold';
   import { duration, when } from '$lib/work2/format';
   import { cancelCommand, execsFor, forget, runCommand } from '$lib/work2/term.svelte';
   import { toolResult, type WsOwner } from '$lib/work2/client';
@@ -24,7 +24,7 @@
       for (const t of Object.values(f.tools)) {
         if (!EXEC.test(t.tool)) continue;
         const a = t.agent_id ? f.agents[t.agent_id] : null;
-        out.push({ key: t.id, who: !a || a.id === lead ? 'Lead' : roleLabel(a.role), command: String(t.args?.command ?? t.args?.cmd ?? t.args?.shell ?? t.title), status: t.status,
+        out.push({ key: t.id, who: !a || a.id === lead ? 'Main agent' : agentName(a), command: String(t.args?.command ?? t.args?.cmd ?? t.args?.shell ?? t.title), status: t.status,
           exit: t.exit_code ?? saved[t.id]?.exit, output: t.output || saved[t.id]?.output || '', error: t.error, at: t.ts ?? 0, seconds: t.seconds, agent: true });
       }
     }

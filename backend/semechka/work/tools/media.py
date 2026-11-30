@@ -63,8 +63,8 @@ async def _list_models(ctx: ToolCtx, args: dict) -> ToolResult:
     lines = ["Language models for helpers (spawn_agent model=<id>; an unloaded one loads on its first request, which takes "
              "a minute or two and uses the memory shown):"]
     for m in llms:
-        if not m.get("work_ready"):
-            continue
+        if not m.get("work_ready") or (m.get("context_profile") and m.get("state") != "loaded"):
+            continue      # a context variant is the same model loaded a second time: offered only when already loaded
         bits = [m.get("family") or "", f"{round((m.get('context') or 0) / 1024)}k context" if m.get("context") else "",
                 f"{m.get('memory_gib')} GiB" if m.get("memory_gib") else "", m.get("state") or ""]
         lines.append(f"- {m['id']}: {m.get('label')} ({', '.join(b for b in bits if b)})")

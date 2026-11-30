@@ -1,7 +1,8 @@
 <script lang="ts">
   // The Work composer: the same box, round buttons and rhythm as Chat's composer, without its media machinery.
-  // Text, files (to this conversation or to the knowledge), the chips the page passes in (project, models, permission mode),
-  // and send. While a run works: the message goes to the lead (or is queued, or interrupts / redirects it), and Stop ends the run.
+  // Text, files (to this conversation or to the knowledge), the chips the page passes in (project, model),
+  // and send. While a run works, a message can be read at the next step, wait for the run to end, interrupt it or redirect it (the
+  // choice appears once there is something to send), and Stop ends the run.
   // Enter sends, Shift+Enter is a new line, Esc leaves the box (it never stops a run: that is the Stop button).
   import { tick, type Snippet } from 'svelte';
   import Icon from '$lib/components/Icon.svelte';
@@ -20,10 +21,10 @@
   export function setText(t: string) { text = t; tick().then(grow); ta?.focus(); }
 
   const KIND: Record<Delivery, [string, string]> = {
-    message: ['Send now', 'The lead reads it at its next step.'],
+    message: ['Next step', 'Read as soon as the current step ends.'],
     queue: ['Queue', 'Starts a new run when this one ends.'],
-    interrupt: ['Interrupt', 'Stops the current step and gives the lead your message.'],
-    redirect: ['Redirect', 'Stops the current steps and has the lead re-plan with your message.']
+    interrupt: ['Interrupt', 'Stops the current step and reads your message now.'],
+    redirect: ['Redirect', 'Stops the current steps and makes a new plan from your message.']
   };
   const canSend = $derived(!!text.trim() && !disabled && !sending);
   async function send() {
@@ -69,9 +70,9 @@
         {/each}
       </ul>
     {/if}
-    <label class="sr-only" for="wk-msg">{busy ? 'Message to the lead agent' : 'Message'}</label>
+    <label class="sr-only" for="wk-msg">Message</label>
     <textarea id="wk-msg" bind:this={ta} bind:value={text} rows="1" oninput={grow} onkeydown={key} {disabled}
-      placeholder={disabled ? why : placeholder || (busy ? 'Message the lead agent' : 'Describe the work')}></textarea>
+      placeholder={disabled ? why : placeholder || (busy ? 'Send a message' : 'Describe the work')}></textarea>
     <div class="bar">
       <span class="pop-wrap">
         <button type="button" class="round wc-trig" aria-label="Add files" aria-haspopup="menu" aria-expanded={menu === 'attach'} disabled={disabled} onclick={() => (menu = menu === 'attach' ? null : 'attach')} title="Add files"><Icon name="plus" size={18} /></button>
@@ -86,21 +87,21 @@
       <div class="ctl">{@render controls?.()}</div>
       <span class="acts">
       {#if busy}
-        <span class="pop-wrap">
+        {#if text.trim() || kind !== 'message'}<span class="pop-wrap">
           <button type="button" class="chipb wc-trig" aria-haspopup="menu" aria-expanded={menu === 'kind'} onclick={() => (menu = menu === 'kind' ? null : 'kind')} title={KIND[kind][1]} data-testid="delivery">
             {KIND[kind][0]}<Icon name="chevdown" size={13} /></button>
           {#if menu === 'kind'}
-            <div class="wc-pop up right" role="menu" aria-label="How your message reaches the lead">
+            <div class="wc-pop up right" role="menu" aria-label="When your message is read">
               {#each Object.entries(KIND) as [k, [l, h]] (k)}
                 <button role="menuitemradio" aria-checked={kind === k} onclick={() => { kind = k as Delivery; menu = null; ta?.focus(); }}>
                   <span class="ck">{#if kind === k}<Icon name="check" size={14} />{/if}</span><span>{l}<small>{h}</small></span></button>
               {/each}
             </div>
           {/if}
-        </span>
+        </span>{/if}
         <button type="button" class="round stop" onclick={onstop} disabled={stopping} aria-label="Stop the run" title={stopping ? 'Stopping' : 'Stop the run and all its agents'}><Icon name="stop" size={15} /></button>
       {/if}
-      <button type="button" class="round send" onclick={send} disabled={!canSend} aria-label={busy ? `${KIND[kind][0]}: send to the lead` : 'Send'} title={disabled ? why : 'Send (Enter)'}><Icon name="arrowup" size={18} /></button>
+      <button type="button" class="round send" onclick={send} disabled={!canSend} aria-label="Send" title={disabled ? why : 'Send (Enter)'}><Icon name="arrowup" size={18} /></button>
       </span>
     </div>
   </div>
@@ -108,7 +109,7 @@
 
 <style>
   .wc { width: 100%; }
-  .box { background: var(--composer-bg); border: 1px solid var(--border); border-radius: var(--radius-composer); box-shadow: var(--shadow-sm); padding: 10px 10px 8px 14px; display: grid; gap: 6px; transition: border-color var(--fast) var(--ease); }
+  .box { position: relative; background: var(--composer-bg); border: 1px solid var(--border); border-radius: var(--radius-composer); box-shadow: var(--shadow-sm); padding: 10px 10px 8px 14px; display: grid; gap: 6px; transition: border-color var(--fast) var(--ease); }
   .box:focus-within { border-color: var(--border-strong); box-shadow: var(--shadow-sm), 0 0 0 1px var(--border-strong); }
   .box.off { opacity: 0.7; }
   textarea { all: unset; box-sizing: border-box; width: 100%; min-height: 24px; max-height: 280px; overflow-y: auto; font: inherit; font-size: 15px; line-height: 1.5; color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; padding: 2px 0; }
@@ -140,6 +141,6 @@
   .x:hover { background: var(--hover); color: var(--fg); } .x:focus-visible { outline: 2px solid var(--accent); }
   @media (pointer: coarse) { .round { width: 40px; height: 40px; } .chipb { height: 36px; } }
   /* phones: the chips get their own row above the buttons, so neither is squeezed into an unreadable stub */
-  /* on a phone the chips wrap rather than shrink: the permission mode in particular must stay readable */
+  /* on a phone the chips wrap rather than shrink, so each stays readable */
   @media (max-width: 560px) { .ctl { order: -1; flex-basis: 100%; margin-left: 4px; flex-wrap: wrap; row-gap: 6px; } .ctl > :global(*) { flex: 0 0 auto; } }
 </style>

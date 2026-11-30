@@ -1,17 +1,15 @@
 <script lang="ts">
   // One run inside the conversation. A single activity line says what is happening (from the run's real status, tree and
-  // counters) and opens to the agent tree and the lead's steps; approvals that wait for a person are always in view; the
+  // clock) and opens to the main agent's steps; its agents are one button away. Approvals that wait for a person are always in view; the
   // lead's words stream underneath while it writes. A finished run folds to its line, with the answer below it.
   import Icon from '$lib/components/Icon.svelte';
   import Markdown from '$lib/components/Markdown.svelte';
-  import StreamText from '$lib/components/StreamText.svelte';
-  import Thinking from '$lib/components/chat/Thinking.svelte';
   import ToolRow from './ToolRow.svelte';
   import StepReasoning from './StepReasoning.svelte';
+  import LiveTurn from './LiveTurn.svelte';
   import ApprovalCard from './ApprovalCard.svelte';
-  import AgentTree from './AgentTree.svelte';
   import StatusMark from './StatusMark.svelte';
-  import { crew, isDone, leadId, pendingApprovals, roleLabel, tokens, type Item, type RunFold } from '$lib/work2/fold';
+  import { agentName, isDone, leadId, pendingApprovals, roleLabel, tokens, type Item, type RunFold } from '$lib/work2/fold';
   import { duration, elapsed, tokensText } from '$lib/work2/format';
   import { showTab, panel } from '$lib/work2/panel.svelte';
   import type { ConvView } from '$lib/work2/conv.svelte';
@@ -41,9 +39,7 @@
   );
   const details = $derived.by(() => {
     const out: string[] = [];
-    const c = crew(f); if (c && f.order.length > 1) out.push(c);
-    const active = f.order.filter((id) => ['running', 'waiting_approval'].includes(f.agents[id].status)).length;
-    if (!done && f.order.length > 1 && active) out.push(`${active} running now`);
+    if (!done) return '';
     if (f.sources.length) out.push(`${f.sources.length} source${f.sources.length === 1 ? '' : 's'}`);
     const tk = tokens(f.run); if (tk) out.push(`${tokensText(tk)} tokens`);
     return out.join(', ');
@@ -52,14 +48,15 @@
   // the lead's steps and tool calls, decided approvals and notices, merged with what the person sent while it worked
   type Row = { at: number; i: number; it?: Item; m?: Message };
   const rows = $derived.by<Row[]>(() => {
-    const r: Row[] = f.timeline.filter((it) => !(it.k === 'step' && it.final) && !(it.k === 'approval' && !f.approvals[it.id]?.decision))
+    // (the final step's words are the answer below; its thought stays here)
+    const r: Row[] = f.timeline.filter((it) => !(it.k === 'step' && it.final && !it.has_reasoning) && !(it.k === 'approval' && !f.approvals[it.id]?.decision))
       .map((it, i) => ({ at: ('ts' in it && it.ts) || 0, i, it }));
     let last = 0;
     for (const row of r) { if (row.at) last = row.at; else row.at = last; }
     for (const m of steering) r.push({ at: m.created_at ?? Number.MAX_SAFE_INTEGER, i: 1e9, m });
     return r.sort((a, b) => a.at - b.at || a.i - b.i);
   });
-  const whoOf = (aid: string) => (!aid || aid === lead ? 'Lead' : roleLabel(f.agents[aid]?.role ?? 'agent'));
+  const whoOf = (aid: string) => (!aid || aid === lead ? 'Main agent' : agentName(f.agents[aid]));
   const tasksTodo = $derived(f.tasks.filter((t) => !['cancelled', 'skipped'].includes(t.status)));
   let planBusy = $state(false);
   async function removeTask(id: string) { planBusy = true; await view.revisePlan(rid, f.tasks.filter((t) => t.id !== id).map(({ status: _s, ...t }) => t)); planBusy = false; }
@@ -77,33 +74,29 @@
     <span class="acts">
       {#if st === 'running' && !done}<button class="btn ghost sm" onclick={() => view.pause()}>Pause</button>{/if}
       {#if st === 'paused'}<button class="btn ghost sm" onclick={() => view.resume()}>Resume</button>{/if}
-      {#if f.order.length}<button class="btn ghost sm" aria-pressed={panel.open && panel.tab === 'agents'} onclick={() => showTab('agents', { agent: panel.agent })}><Icon name="network" size={14} /> Agents</button>{/if}
+      {#if f.order.length > 1}<button class="btn ghost sm" aria-pressed={panel.open && panel.tab === 'agents'} onclick={() => showTab('agents', { agent: panel.agent && f.agents[panel.agent] ? panel.agent : lead, run: rid })}><Icon name="network" size={14} /> {f.order.length} agents</button>{/if}
     </span>
   </div>
 
   {#if open}
     <div class="body">
-      {#if f.order.length > 1}
-        <div class="tree" class:dup={panel.open && panel.tab === 'agents'}><AgentTree {f} {now} selected={panel.open && panel.tab === 'agents' ? panel.agent : null}
-          onselect={(id) => { view.setFocus(id === lead ? null : id); showTab('agents', { agent: id }); }} /></div>
-      {/if}
       {#if done && !rows.length}<p class="tiny muted pad">{f.lastId ? 'No steps were recorded for this run.' : 'Loading the steps…'}</p>{/if}
       {#each rows as row (row.it?.key ?? row.m?.id)}
         {#if row.m}
           <div class="steer"><span class="tiny muted">You, while it worked</span><div class="bubble">{row.m.content}</div></div>
         {:else if row.it?.k === 'step'}
           <div class="step">
-            {#if row.it.has_reasoning || row.it.reasoning}<StepReasoning {view} {rid} aid={row.it.agent_id} n={row.it.n} text={row.it.reasoning ?? ''} />{/if}
-            <Markdown text={row.it.text} />
+            {#if row.it.has_reasoning || row.it.reasoning}<StepReasoning {view} {rid} aid={row.it.agent_id} n={row.it.n} text={row.it.reasoning ?? ''} partial={!!row.it.partial} />{/if}
+            {#if row.it.text.trim() && !row.it.final}<Markdown text={row.it.text} />{/if}
           </div>
         {:else if row.it?.k === 'tool' && f.tools[row.it.id]}
-          <ToolRow t={f.tools[row.it.id]} who={whoOf(row.it.agent_id) === 'Lead' ? '' : whoOf(row.it.agent_id)} onterminal={() => showTab('terminal')} {view} {rid} why={f.why[row.it.id]} />
+          <ToolRow t={f.tools[row.it.id]} who={!row.it.agent_id || row.it.agent_id === lead ? '' : whoOf(row.it.agent_id)} onterminal={() => showTab('terminal')} />
         {:else if row.it?.k === 'approval' && f.approvals[row.it.id]}
           <ApprovalCard a={f.approvals[row.it.id]} who={whoOf(row.it.agent_id)} ondecide={(id, d, n) => view.decide(id, d, n)} />
         {:else if row.it?.k === 'notice'}
           <p class="note {row.it.level}">{#if row.it.level === 'bad' || row.it.level === 'warn'}<Icon name="warn" size={13} />{:else}<Icon name="info" size={13} />{/if}{row.it.text}</p>
         {:else if row.it?.k === 'inbox'}
-          <p class="tiny muted pad">{row.it.kind === 'interrupt' ? 'Your message interrupted the lead' : row.it.kind === 'redirect' ? 'Your message redirected the work' : 'The lead read your message'}</p>
+          <p class="tiny muted pad">{row.it.kind === 'interrupt' ? 'Your message interrupted the current step' : row.it.kind === 'redirect' ? 'Your message redirected the work' : 'Your message was read'}</p>
         {/if}
       {/each}
     </div>
@@ -123,8 +116,7 @@
   {/each}
 
   {#if !done && leadAgent}
-    {#if leadAgent.live.reasoning}<Thinking text={leadAgent.live.reasoning} live />{/if}
-    {#if leadAgent.live.text}<div class="live" aria-busy="true"><StreamText text={leadAgent.live.text} /></div>{/if}
+    <LiveTurn {f} a={leadAgent} />
   {/if}
   {#if st === 'failed' && f.run.error && !open}<p class="note bad"><Icon name="warn" size={13} />{f.run.error}</p>{/if}
 </section>
@@ -139,21 +131,18 @@
   .det { color: var(--fg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .acts { display: inline-flex; gap: 2px; flex: none; }
   .body { margin: 2px 0 8px 12px; padding-left: 12px; border-left: 1px solid var(--border); display: grid; gap: 2px; min-width: 0; }
-  .tree { margin: 2px 0 8px; }
   .step { margin: 4px 0 8px 6px; font-size: 14px; }
-  .step :global(.prose) { color: var(--fg-2); }
+  .step { color: var(--fg); min-width: 0; }
   .steer { display: grid; justify-items: end; gap: 2px; margin: 6px 0 8px; }
   .bubble { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--user-msg-bg); border-radius: var(--radius); padding: 6px 12px; max-width: min(85%, 60ch); font-size: 14px; }
   .note { display: flex; gap: 6px; align-items: flex-start; margin: 4px 0 6px 6px; font-size: 13px; color: var(--fg-2); }
   .note :global(svg) { flex: none; margin-top: 3px; }
   .note.bad { color: var(--danger); } .note.warn { color: var(--warn); }
   .pad { margin: 4px 6px; }
-  .live { margin: 4px 0 0; }
   .plan { margin: 6px 0 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card-bg); display: grid; gap: 8px; }
   .plan h3 { font-size: 14px; }
   .plan ol { margin: 0; padding-left: 20px; display: grid; gap: 2px; }
   .plan li { font-size: 14px; } .plan li > * { vertical-align: middle; }
   .plan .pt { margin-right: 8px; }
   @media (max-width: 560px) { .det { display: none; } .body { margin-left: 6px; padding-left: 8px; } }
-  @media (min-width: 900px) { .tree.dup { display: none; } }
 </style>

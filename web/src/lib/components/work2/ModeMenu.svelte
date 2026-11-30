@@ -1,7 +1,6 @@
 <script lang="ts">
-  // Ask / Automatic / Full Workspace Access for this conversation. Each level can only narrow (administrator, profile,
-  // project), so the screen says which mode will really be used and what limits it. Full access is confirmed in a dialog
-  // that names the workspace.
+  // Ask / Automatic / Skip permissions for this conversation. Its choice wins over the project's and profile's; only the
+  // administrator limits it, and the menu says so. Skip permissions is confirmed in a dialog that names the workspace.
   import Modal from '$lib/components/Modal.svelte';
   import Icon from '$lib/components/Icon.svelte';
   import { MODES, type Mode } from '$lib/work2/types';
@@ -15,12 +14,10 @@
     try { await onchoose(m); } finally { busy = false; }
     close();
   }
-  const CAP: Record<string, string> = { administrator: 'your administrator', profile: 'the profile', project: 'the project' };
 </script>
 
 <div class="mm">
-  <h3>Permission mode</h3>
-  <div role="radiogroup" aria-label="Permission mode">
+  <div role="radiogroup" aria-label="Permissions">
     {#each MODES as m (m)}
       {@const ok = modeAllowed(m)}
       <button type="button" role="radio" aria-checked={(chosen ?? inherit) === m} class="opt" disabled={!ok || busy} onclick={() => go(m)}
@@ -32,19 +29,18 @@
   </div>
   {#if chosen && inherit !== undefined}<button type="button" class="linkish tiny" onclick={() => go(null)}>Use the default{inherit ? ` (${MODE_LABEL[inherit]})` : ''}</button>{/if}
   {#if eff.cappedBy}
-    <p class="cap"><Icon name="lock" size={13} /> Runs here use <strong>{MODE_LABEL[eff.mode]}</strong>: {CAP[eff.cappedBy]} allows no more.</p>
+    <p class="cap"><Icon name="lock" size={13} /> Runs here use <strong>{MODE_LABEL[eff.mode]}</strong>: your administrator allows no more.</p>
   {/if}
 </div>
 
-<Modal bind:open={confirm} title="Allow full workspace access?">
+<Modal bind:open={confirm} title="Skip permissions?">
   <p>Agents in <strong>{workspace}</strong> will write and delete files, install packages and run commands with network access without asking you first.</p>
-  <p class="small muted">They still ask before anything outside the workspace. You can switch back at any time; running work picks up the change at its next step.</p>
-  {#snippet footer()}<button class="btn" onclick={() => (confirm = false)}>Cancel</button><button class="btn danger solid" onclick={() => go('full')}>Allow full access</button>{/snippet}
+  <p class="small muted">They still run in their isolated container, away from this server and its passwords. You can switch back at any time: the change applies to the next action. An action already waiting for your answer still needs it.</p>
+  {#snippet footer()}<button class="btn" onclick={() => (confirm = false)}>Cancel</button><button class="btn danger solid" onclick={() => go('full')}>Skip permissions</button>{/snippet}
 </Modal>
 
 <style>
   .mm { display: grid; gap: 6px; }
-  h3 { font-size: 14px; margin-bottom: 2px; }
   .opt { all: unset; box-sizing: border-box; display: flex; gap: 10px; align-items: flex-start; width: 100%; padding: 7px 8px; border-radius: var(--radius-sm); cursor: pointer; }
   .opt:hover:not(:disabled) { background: var(--hover); } .opt:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .opt:disabled { opacity: 0.55; cursor: not-allowed; }

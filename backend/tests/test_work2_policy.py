@@ -105,6 +105,52 @@ def test_hub_deltas_only_reach_focused_streams_and_are_coalesced():
     asyncio.run(main())
 
 
+def test_a_stream_opened_mid_turn_gets_the_whole_turn_once():
+    async def main():
+        h = EventHub()
+        h.delta("r1", "ag1", "reasoning", "before any call")      # no call in progress: nothing to keep
+        h.begin("r1", "ag1")
+        h.status("r1", "ag1", "Loading m (4 s)")
+        assert h.peek("r1", "ag1")["status"] == "Loading m (4 s)"
+        h.delta("r1", "ag1", "reasoning", "First the \U0001F1EB\U0001F1EE data")       # nobody is watching yet
+        a = h.subscribe("r1", {"*"})                              # every agent of the run
+        h.delta("r1", "ag1", "reasoning", ", then prices")        # sent at once
+        h.delta("r1", "ag1", "reasoning", ".")                    # still buffered when the second stream opens
+        b = h.subscribe("r1", {"ag1"})
+        other = h.subscribe("r2", {"*"})
+        h.delta("r1", "ag1", "args", "", tool="write_file", index=0)
+        for piece in ('{"path": "a.md", ', '"content": "hi'):
+            h.delta("r1", "ag1", "args", piece, tool="write_file", index=0)
+        h.delta("r1", "ag1", "args", '{"path": "b', tool="write_file", index=1)
+        assert h.peek("r1", "ag1")["args"] == '{"path": "b'
+        h.flush("r1", "ag1")
+        await asyncio.sleep(0.05)
+
+        def play(frames):
+            got = {"reasoning": "", "args": {}}
+            for f in frames:
+                def put(cur, f=f):      # offsets count UTF-16 units, as the browser does
+                    raw, at = cur.encode("utf-16-le"), f["offset"] * 2
+                    assert at <= len(raw), "a gap"
+                    return (raw[:at] + f["text"].encode("utf-16-le")).decode("utf-16-le")
+                if f["kind"] == "reasoning":
+                    got["reasoning"] = put(got["reasoning"])
+                elif f["kind"] == "args":
+                    got["args"][f["index"]] = put(got["args"].get(f["index"], ""))
+            return got
+        for sub in (a, b):
+            frames = sub.drain()
+            assert frames[0]["kind"] == "begin"
+            assert play(frames) == {"reasoning": "First the \U0001F1EB\U0001F1EE data, then prices.",
+                                    "args": {0: '{"path": "a.md", "content": "hi', 1: '{"path": "b'}}
+        assert other.drain() == []
+        h.begin("r1", "ag1")                                      # the call is repeated: it starts over
+        assert h.peek("r1", "ag1") == {"status": "", "reasoning": "", "text": "", "tool": "", "args": ""}
+        h.end("r1", "ag1")
+        assert h.peek("r1", "ag1") is None and h.subscribe("r1", {"*"}).drain() == []
+    asyncio.run(main())
+
+
 def test_context_fitting_never_exceeds_the_window():
     msgs = [{"role": "system", "content": "s" * 300}, {"role": "user", "content": "the task"}]
     for i in range(40):

@@ -10,6 +10,7 @@
   import Modal from '$lib/components/Modal.svelte';
   import Wordmark from '$lib/components/Wordmark.svelte';
   import StatusMark from './StatusMark.svelte';
+  import RunningAgents from './RunningAgents.svelte';
   import * as W from '$lib/work2/client';
   import { activeFor, activeProfile, dropConversation, dropProject, selectProfile, toggleOpen, upsertConversation, upsertProfile, upsertProject, w2 } from '$lib/work2/store.svelte';
   import type { Conversation, Project } from '$lib/work2/types';
@@ -162,6 +163,7 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="lists" bind:this={scroller} onkeydown={listKey}>
     {#if w2.treeError}<div class="notice bad small" role="alert"><div>{w2.treeError}</div></div>{/if}
+    <RunningAgents {activeId} onpick={close} />
     {#if prof}
       <div class="fh"><h2 class="gh">Projects</h2><button class="btn ghost icon sm" aria-label="New project" title="New project" onclick={() => { njErr = ''; newProj = true; }}><Icon name="plus" size={14} /></button></div>
       <ul>
@@ -188,7 +190,7 @@
       {#if !loose.length && !w2.treeLoading}<p class="tiny muted emp">{q ? 'Nothing matches that search.' : 'Conversations outside a project appear here.'}</p>{/if}
       {#if w2.treeLoading}<p class="tiny muted emp" role="status">Loading…</p>{/if}
     {:else if w2.profilesLoaded && !w2.profiles.length}
-      <p class="tiny muted emp">Work happens inside a profile: who the agents work for, what they know and how they may act.</p>
+      <p class="tiny muted emp">Work happens inside a profile: who the agents work for and what they know.</p>
     {/if}
   </div>
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->

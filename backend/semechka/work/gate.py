@@ -46,5 +46,8 @@ def ceiling(st, s, principal) -> Mode:
 
 def effective_mode(st, s, principal, *, profile_mode: str | None, project_mode: str | None,
                    conversation_mode: str | None) -> Mode:
-    """PLAN.md section 7: every level can only narrow."""
-    return narrow(ceiling(st, s, principal), profile_mode, project_mode, conversation_mode)
+    """0.22.2: the most specific choice wins (conversation, else project, else profile, else Ask), and only the
+    administrator's ceiling limits it. Profile, project and conversation belong to the same person, so a profile left on Ask
+    is a default, not a limit on what that person picks in a conversation."""
+    chosen = next((m for m in (conversation_mode, project_mode, profile_mode) if m in MODE_ORDER), "ask")
+    return narrow(ceiling(st, s, principal), chosen)

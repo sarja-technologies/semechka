@@ -249,8 +249,11 @@ async def chat(req: Request):
                     raw = json.dumps(args)
                     yield ev({"tool_calls": [{"index": i, "id": f"call_{tag}{i}", "type": "function",
                                               "function": {"name": name, "arguments": ""}}]})
-                    for part in (raw[: len(raw) // 2], raw[len(raw) // 2:]):
-                        yield ev({"tool_calls": [{"index": i, "function": {"arguments": part}}]})
+                    size = max(1, -(-len(raw) // int(plan.get("arg_pieces") or 2)))     # many pieces: a call that is visibly written
+                    for at in range(0, len(raw), size):
+                        yield ev({"tool_calls": [{"index": i, "function": {"arguments": raw[at:at + size]}}]})
+                        if wd and plan.get("arg_pieces"):
+                            await asyncio.sleep(wd)
                 yield ev({}, "tool_calls")
             else:
                 words = plan["content"].split(" ")

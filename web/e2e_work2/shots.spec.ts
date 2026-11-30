@@ -1,8 +1,8 @@
 // Screenshots of the Work screens against the REAL backend, for visual review, at 1440x900 and 390x844, light and dark: the
-// empty state, a live multi-agent run with the agents open, an approval, the finished report with its sources, the
+// empty state, the Model picker, a live multi-agent run with the agents open, an approval, the finished report with its sources, the
 // terminal, files, an artifact preview, the browser, and the profile and project pages. Every picture is also checked for
-// sideways overflow, and the page must log no errors. They land in docs/work2/screenshots/integration/ (WORK2_SHOTS).
-import { chooseMode, expect, noOverflow, openTab, shot, startConversation, test, TOPIC } from './support';
+// overflow (the document must not scroll, sideways or down), and the page must log no errors. They land in docs/work2/screenshots/integration/ (WORK2_SHOTS).
+import { expect, noOverflow, openTab, shot, startConversation, test, TOPIC, useMode, openAgents } from './support';
 
 const SIZES = [{ name: '1440', viewport: { width: 1440, height: 900 }, phone: false }, { name: '390', viewport: { width: 390, height: 844 }, phone: true }];
 const SCHEMES = ['light', 'dark'] as const;
@@ -23,8 +23,10 @@ for (const s of SIZES) for (const scheme of SCHEMES) {
       await shot(page, `first-profile-${tag}`); await noOverflow(page);
       const p = await person.profile('Market research', { mode: 'auto', description: 'Market sizing and competitor research for the sales team' });
       const j = await person.project(p.id, 'Heat pumps 2026', { brief: 'Size the European heat pump market for the 2026 plan.', objectives: 'Market size, the largest makers, and what subsidies do next.' });
-      // a finished Automatic run to look at afterwards (files, terminal, artifacts, browser), made while the screens below run
-      const seeded = person.finishedRun({ pid: p.id, prj: j.id, text: 'Size up the heat pump market in Europe for the board' });
+      // a finished Automatic run to look at afterwards (files, terminal, artifacts, browser), made while the screens below run;
+      // the administrator's mode is Automatic when it starts (profile() set it), and the run keeps it
+      const sent = await person.send({ pid: p.id, prj: j.id, text: 'Size up the heat pump market in Europe for the board' });
+      const seeded = person.finish(sent);
       seeded.catch(() => { /* awaited below, where a failure fails the test */ });
       const panel = page.getByTestId('right-panel');
       const sheetOpen = async () => { if (s.phone && !(await panel.isVisible())) await page.getByTestId('panel-toggle').click(); };
@@ -36,11 +38,17 @@ for (const s of SIZES) for (const scheme of SCHEMES) {
       await expect(page.getByTestId('project-chip')).toContainText('Heat pumps 2026');
       await shot(page, `empty-${tag}`); await noOverflow(page);
 
-      // a live run in Ask mode: the lead and three researchers working, the agents open beside it
-      await chooseMode(page, 'Ask');
+      // the one Model choice, open
+      await page.getByTestId('model-chip').click();
+      await expect(page.getByRole('dialog', { name: 'Model' }).getByRole('list', { name: 'What qwen3.6-35b-a3b can do' })).toBeVisible();
+      await shot(page, `model-picker-${tag}`); await noOverflow(page);
+      await page.keyboard.press('Escape');
+      await expect(page.getByRole('dialog', { name: 'Model' })).toHaveCount(0);
+
+      // a live run in Ask mode (the administrator's setting): the lead and three researchers working, the agents open beside it
+      await useMode(person, 'ask');
       await startConversation(page, TOPIC);
-      await sheetOpen();
-      if (s.phone) await openTab(panel, 'Agents');
+      await openAgents(page);
       await expect(panel.getByRole('treeitem')).toHaveCount(4);
       await expect(panel.locator('[data-agent]').filter({ hasText: 'Research: subsidies' })).toBeVisible();
       await shot(page, `run-agents-${tag}`); await noOverflow(page);
@@ -104,6 +112,9 @@ for (const s of SIZES) for (const scheme of SCHEMES) {
       await page.goto(`/work/profile/${p.id}`);
       await expect(page.getByRole('heading', { name: 'Market research', level: 1 })).toBeVisible();
       await shot(page, `profile-${tag}`); await noOverflow(page);
+      await page.locator('#models').evaluate((el) => el.scrollIntoView({ block: 'start' }));
+      await expect(page.locator('#models').getByRole('list', { name: 'What qwen3.6-35b-a3b can do' })).toBeInViewport();
+      await shot(page, `profile-model-${tag}`); await noOverflow(page);
       await page.goto(`/work/p/${j.id}`);
       await expect(page.getByRole('heading', { name: 'Heat pumps 2026', level: 1 })).toBeVisible();
       await expect(page.locator('#findings').getByRole('heading', { name: 'Verified' })).toBeVisible();

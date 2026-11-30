@@ -900,7 +900,7 @@ DEFS: list[Def] = [
         "Work Mode permission. Off until you turn it on.", "bool", False, scopes=["deployment"], edit_perm="admin.settings.edit",
         effect="Model-written code and commands run in containers on the execution host; research tools reach the public internet."),
     Def("work2.max_mode", W2, "Most permissive approval mode",
-        "Ceiling for Ask / Automatic / Full Workspace Access. Profiles, projects and conversations can only choose this or stricter.",
+        "The most a person may choose in Work: Ask, Automatic, or full (shown as Skip permissions). A conversation's choice wins over its project's and profile's.",
         "enum", "auto", choices=["ask", "auto", "full"], scopes=["deployment", "role", "team", "user"], merge="min",
         edit_perm="admin.settings.edit"),
     Def("work2.exec_url", W2, "Execution host address", "HTTPS address of the Work execution host (semechka-workhost), e.g. https://aurora:8871.",

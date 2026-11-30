@@ -11,7 +11,7 @@
   import RightPanel from './RightPanel.svelte';
   import { ConvView } from '$lib/work2/conv.svelte';
   import { emptyRun, isDone, leadId, type RunFold } from '$lib/work2/fold';
-  import { loadPanel, panel, savePanel, showTab } from '$lib/work2/panel.svelte';
+  import { loadPanel, panel, savePanel, showTab, takeAsked } from '$lib/work2/panel.svelte';
   import { take } from '$lib/work2/handoff';
   import { w2 } from '$lib/work2/store.svelte';
   import { site } from '$lib/work2/format';
@@ -26,7 +26,9 @@
     const id = cid;
     untrack(async () => {
       loadPanel(); panel.run = null; panel.agent = null; panel.file = null; panel.artifact = null; panel.source = null;
+      const asked = takeAsked(id);
       await view.open(id);
+      if (asked && view.phase === 'ready') showTab('agents', { agent: asked.agent, run: asked.run });
       const h = take(id);
       if (h && view.phase === 'ready') { const ok = await view.send(h.text, h.kind, h.files); if (!ok) composer?.setText(h.text); }
     });
@@ -87,16 +89,6 @@
   // ---- clock for running timers (only while something runs) ---------------------------------------------------------
   let now = $state(Date.now() / 1000);
   $effect(() => { if (!view.busy) return; now = Date.now() / 1000; const t = setInterval(() => (now = Date.now() / 1000), 1000); return () => clearInterval(t); });
-
-  // ---- open the panel when something worth seeing appears (once per kind per conversation); never close it on its own ------
-  let opened = new Set<string>();
-  $effect(() => { void cid; opened = new Set(); });
-  $effect(() => {
-    const f = view.live;
-    if (!f || matchMedia('(max-width: 899px)').matches) return;
-    const want = f.order.length > 1 ? 'agents' : null;
-    if (want && !opened.has(want) && !panel.open) untrack(() => { opened.add(want); showTab('agents', { agent: leadId(f) }); });
-  });
 
   // ---- scroll: stay at the bottom while the person is there ------------------------------------------------------------
   let scroller: HTMLDivElement | undefined = $state();

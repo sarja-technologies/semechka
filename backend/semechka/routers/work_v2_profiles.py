@@ -19,6 +19,7 @@ from ..deps import Ctx, abegin_write, begin_write, current
 from ..work import context as wctx
 from ..work import knowledge as K
 from ..work import profiles as P
+from ..work import runs as work_runs
 from ..work.gate import WorkError, work2_gate
 from ..work.models import WkRun, WkSource, WorkSource
 
@@ -501,6 +502,8 @@ def patch_conversation(cid: str, body: ConversationPatch, ctx: Ctx = Depends(cur
     c = run(P.get_conversation, ctx.st, ctx.s, ctx.principal, cid)
     patch = body.model_dump(exclude_unset=True)
     run(P.update_conversation, ctx.st, ctx.s, c, patch)
+    if "permission_mode" in patch:
+        work_runs.apply_mode(ctx.st, ctx.s, ctx.principal, c)
     _audit(ctx, "work.conversation.update", cid, c.org_id, fields=sorted(patch))
     return P.conversation_view(ctx.st, c)
 

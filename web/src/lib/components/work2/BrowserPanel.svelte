@@ -3,7 +3,7 @@
   // The person watches; the agents drive (their browser actions follow the permission mode like any other tool).
   import Icon from '$lib/components/Icon.svelte';
   import { browserSessions, screenshotUrl, errMsg } from '$lib/work2/client';
-  import { isDone, roleLabel, leadId, type RunFold, type BrowserView } from '$lib/work2/fold';
+  import { agentName, isDone, leadId, type RunFold, type BrowserView } from '$lib/work2/fold';
   import { safeUrl, when } from '$lib/work2/format';
 
   let { f }: { f: RunFold | null } = $props();
@@ -29,7 +29,7 @@
   });
   let pick = $state<string | null>(null);
   const cur = $derived(sessions.find((s) => s.id === pick) ?? sessions[sessions.length - 1] ?? null);
-  const who = (s: BrowserView) => { if (!f || !s.agent_id) return ''; const a = f.agents[s.agent_id]; return !a ? '' : a.id === leadId(f) ? 'Lead' : roleLabel(a.role); };
+  const who = (s: BrowserView) => { if (!f || !s.agent_id) return ''; const a = f.agents[s.agent_id]; return !a ? '' : a.id === leadId(f) ? 'Main agent' : agentName(a); };
   let shotErr = $state('');
   $effect(() => { void cur?.id; void cur?.shot; shotErr = ''; });
 </script>

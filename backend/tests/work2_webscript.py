@@ -16,7 +16,8 @@ What a person sees when they send any message (no [[tag]]):
   5. It publishes the chart (an HTML artifact, sandboxed in the panel), compiles the cited report, publishes it, and answers
      with a table and [n] citations.
 Every reply streams word by word (`word_delay`), and the lead's model streams its reasoning, so the live view is visible.
-A message that starts with [[slow]] runs the same work with a second more per step (tests that steer, pause or reload a run
+A message that starts with [[watch]] starts two helpers that think and write files slowly enough to be watched (the sidebar's
+running agents, live thoughts, a file as it is written). A message that starts with [[slow]] runs the same work with a second more per step (tests that steer, pause or reload a run
 while it works).
 """
 from __future__ import annotations
@@ -212,10 +213,48 @@ def _web_lead(msgs: list[dict], tools: list[str], slow: bool) -> dict:
                 reasoning="All three questions are answered; the table cites every source.")
 
 
+# ---- [[watch]]: agents that can be watched -----------------------------------------------------------------------------------
+WATCH_DELAY = 0.09
+WATCH_THOUGHTS = {
+    "lead": "Two parts stand out here. The page needs a clear table of the three segments, and every number in it has to be "
+            "checked against the source before anyone reads it. These do not depend on each other, so two helpers can work at "
+            "the same time while I wait for both results and compare them.",
+    "page": "The reader wants the total first. I will open with the market size, then the three segments from largest to "
+            "smallest, and keep the styling plain so the numbers are easy to scan on a phone as well as on a desktop screen.",
+    "check": "The segments should add up to the total. Nine point one plus three point six plus one point five makes fourteen "
+             "point two, which matches. The shares need the same check before I can write that the table is consistent.",
+}
+
+
+def watch_lead(turn: int, msgs: list[dict], tools: list[str]) -> dict:
+    done = [n for (n, _a, _r) in history(msgs)]
+    if "spawn_agent" not in done:
+        return {"content": "I will start two helpers.", "word_delay": WATCH_DELAY, "reasoning": WATCH_THOUGHTS["lead"],
+                "tool_calls": [("spawn_agent", {"title": "Write the page", "brief": "[[watch:page]] Write the page.", "role": "coding"}),
+                               ("spawn_agent", {"title": "Check the numbers", "brief": "[[watch:check]] Check the numbers."})]}
+    if "wait_for" not in done:
+        return call("wait_for")
+    return _say("The page is written and its numbers are checked.")
+
+
+def watch_sub(turn: int, msgs: list[dict], tools: list[str]) -> dict:
+    key = tag_of(msgs).split(":")[1]
+    n = sum(1 for (name, _a, _r) in history(msgs) if name == "write_file")
+    if n < 3:
+        path = f"site/index-{n + 1}.html" if key == "page" else f"notes/check-{n + 1}.md"
+        body = CHART_HTML if key == "page" else "# Check\n\n" + "- the segments add up to 14.2 billion euros\n" * 8
+        return {"content": "", "word_delay": WATCH_DELAY, "reasoning": WATCH_THOUGHTS[key], "arg_pieces": 60,
+                "tool_calls": [("write_file", {"path": path, "content": body})]}
+    return _say("The page is written." if key == "page" else "The numbers are consistent.")
+
+
 def install(script: base.Script) -> None:
     """Make `script` answer untagged messages with the web run and route [[web:<key>]] researchers."""
     script.on("", web_lead)
     script.on("slow", web_lead)
+    script.on("watch", watch_lead)
+    for k in ("page", "check"):
+        script.on(f"watch:{k}", watch_sub)
     for k in ("alpha", "beta", "gamma"):
         script.on(f"web:{k}", web_sub)
         script.on(f"web:{k}:slow", web_sub)

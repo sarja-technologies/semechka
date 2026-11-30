@@ -1,11 +1,12 @@
-// Profile and project settings on the real backend: plain forms saved together, then knowledge, memory review (a memory the
+// Profile and project settings on the real backend: plain forms saved together (the profile's one Model choice; the project
+// has no permission or model sections since 0.22.1), then knowledge, memory review (a memory the
 // run proposed, accept, edit, delete), decisions, findings, history and archiving, each acting at once. Also the sidebar:
 // profile switcher, new project, rename and delete a conversation.
 import { expect, test, TOPIC } from './support';
 
 const W = '/api/work/v2';
 
-test('profile settings: save the form, knowledge note, memory accept, edit and delete', async ({ page, person }) => {
+test('profile settings: save the form and its one Model choice, knowledge note, memory accept, edit and delete', async ({ page, person }) => {
   const p = await person.profile('Market research', { mode: 'auto' });
   const j = await person.project(p.id, 'Heat pumps 2026');
   // a finished run: the memory proposer suggests what to remember from it
@@ -20,14 +21,31 @@ test('profile settings: save the form, knowledge note, memory accept, edit and d
   await expect(page.getByRole('heading', { name: 'Market research', level: 1 })).toBeVisible();
   const save = page.getByRole('button', { name: 'Save changes' });
   await expect(save).toHaveCount(0); // the save bar appears only once something changed
+  // one Model choice (the orchestrator, which picks every other model itself), and no per-role choices
+  const model = page.locator('#models').getByRole('combobox', { name: 'Model' });
+  await expect(page.locator('#models select')).toHaveCount(2);   // the model and its context size
+  await expect(model.locator('option:checked')).toHaveText('qwen3.6-35b-a3b');
+  expect(await model.locator('option').allTextContents()).not.toContain('notools-12b');
+  await expect(page.getByRole('navigation', { name: 'Sections' }).getByRole('link')).toHaveText(['About', 'Model', 'Research', 'Execution', 'Permissions', 'Knowledge', 'Memory', 'Archive']);
+  await expect(page.getByRole('radiogroup', { name: 'Permissions' }).getByRole('radio')).toHaveCount(3);
   await page.getByLabel('Instructions').fill('Answer in plain English. Cite every claim with its source.');
   await page.getByLabel('Depth').selectOption('deep');
+  await model.selectOption({ label: 'olmo-json-7b' });
+  await expect(page.locator('#models').getByRole('list', { name: 'What olmo-json-7b can do' })).toBeVisible();
   await expect(save).toBeEnabled();
   await save.click();
   await expect(page.getByText('Profile saved')).toBeVisible();
+  const olmo = await person.modelId('olmo-json-7b');
+  expect((await person.api.get(`${W}/profiles/${p.id}`)).model_prefs?.orchestrator).toBe(olmo);
   await page.reload();
   await expect(page.getByLabel('Instructions')).toHaveValue('Answer in plain English. Cite every claim with its source.');
   await expect(page.getByLabel('Depth')).toHaveValue('deep');
+  await expect(model.locator('option:checked')).toHaveText('olmo-json-7b');
+  await expect(save).toHaveCount(0);
+  // and the composer uses it
+  await page.goto('/work');
+  await expect(page.getByTestId('model-chip')).toContainText('olmo-json-7b');
+  await page.goto(`/work/profile/${p.id}`);
 
   // knowledge: a note, indexed by the server
   await page.getByRole('button', { name: 'Add a note' }).click();
@@ -59,7 +77,7 @@ test('profile settings: save the form, knowledge note, memory accept, edit and d
   expect(mem.map((m: any) => [m.text, m.status]).sort()).toEqual([['Prefers sources from 2026 or later.', 'active'], ['Prefers tables for comparisons of more than two items.', 'active']]);
 });
 
-test('project settings: brief, permission mode, decisions, findings, history; archive', async ({ page, person }) => {
+test('project settings: brief (no permission or model sections), decisions, findings, history; archive', async ({ page, person }) => {
   const p = await person.profile('Market research', { mode: 'auto' });
   const j = await person.project(p.id, 'Heat pumps 2026');
   await person.finishedRun({ pid: p.id, prj: j.id, text: TOPIC });
@@ -68,16 +86,20 @@ test('project settings: brief, permission mode, decisions, findings, history; ar
 
   await page.goto(`/work/p/${j.id}`);
   await expect(page.getByRole('heading', { name: 'Heat pumps 2026', level: 1 })).toBeVisible();
+  // the project chooses neither a permission mode nor models: runs get the administrator's mode and the profile's model
+  await expect(page.getByRole('navigation', { name: 'Sections' }).getByRole('link')).toHaveText(['Brief', 'Knowledge', 'Files', 'Decisions', 'Findings', 'Artifacts', 'Memory', 'Task history', 'Archive']);
+  await expect(page.locator('#permissions, #models')).toHaveCount(0);
+  await expect(page.getByRole('radiogroup')).toHaveCount(0);
+  await expect(page.getByText(/Permission mode|Full Workspace Access|Same as the profile/)).toHaveCount(0);
+  await expect(page.locator('#project-form select')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Save changes' })).toHaveCount(0);
   await page.getByLabel('Objectives').fill('Rank the three markets, with evidence.');
-  await page.getByRole('radio', { name: /^Ask/ }).check();
   await page.getByRole('button', { name: 'Save changes' }).click();
   await expect(page.getByText('Project saved')).toBeVisible();
   await page.reload();
   await expect(page.getByLabel('Objectives')).toHaveValue('Rank the three markets, with evidence.');
-  await expect(page.getByRole('radio', { name: /^Ask/ })).toBeChecked();
-  // Full is more than the profile (Automatic) allows
-  await expect(page.getByRole('radio', { name: /^Full Workspace Access/ })).toBeDisabled();
-  expect((await person.api.get(`${W}/projects/${j.id}`)).permission_mode).toBe('ask');
+  await expect(page.getByRole('button', { name: 'Save changes' })).toHaveCount(0);
+  expect((await person.api.get(`${W}/projects/${j.id}`)).objectives).toBe('Rank the three markets, with evidence.');
 
   await page.getByRole('button', { name: 'Record a decision' }).click();
   const dlg = page.getByRole('dialog', { name: 'Record a decision' });

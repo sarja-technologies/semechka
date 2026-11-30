@@ -1,6 +1,6 @@
 // Work in the app shell on the real backend: the Work tab is in the navigation when the server offers Work, Chat has no
 // Chat | Work switch, a person without a profile is asked to create one, and phones get the sidebar and panel as sheets.
-import { expect, mobile, openTab, test, TOPIC } from './support';
+import { expect, mobile, noOverflow, openTab, test, TOPIC } from './support';
 
 test('Work is in the navigation and Chat has no Chat | Work switch', async ({ page, person }) => {
   await person.profile('Market research');
@@ -53,6 +53,25 @@ test.describe('phone', () => {
     const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     expect(over).toBe(0);
   });
+
+  test('a composer menu opens above the composer, so the chip that opened it stays in view and closes it', async ({ page, person }) => {
+    const p = await person.profile('Market research');
+    const c = await person.conversation(p.id, 'Heat pump noise rules');
+    for (const [url, chip, name] of [['/work', 'project-chip', 'Project'], ['/work', 'model-chip', 'Model'], [`/work/c/${c.id}`, 'model-chip', 'Model']]) {
+      await page.goto(url);
+      await expect(page.getByTestId('model-chip')).toContainText('qwen3.6-35b-a3b');
+      await page.getByTestId(chip).tap();
+      const pop = page.getByRole('dialog', { name, exact: true });
+      await expect(pop).toBeVisible();
+      const menu = (await pop.boundingBox())!, box = (await page.locator('.wc .box').boundingBox())!;
+      expect(menu.y).toBeGreaterThanOrEqual(0);
+      expect(menu.y + menu.height).toBeLessThanOrEqual(box.y);
+      expect(menu.x).toBeGreaterThanOrEqual(0);
+      expect(menu.x + menu.width).toBeLessThanOrEqual(390);
+      await page.getByTestId(chip).tap();   // Playwright refuses to tap a covered control
+      await expect(pop).toHaveCount(0);
+    }
+  });
 });
 
 test('a conversation that does not exist says so', async ({ page, person }) => {
@@ -61,4 +80,19 @@ test('a conversation that does not exist says so', async ({ page, person }) => {
   await expect(page.getByRole('heading', { name: 'This conversation does not exist' })).toBeVisible();
   await page.getByRole('link', { name: 'Start a new one' }).click();
   await expect(page.getByRole('heading', { name: 'New conversation' })).toBeVisible();
+});
+
+test('the settings pages scroll inside the app, never the whole document', async ({ page, person }) => {
+  const p = await person.profile('Market research');
+  const j = await person.project(p.id, 'Heat pumps 2026');
+  await person.finishedRun({ pid: p.id, prj: j.id, text: TOPIC });   // a finished task: its status has a hidden "Done"
+  for (const size of [{ width: 390, height: 844 }, { width: 1440, height: 900 }]) {
+    await page.setViewportSize(size);
+    await page.goto(`/work/p/${j.id}`);
+    await expect(page.locator('#history').getByRole('link', { name: /Size up the European heat pump market/ })).toBeVisible();
+    await noOverflow(page);
+    await page.goto(`/work/profile/${p.id}`);
+    await expect(page.getByRole('heading', { name: 'Market research', level: 1 })).toBeVisible();
+    await noOverflow(page);
+  }
 });

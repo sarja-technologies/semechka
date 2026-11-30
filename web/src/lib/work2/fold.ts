@@ -6,6 +6,7 @@
 // that the next complete `step` / `tool_result` replaces. Updates are immutable (the store keeps the fold in $state.raw), and a
 // batch that changes nothing returns the very same object.
 import type { AgentRec, ArtifactRec, BrowserSession, Message, RunRec, SourceRec, TaskRec, WorkEvent } from './types';
+import { doingText } from './doing.ts';
 import { toolTitle } from './format.ts';
 
 export const OUTPUT_CAP = 64 * 1024;
@@ -20,12 +21,18 @@ export type ApprovalView = {
   risk?: string; elevated?: boolean; decision?: string; decided_by?: string | null; note?: string; ts?: number;
 };
 export type Item =
-  | { k: 'step'; key: string; agent_id: string; n?: number; text: string; reasoning?: string; has_reasoning?: boolean; final?: boolean; ts?: number }
+  | { k: 'step'; key: string; agent_id: string; n?: number; text: string; reasoning?: string; has_reasoning?: boolean;
+      /** the thought kept from the stream is not known to be whole: the saved one replaces it */ partial?: boolean; final?: boolean; ts?: number }
   | { k: 'tool'; key: string; id: string; agent_id: string }
   | { k: 'approval'; key: string; id: string; agent_id: string }
   | { k: 'notice'; key: string; text: string; level: string; agent_id?: string | null; ts?: number }
   | { k: 'inbox'; key: string; kind: string; text?: string; agent_id?: string | null; ts?: number };
-export type AgentView = AgentRec & { live: { text: string; reasoning: string }; items: Item[] };
+/** The model call in progress (`on`; `call` counts the attempts at this step) and what it has produced so far; `draft` is a tool call the model is still writing.
+ *  `gap`: a piece was missed, so the saved step's own text is read instead of keeping this one. */
+export type Live = { text: string; reasoning: string; on: boolean; call: number; status: string; draft: { tool: string; index: number; args: string } | null; gap: boolean };
+export const emptyLive = (): Live => ({ text: '', reasoning: '', on: false, call: 0, status: '', draft: null, gap: false });
+/** stepTs: when the agent's last complete step was recorded (server clock). */
+export type AgentView = AgentRec & { live: Live; items: Item[]; stepTs?: number };
 export type BrowserView = BrowserSession & { actions: { text: string; ts?: number; url?: string }[]; shot?: number };
 
 export type RunFold = {
@@ -43,8 +50,6 @@ export type RunFold = {
   browser: Record<string, BrowserView>;
   final: Message | null;
   delivered: string[];
-  /** the model step that made each tool call (step events name their calls): its reasoning explains the call */
-  why: Record<string, { agent_id: string; n?: number; reasoning?: string; has_reasoning?: boolean }>;
   /** messages the person queued while this run worked (they start the next run; until then they belong to this one) */
   queued: string[];
 };
@@ -55,7 +60,7 @@ const WAITING = new Set(['waiting_approval', 'waiting_children', 'waiting_input'
 export const agentActive = (a: { status: string }) => a.status === 'running' || a.status === 'cancelling' || WAITING.has(a.status);
 
 export function emptyRun(id: string): RunFold {
-  return { run: { id }, lastId: 0, agents: {}, order: [], tools: {}, approvals: {}, timeline: [], tasks: [], sources: [], artifacts: [], browser: {}, final: null, delivered: [], why: {}, queued: [] };
+  return { run: { id }, lastId: 0, agents: {}, order: [], tools: {}, approvals: {}, timeline: [], tasks: [], sources: [], artifacts: [], browser: {}, final: null, delivered: [], queued: [] };
 }
 
 /** The lead is the root of the tree: no parent (depth 0). With several roots the first one started is the lead. */
@@ -109,7 +114,7 @@ function approvalOf(ev: Record<string, any>, agent: string): ApprovalView {
 function upsertAgent(d: RunFold, id: string, patch: Partial<AgentRec>) {
   const cur = d.agents[id];
   if (!cur) {
-    d.agents[id] = { role: 'agent', status: 'queued', ...patch, id, live: { text: '', reasoning: '' }, items: [] } as AgentView;
+    d.agents[id] = { role: 'agent', status: 'queued', ...patch, id, live: emptyLive(), items: [] } as AgentView;
     d.order.push(id);
   } else d.agents[id] = { ...cur, ...patch, id, live: cur.live, items: cur.items };
 }
@@ -122,17 +127,19 @@ function pushItem(d: RunFold, it: Item, lead: boolean) {
   if (it.agent_id && d.agents[it.agent_id]) { const a = touchAgent(d, it.agent_id)!; a.items = [...a.items, it]; }
   if (lead) d.timeline.push(it);
 }
+/** live frames that say something without any text */
+const BARE = new Set(['begin', 'status', 'args']);
 const isLead = (d: RunFold, agent: string | null | undefined) => !agent || !d.agents[agent]?.parent_agent_id;
 
 /** Apply a batch of events. Returns `f` itself when nothing in the batch was new. */
 export function apply(f: RunFold, events: WorkEvent[]): RunFold {
   let d: RunFold | null = null;
   const draft = () => (d ??= { ...f, run: { ...f.run }, agents: { ...f.agents }, order: f.order.slice(), tools: { ...f.tools }, approvals: { ...f.approvals },
-    timeline: f.timeline.slice(), tasks: f.tasks.slice(), sources: f.sources.slice(), artifacts: f.artifacts.slice(), browser: { ...f.browser }, delivered: f.delivered.slice(), why: { ...f.why }, queued: f.queued.slice() });
+    timeline: f.timeline.slice(), tasks: f.tasks.slice(), sources: f.sources.slice(), artifacts: f.artifacts.slice(), browser: { ...f.browser }, delivered: f.delivered.slice(), queued: f.queued.slice() });
   let last = f.lastId;
   for (const ev of events) {
     if (!ev || !ev.type) continue;
-    if (ev.type === 'delta') { if (str(ev.text)) delta(draft(), ev); continue; }
+    if (ev.type === 'delta') { if (str(ev.text) || BARE.has(str(ev.kind))) delta(draft(), ev); continue; }
     if (typeof ev.id === 'number') { if (ev.id <= last) continue; last = ev.id; }
     durable(draft(), ev);
   }
@@ -143,18 +150,31 @@ export function apply(f: RunFold, events: WorkEvent[]): RunFold {
 
 function delta(d: RunFold, ev: WorkEvent): boolean {
   const kind = str(ev.kind), text = str(ev.text);
-  if (!text) return false;
   if (kind === 'stdout' && ev.tool_call_id && d.tools[ev.tool_call_id]) {
     const t = { ...d.tools[ev.tool_call_id] }; t.output = capTail(t.output + text); d.tools[t.id] = t; return true;
   }
   const a = touchAgent(d, ev.agent_id);
   if (!a) return false;
-  const live = { ...a.live };
-  const key = kind === 'reasoning' ? 'reasoning' : 'text';
-  if (kind !== 'reasoning' && kind !== 'text') return false;
+  if (kind !== 'reasoning' && kind !== 'text' && !BARE.has(kind)) return false;
+  // The stream sends saved events before buffered deltas, so the last words of a step can arrive after the step itself. The
+  // step has them already: shown live, they stayed on screen as a stray fragment until the agent's next step.
+  const ts = num(ev.ts);
+  if (ts !== undefined && a.stepTs !== undefined && ts <= a.stepTs) return false;
+  // a new model call starts from nothing, also when it repeats one that failed
+  if (kind === 'begin') { a.live = { ...emptyLive(), on: true, call: a.live.call + 1, status: text }; return true; }
+  if (kind === 'status') { a.live = { ...a.live, on: true, status: text }; return true; }
   const off = num(ev.offset);
+  const live: Live = { ...a.live, on: true, status: '' };
   // an offset makes a replayed delta idempotent: text before it is kept, the rest is rewritten
-  live[key] = off !== undefined && off <= live[key].length ? live[key].slice(0, off) + text : live[key] + text;
+  const add = (cur: string) => {
+    if (off !== undefined && off > cur.length) live.gap = true;
+    return off !== undefined && off <= cur.length ? cur.slice(0, off) + text : cur + text;
+  };
+  if (kind === 'args') {
+    const tool = str(ev.tool), index = num(ev.index) ?? 0, cur = live.draft;
+    live.draft = { tool, index, args: add(cur && cur.tool === tool && cur.index === index ? cur.args : '') };
+  } else if (kind === 'reasoning') live.reasoning = add(live.reasoning);
+  else live.text = add(live.text);
   a.live = live;
   return true;
 }
@@ -204,21 +224,21 @@ function durable(d: RunFold, ev: WorkEvent) {
       if (t === 'agent_started' && !d.agents[id]?.started_at) patch.started_at = num(src.started_at) ?? ts ?? null;
       if (t === 'agent_finished') patch.finished_at = num(src.finished_at) ?? ts ?? null;
       upsertAgent(d, id, patch);
-      if (t === 'agent_finished') { const a = touchAgent(d, id)!; a.live = { text: '', reasoning: '' }; }
+      if (t === 'agent_finished') { const a = touchAgent(d, id)!; a.live = emptyLive(); }
       return;
     }
     case 'step': {
       const a = touchAgent(d, agent);
       const text = str(ev.text ?? ev.content);
-      // the step event names its reasoning (has_reasoning) but does not carry it: what streamed live is kept, the rest is in
-      // the agent's transcript
-      const reasoning = str(ev.reasoning) || a?.live.reasoning || '';
+      // the step event says how long its reasoning is but does not carry it. Its last words can still be on their way (they
+      // arrive after this event and are dropped above), so what streamed live is final only when it has that length; otherwise
+      // it stays on screen until the saved reasoning has been read from the agent's transcript
+      const reasoning = str(ev.reasoning) || (a && !a.live.gap ? a.live.reasoning : '');
       const has = !!ev.has_reasoning || !!reasoning;
-      if (a) a.live = { text: '', reasoning: '' };
-      const calls = Array.isArray(ev.tool_calls) ? ev.tool_calls : [];
-      for (const c of calls) { const id = str(c?.id); if (id) d.why[id] = { agent_id: agent ?? '', n: num(ev.n), reasoning: reasoning || undefined, has_reasoning: has }; }
-      if (!text.trim()) return;   // a step that only called tools: its reasoning is shown with those calls
-      pushItem(d, { k: 'step', key: `s${ev.id ?? `${agent}:${ev.n}`}`, agent_id: agent ?? '', n: num(ev.n), text, reasoning: reasoning || undefined, has_reasoning: has, final: !!ev.final, ts }, isLead(d, agent));
+      const partial = !!reasoning && !ev.reasoning && num(ev.reasoning_units) !== reasoning.length;
+      if (a) { a.live = emptyLive(); a.stepTs = ts ?? a.stepTs; }
+      if (!text.trim() && !has) return;   // a step that only called tools, without a thought: its calls say it all
+      pushItem(d, { k: 'step', key: `s${ev.id ?? `${agent}:${ev.n}`}`, agent_id: agent ?? '', n: num(ev.n), text, reasoning: reasoning || undefined, has_reasoning: has, partial: partial || undefined, final: !!ev.final, ts }, isLead(d, agent));
       return;
     }
     case 'tool_call': {
@@ -330,10 +350,10 @@ function durable(d: RunFold, ev: WorkEvent) {
       // the lead's last complete step is the same text: it is the answer now, not a step
       for (let i = d.timeline.length - 1; i >= 0; i--) {
         const it = d.timeline[i];
-        if (it.k === 'step' && it.text.trim() === content.trim()) { d.timeline[i] = { ...it, final: true }; break; }
+        if (it.k === 'step' && it.text.trim() && it.text.trim() === content.trim()) { d.timeline[i] = { ...it, final: true }; break; }
       }
       const lead = leadId(d);
-      if (lead) { const a = touchAgent(d, lead)!; a.live = { text: '', reasoning: '' }; }
+      if (lead) { const a = touchAgent(d, lead)!; a.live = emptyLive(); }
       return;
     }
     default:
@@ -351,7 +371,7 @@ function describeAction(a: Record<string, any>): string {
 // ---- reading helpers ----------------------------------------------------------------------------------------------------
 
 const ROLE: Record<string, [string, string]> = {
-  lead: ['Lead', 'Lead'], orchestrator: ['Lead', 'Lead'], research: ['Researcher', 'researchers'], researcher: ['Researcher', 'researchers'],
+  lead: ['Main agent', 'main agents'], orchestrator: ['Main agent', 'main agents'], research: ['Researcher', 'researchers'], researcher: ['Researcher', 'researchers'],
   coding: ['Coder', 'coders'], coder: ['Coder', 'coders'], review: ['Reviewer', 'reviewers'], reviewer: ['Reviewer', 'reviewers'],
   subagent: ['Agent', 'agents'], analyst: ['Analyst', 'analysts'], planner: ['Planner', 'planners'], writer: ['Writer', 'writers']
 };
@@ -362,14 +382,10 @@ export function roleLabel(role: string, plural = false): string {
   return plural ? `${w}s` : w[0].toUpperCase() + w.slice(1);
 }
 
-/** "Lead, 3 researchers, 1 coder": who is in the run, from the real tree. */
-export function crew(f: RunFold): string {
-  const lead = leadId(f);
-  const counts = new Map<string, number>();
-  for (const id of f.order) { if (id === lead) continue; const r = f.agents[id].role; counts.set(r, (counts.get(r) ?? 0) + 1); }
-  const parts = lead ? ['Lead'] : [];
-  for (const [r, n] of counts) parts.push(n === 1 ? `1 ${roleLabel(r).toLowerCase()}` : `${n} ${roleLabel(r, true)}`);
-  return parts.join(', ');
+/** The one name an agent has everywhere: the agent the person talks to is the main agent, any other is its task. */
+export function agentName(a: { parent_agent_id?: string | null; title?: string | null; role: string } | null | undefined): string {
+  if (!a || !a.parent_agent_id) return 'Main agent';
+  return a.title || roleLabel(a.role);
 }
 
 export type TreeNode = { a: AgentView; kids: TreeNode[] };
@@ -383,6 +399,21 @@ export function tree(f: RunFold): Tree {
   }
   const build = (p: string | null, seen: Set<string>): Tree => (by.get(p) ?? []).filter((a) => !seen.has(a.id)).map((a) => ({ a, kids: build(a.id, new Set([...seen, a.id])) }));
   return build(null, new Set());
+}
+
+/** The tool call an agent runs now, if any. */
+export function runningCall(f: RunFold, a: AgentView): ToolView | null {
+  for (let i = a.items.length - 1; i >= 0; i--) {
+    const it = a.items[i], t = it.k === 'tool' ? f.tools[it.id] : null;
+    if (t && (t.status === 'running' || t.status === 'approved')) return t;
+  }
+  return null;
+}
+/** One line: what this agent does now (doing.ts). */
+export function doingNow(f: RunFold, a: AgentView): string {
+  const call = runningCall(f, a), l = a.live;
+  const helpers = f.order.filter((id) => f.agents[id].parent_agent_id === a.id && agentActive(f.agents[id])).length;
+  return doingText(a.status, { call, live: l.on ? { status: l.status, reasoning: l.reasoning, text: l.text, tool: l.draft?.tool, args: l.draft?.args } : null }, helpers);
 }
 
 export const pendingApprovals = (f: RunFold) => Object.values(f.approvals).filter((a) => !a.decision);

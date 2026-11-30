@@ -33,6 +33,13 @@ export type ModelRec = {
   tools: 'native' | 'json' | 'none';
   structured?: boolean;
   reasoning?: boolean;
+  /** the reasoning choices this model really has: on/off, or low/medium/high; empty when it has none */
+  reasoning_levels?: string[];
+  /** the model this is a context size of (its own id when there is only one) */
+  base?: string;
+  /** '' = the standard preset, else fast | long | max | extended-long | extended-max */
+  context_profile?: string;
+  backend_id?: string;
   vision?: boolean;
   streaming?: boolean;
   parallel?: number;
@@ -42,7 +49,7 @@ export type ModelRec = {
   evidence?: Record<string, unknown>;
 };
 
-export type ModelPrefs = Partial<Record<Role, string>> & { pool?: string[]; max_models_per_run?: number };
+export type ModelPrefs = Partial<Record<Role, string>> & { reasoning?: string; pool?: string[]; max_models_per_run?: number };
 export type ResearchPrefs = { depth?: 'quick' | 'standard' | 'deep'; max_sources?: number; academic?: boolean; recency_days?: number | null; languages?: string[] };
 export type ExecPrefs = { network?: 'none' | 'egress'; mem_mb?: number; cpus?: number; browser?: boolean };
 
@@ -119,6 +126,8 @@ export type AgentStatus = 'queued' | 'running' | 'waiting_approval' | 'waiting_c
   | 'succeeded' | 'failed' | 'cancelling' | 'cancelled';
 
 export type AgentRec = {
+  /** only in GET /runs?active=1: what the agent does now (doing.ts) */
+  doing?: import('./doing').Glance;
   id: string;
   run_id?: string;
   task_id?: string | null;

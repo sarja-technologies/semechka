@@ -9,8 +9,8 @@
   import KnowledgeList from '$lib/components/work2/KnowledgeList.svelte';
   import MemoryList from '$lib/components/work2/MemoryList.svelte';
   import * as W from '$lib/work2/client';
-  import { selectProfile, upsertProfile, w2, loadProfiles } from '$lib/work2/store.svelte';
-  import type { ExecPrefs, Mode, ModelPrefs, Profile, ResearchPrefs } from '$lib/work2/types';
+  import { MODE_HINT, MODE_LABEL, modeAllowed, selectProfile, upsertProfile, w2, loadProfiles } from '$lib/work2/store.svelte';
+  import { MODES, type ExecPrefs, type Mode, type ModelPrefs, type Profile, type ResearchPrefs } from '$lib/work2/types';
   import { toast } from '$lib/toast.svelte';
   import { ApiError } from '$lib/api';
 
@@ -41,7 +41,7 @@
     e.preventDefault(); if (!p) return;
     saving = true; saveErr = '';
     try {
-      const n = await W.updateProfile(p.id, { ...f, name: f.name.trim(), model_prefs: models, research_prefs: research, exec_prefs: exec });
+      const n = await W.updateProfile(p.id, { ...f, name: f.name.trim(), model_prefs: models, research_prefs: research, exec_prefs: exec, permission_mode: mode });
       fill({ ...p, ...n }); upsertProfile(p!); toast('Profile saved');
     } catch (x) { saveErr = W.errMsg(x); } finally { saving = false; }
   }
@@ -57,7 +57,7 @@
       goto('/work');
     } catch (x) { toast(W.errMsg(x), 'bad'); } finally { removing = false; }
   }
-  const SECTIONS = [['about', 'About'], ['models', 'Model'], ['research', 'Research'], ['execution', 'Execution'], ['knowledge', 'Knowledge'], ['memory', 'Memory'], ['archive', 'Archive']];
+  const SECTIONS = [['about', 'About'], ['models', 'Model'], ['research', 'Research'], ['execution', 'Execution'], ['permissions', 'Permissions'], ['knowledge', 'Knowledge'], ['memory', 'Memory'], ['archive', 'Archive']];
 </script>
 
 <div class="set">
@@ -87,7 +87,7 @@
         <section id="research">
           <h2>Research</h2>
           <div class="field narrow"><label for="pf-depth">Depth</label>
-            <select id="pf-depth" class="input" bind:value={research.depth}><option value={undefined}>Let the lead decide</option><option value="quick">Quick: a few good sources</option><option value="standard">Standard</option><option value="deep">Deep: many sources, cross-checked</option></select></div>
+            <select id="pf-depth" class="input" bind:value={research.depth}><option value={undefined}>Decide automatically</option><option value="quick">Quick: a few good sources</option><option value="standard">Standard</option><option value="deep">Deep: many sources, cross-checked</option></select></div>
           <div class="field narrow"><label for="pf-maxs">Most sources per run</label><input id="pf-maxs" class="input" type="number" min="1" max="200" bind:value={research.max_sources} placeholder="No limit" /></div>
           <div class="field narrow"><label for="pf-rec">Only sources from the last … days</label><input id="pf-rec" class="input" type="number" min="1" bind:value={research.recency_days} placeholder="Any date" /></div>
           <div class="field narrow"><label for="pf-lang">Languages</label><input id="pf-lang" class="input" value={(research.languages ?? []).join(', ')} placeholder="For example: en, fi"
@@ -110,6 +110,16 @@
           <label class="ck"><input type="checkbox" bind:checked={exec.browser} />Agents may use a browser</label>
         </section>
 
+        <section id="permissions">
+          <h2>Permissions</h2>
+          <p class="hint">What new conversations start with. You can change it in each conversation.</p>
+          <div role="radiogroup" aria-label="Permissions" class="modes">
+            {#each MODES as m (m)}
+              <label class="ck mode" class:off={!modeAllowed(m)}><input type="radio" name="pmode" value={m} bind:group={mode} disabled={!modeAllowed(m)} />
+                <span><strong>{MODE_LABEL[m]}</strong><span class="hint">{modeAllowed(m) ? MODE_HINT[m] : 'Not allowed by your administrator.'}</span></span></label>
+            {/each}
+          </div>
+        </section>
       </form>
       <!-- the bar appears once something changed, and stays while it saves or shows an error -->
       {#if dirty || saving || saveErr}
@@ -140,25 +150,26 @@
 </Modal>
 
 <style>
-  .set { display: flex; gap: 32px; width: min(1040px, 100%); margin: 0 auto; padding: 20px 24px 64px; box-sizing: border-box; }
+  /* relative: keeps the absolutely placed .sr-only texts inside the scrolling page. Without it they stretch the document, and the
+     whole app (top bar and tab bar too) scrolls away */
+  .set { position: relative; display: flex; gap: 32px; width: min(1040px, 100%); margin: 0 auto; padding: 20px 24px 64px; box-sizing: border-box; }
   .toc { position: sticky; top: 16px; align-self: flex-start; display: grid; gap: 1px; width: 160px; flex: none; }
   .toc a { padding: 5px 10px; border-radius: var(--radius-sm); color: var(--fg-2); text-decoration: none; font-size: 13px; }
   .toc a:hover { background: var(--hover); color: var(--fg); }
   .body { flex: 1; min-width: 0; max-width: 680px; }
   h1 { font-size: 22px; margin-bottom: 8px; }
   section { padding: 20px 0; border-bottom: 1px solid var(--border); scroll-margin-top: 12px; }
-  section:last-child { border-bottom: 0; }
+  .body > section:last-child { border-bottom: 0; }
   h2 { font-size: 16px; margin-bottom: 10px; }
   .narrow { max-width: 320px; }
   .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; max-width: 420px; }
   .fs { border: 0; padding: 0; margin: 0 0 14px; display: grid; gap: 4px; }
   .fs legend { font-weight: 500; font-size: 13px; margin-bottom: 4px; padding: 0; }
-  .fs .hint { margin: 0 0 4px; }
   .ck { display: flex; align-items: center; gap: 8px; font-size: 14px; min-height: 28px; cursor: pointer; }
   .ck input { margin: 0; accent-color: var(--accent); }
   .modes { display: grid; gap: 6px; }
   .mode { align-items: flex-start; } .mode input { margin-top: 3px; } .mode > span { display: grid; gap: 1px; }
-  .mode.off { opacity: 0.55; cursor: not-allowed; }
+  .mode .hint { margin: 0; } .mode.off { opacity: 0.55; cursor: not-allowed; }
   .savebar { position: sticky; bottom: 0; z-index: 5; display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 10px 0; background: var(--bg); border-top: 1px solid var(--border); margin-top: -1px; }
   .savebar span { margin-right: auto; }
   @media (max-width: 1000px) { .toc { display: none; } .set { padding: 16px 16px 64px; } }

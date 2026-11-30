@@ -55,6 +55,7 @@ class Snap:
     L: object
     workspace_id: str
     pending: list = field(default_factory=list)
+    reasoning: str | None = None
 
 
 @dataclass
@@ -448,6 +449,7 @@ class AgentRunner:
         snap = Snap(run=run, agent=a, user_id=run.user_id, principal=principal, steps=steps, calls=calls, info=info,
                     L=limits(self.st, s), workspace_id=runs.workspace_of(s, run))
         snap.pending = [c for c in calls if call_runnable(c)]
+        snap.reasoning = runs.reasoning_for(s, run, info)
         return snap
 
     def _specs(self, snap: Snap) -> dict[str, ToolSpec]:
@@ -697,15 +699,22 @@ class AgentRunner:
         out = Turn()
         text, reasoning = [], []
         t0 = time.monotonic()
+        h.begin(snap.run.id, self.agent_id)
         try:
             async for e in client.stream(model_id=snap.info.id, messages=msgs, tools=tools or None, max_tokens=max_tokens,
-                                         user_id=snap.user_id, label=f"work2 {snap.agent.role}", rank=400, cancel=ev):
+                                         user_id=snap.user_id, label=f"work2 {snap.agent.role}", rank=400, cancel=ev,
+                                         reasoning=snap.reasoning):
                 if e.kind == "text":
                     text.append(e.text)
                     h.delta(snap.run.id, self.agent_id, "text", e.text)
                 elif e.kind == "reasoning":
                     reasoning.append(e.text)
                     h.delta(snap.run.id, self.agent_id, "reasoning", e.text)
+                elif e.kind == "tool_delta":
+                    tc = e.tool_call or {}
+                    h.delta(snap.run.id, self.agent_id, "args", e.text, tool=str(tc.get("name") or ""), index=int(tc.get("index") or 0))
+                elif e.kind == "status":
+                    h.status(snap.run.id, self.agent_id, e.text)
                 elif e.kind == "tool_call" and e.tool_call:
                     out.calls.append(dict(e.tool_call))
                 elif e.kind == "usage" and e.usage:
@@ -724,6 +733,7 @@ class AgentRunner:
             out.error = LLMEvent(kind="error", text=f"The model call failed ({type(e).__name__}).", error_kind="transient")
         finally:
             h.flush(snap.run.id, self.agent_id)
+            h.end(snap.run.id, self.agent_id)
             self.model_cancel = None
         out.text, out.reasoning = "".join(text), "".join(reasoning)
         out.seconds = time.monotonic() - t0
@@ -827,7 +837,8 @@ class AgentRunner:
         runs._ev(st, s, run, "step", {"n": n, "text": clip(text, 20000), "finish_reason": res.finish, "tokens_in": tin,
                                       "tokens_out": tout, "model_id": snap.info.id, "seconds": round(res.seconds, 3),
                                       "tool_calls": [{"id": t.id, "tool": t.tool, "status": t.status} for t in rows],
-                                      "has_reasoning": bool(res.reasoning)}, agent_id=a.id, task_id=a.task_id)
+                                      "has_reasoning": bool(res.reasoning),
+                                      "reasoning_units": events.units(res.reasoning)}, agent_id=a.id, task_id=a.task_id)
         for t in rows:
             runs._ev(st, s, run, "tool_call", runs.call_event(st, t, run.org_id), agent_id=a.id, task_id=a.task_id)
             if t.status == "awaiting_approval":
@@ -1035,7 +1046,8 @@ class AgentRunner:
             runs._ev(st, s, run, "run_status", {"status": "wrapping_up", "reason": f"The {reason} budget is used up."})
         runs._ev(st, s, run, "budget", {"exhausted": reason}, agent_id=a.id, task_id=a.task_id)
         runs._ev(st, s, run, "step", {"n": n, "text": clip(text, 20000), "finish_reason": "wrap_up", "tokens_in": tin,
-                                      "tokens_out": tout, "tool_calls": []}, agent_id=a.id, task_id=a.task_id)
+                                      "tokens_out": tout, "tool_calls": [], "has_reasoning": bool(res.reasoning),
+                                      "reasoning_units": events.units(res.reasoning)}, agent_id=a.id, task_id=a.task_id)
         return runs.finish_agent(st, s, run, a, text=text, partial=True)
 
 

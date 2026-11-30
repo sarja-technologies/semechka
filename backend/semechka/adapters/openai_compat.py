@@ -131,6 +131,9 @@ class OpenAICompatAdapter(Adapter):
                                 slot["id"] = tc.get("id") or slot["id"]
                                 slot["name"] += fn.get("name") or ""
                                 slot["arguments"] += fn.get("arguments") or ""
+                                if params.get("tool_deltas") and slot["name"]:
+                                    yield {"type": "tool_delta", "index": int(tc.get("index", len(calls) - 1)), "name": slot["name"],
+                                           "text": fn.get("arguments") or ""}
                             if choice.get("finish_reason"):
                                 finish = choice["finish_reason"]
                         if ch.get("usage"):

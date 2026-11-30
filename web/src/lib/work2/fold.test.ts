@@ -1,7 +1,8 @@
 // Unit tests of the pure Work modules (node --test, no browser): the run fold, the stream frame parsers and the formatters.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { apply, crew, emptyRun, isDone, leadId, pendingApprovals, seed, tree, OUTPUT_CAP } from './fold.ts';
+import { agentName, apply, doingNow, emptyRun, isDone, leadId, pendingApprovals, seed, tree, OUTPUT_CAP } from './fold.ts';
+import { doingText, lastWords, partialArgs } from './doing.ts';
 import { backoff, frames, readExecFrame, toEvent } from './frames.ts';
 import { duration, execOutput, look, parseCsv, titleFrom, tokensText, toolTitle, viewKind } from './format.ts';
 
@@ -17,13 +18,15 @@ const start = () => {
   ]);
 };
 
-test('the tree is keyed by agent, the lead is the root, the crew is read from the tree', () => {
+test('the tree is keyed by agent, the lead is the root, every agent has one name', () => {
   const f = start();
   assert.equal(leadId(f), 'L');
   assert.deepEqual(f.order, ['L', 'A', 'B']);
   const t = tree(f);
   assert.equal(t.length, 1); assert.equal(t[0].kids.length, 2);
-  assert.equal(crew(f), 'Lead, 2 researchers');
+  assert.equal(agentName(f.agents[leadId(f)!]), 'Main agent');
+  const kid = f.order.map((id) => f.agents[id]).find((x) => x.parent_agent_id)!;
+  assert.equal(agentName(kid), kid.title || 'Researcher');
 });
 
 test('a repeated or older event id is ignored, and a batch with nothing new returns the same object', () => {
@@ -46,6 +49,19 @@ test('deltas stream into the live buffer; the complete step replaces it; an offs
   assert.equal(f.agents.L.live.text, '');
   assert.equal(f.timeline.at(-1)?.k, 'step');
   assert.equal(f.lastId, 5, 'deltas never move the resume point');
+});
+
+test('the last words of a step that arrive after it are not shown as live; the next step streams again', () => {
+  let f = start();
+  f = apply(f, [{ type: 'delta', agent_id: 'L', kind: 'reasoning', text: 'Let me ', ts: 1004.2 }]);
+  assert.equal(f.agents.L.live.reasoning, 'Let me ');
+  const step = ev('step', { agent_id: 'L', n: 1, text: '', has_reasoning: true });
+  f = apply(f, [step, { type: 'delta', agent_id: 'L', kind: 'reasoning', text: 'work it out.', ts: step.ts - 0.1 }]);
+  assert.equal(f.agents.L.live.reasoning, '');
+  f = apply(f, [{ type: 'delta', agent_id: 'A', kind: 'text', text: 'Finland', ts: step.ts - 0.1 }]);
+  assert.equal(f.agents.A.live.text, 'Finland', "another agent's words are its own");
+  f = apply(f, [{ type: 'delta', agent_id: 'L', kind: 'text', text: 'Next', ts: step.ts + 0.1 }]);
+  assert.equal(f.agents.L.live.text, 'Next');
 });
 
 test('a subagent step stays in its agent, not in the lead timeline; tool output is capped from the start', () => {
@@ -111,8 +127,7 @@ test('real shapes: a step names its reasoning and its calls; live reasoning is k
   ]);
   const step = f.timeline.find((i) => i.k === 'step');
   assert.ok(step && step.k === 'step' && step.has_reasoning && step.reasoning === 'Three parts.' && step.n === 2);
-  assert.equal(f.timeline.filter((i) => i.k === 'step').length, 1, 'a step that only called a tool is not a step row');
-  assert.deepEqual(f.why.c2, { agent_id: 'L', n: 3, reasoning: undefined, has_reasoning: true });
+  assert.deepEqual(f.timeline.map((i) => (i.k === 'step' ? `step ${i.n}` : i.k)), ['step 2', 'tool', 'step 3', 'tool'], 'the thought behind a step that only called a tool comes before that call');
   assert.equal(f.tools.c1.title, 'Plan 3 tasks');
   assert.equal(f.tools.c2.title, 'Read beta-insights.net/reports/x');
   assert.equal(f.tools.c2.summary, 'Read Beta Insights [1]');
@@ -235,4 +250,73 @@ test('real shapes: replaying a finished run never makes it look running again', 
   // a newer event than the snapshot still applies (a run can only end once, but the rule is about order, not values)
   f = apply(f, [{ id: 60, type: 'run_status', run_id: 'r1', status: 'running' }]);
   assert.equal(f.run.status, 'running');
+});
+
+// ---- what an agent does now -------------------------------------------------------------------------------------------------
+test('a page opened in the middle of a turn gets it whole; buffered pieces are not repeated; a missed piece is not kept', () => {
+  let f = start();
+  f = apply(f, [
+    { type: 'delta', agent_id: 'A', kind: 'begin', text: '' },
+    { type: 'delta', agent_id: 'A', kind: 'reasoning', text: 'First the 🇫🇮 data', offset: 0 },
+    { type: 'delta', agent_id: 'A', kind: 'reasoning', text: 'data, then prices', offset: 15 }
+  ]);
+  assert.equal(f.agents.A.live.reasoning, 'First the 🇫🇮 data, then prices');
+  assert.equal(f.agents.A.live.gap, false);
+  f = apply(f, [ev('step', { agent_id: 'A', n: 1, text: '', has_reasoning: true })]);
+  const kept = f.agents.A.items.at(-1);
+  assert.ok(kept?.k === 'step' && kept.reasoning === 'First the 🇫🇮 data, then prices' && kept.text === '');
+  f = apply(f, [{ type: 'delta', agent_id: 'A', kind: 'begin', text: '' }, { type: 'delta', agent_id: 'A', kind: 'reasoning', text: 'late', offset: 90 }]);
+  assert.equal(f.agents.A.live.gap, true);
+  f = apply(f, [ev('step', { agent_id: 'A', n: 2, text: '', has_reasoning: true })]);
+  const missed = f.agents.A.items.at(-1);
+  assert.ok(missed?.k === 'step' && missed.has_reasoning && missed.reasoning === undefined, 'read from the transcript instead');
+});
+
+test('a repeated model call starts over; loading is said until the first word; a call shows while it is written', () => {
+  let f = start();
+  const A = () => f.agents.A;
+  f = apply(f, [{ type: 'delta', agent_id: 'A', kind: 'begin', text: '' }]);
+  assert.equal(doingNow(f, A()), 'Waiting for the model');
+  f = apply(f, [{ type: 'delta', agent_id: 'A', kind: 'status', text: 'Loading gpt-oss (4 s)' }, { type: 'delta', agent_id: 'A', kind: 'status', text: 'Loading gpt-oss (30 s)' }]);
+  assert.equal(doingNow(f, A()), 'Loading gpt-oss (30 s)');
+  f = apply(f, [{ type: 'delta', agent_id: 'A', kind: 'reasoning', text: 'Half a tho', offset: 0 }, { type: 'delta', agent_id: 'A', kind: 'begin', text: '' },
+    { type: 'delta', agent_id: 'A', kind: 'reasoning', text: 'A whole thought', offset: 0 }]);
+  assert.equal(A().live.reasoning, 'A whole thought');
+  assert.equal(doingNow(f, A()), 'A whole thought');
+  f = apply(f, [{ type: 'delta', agent_id: 'A', kind: 'args', text: '', offset: 0, tool: 'write_file', index: 0 },
+    { type: 'delta', agent_id: 'A', kind: 'args', text: '{"path": "site/index.html", "content": "<h1>He', offset: 0, tool: 'write_file', index: 0 }]);
+  assert.equal(doingNow(f, A()), 'Write site/index.html');
+  f = apply(f, [{ type: 'delta', agent_id: 'A', kind: 'args', text: '{"path": "b', offset: 0, tool: 'write_file', index: 1 }]);
+  assert.equal(A().live.draft?.args, '{"path": "b', 'the next call replaces the one before it');
+  f = apply(f, [ev('step', { agent_id: 'A', n: 1, text: '', has_reasoning: true }), ev('tool_call', { agent_id: 'A', tool_call_id: 'w1', tool: 'web_search', args: { q: 'heat pumps' }, status: 'running' })]);
+  assert.equal(A().live.draft, null);
+  assert.equal(doingNow(f, A()), 'Search the web for "heat pumps"');
+  f = apply(f, [ev('agent_status', { agent_id: 'L', status: 'waiting_children' })]);
+  assert.equal(doingNow(f, f.agents.L), 'Waiting for 2 agents');
+});
+
+test('arguments are read while they are written; the last words of a long line start at a word', () => {
+  assert.deepEqual(partialArgs(''), { args: {}, key: '' });
+  assert.deepEqual(partialArgs('{"pa'), { args: {}, key: '' });
+  assert.deepEqual(partialArgs('{"path": "a\\'), { args: { path: 'a' }, key: 'path' });
+  assert.deepEqual(partialArgs('{"n": 3, "tags": ["x, y", {"a": "}"}], "ok": true, "content": "line\\n\\"q\\" \\u00e4\\u0'),
+    { args: { content: 'line\n"q" ä' }, key: 'content' });
+  assert.deepEqual(partialArgs('{"path": "a.md", "content": "hi"}'), { args: { path: 'a.md', content: 'hi' }, key: 'content' });
+  assert.equal(lastWords('one\ntwo \n'), 'two');
+  assert.equal(lastWords('alpha beta gamma delta', 12), '…delta');
+  assert.equal(doingText('running', {}), 'Working');
+  assert.equal(doingText('queued', { live: { text: 'x' } }), 'Waiting to start');
+});
+
+test('a streamed thought is final only when it is as long as the saved one; its late end is never lost', () => {
+  const say = (text: string, offset: number) => ({ type: 'delta', agent_id: 'A', kind: 'reasoning', text, offset });
+  const step = (n: number, more: object) => ev('step', { agent_id: 'A', n, text: '', has_reasoning: true, ...more });
+  const last = (g: ReturnType<typeof emptyRun>) => { const it = g.agents.A.items.at(-1); assert.ok(it?.k === 'step'); return it; };
+  let f = apply(emptyRun('r1'), [ev('agent_started', { agent_id: 'A' }), say('Let me', 0), step(1, { reasoning_units: 19 })]);
+  assert.equal(last(f).reasoning, 'Let me');
+  assert.equal(last(f).partial, true, 'the saved thought is longer: it is read');
+  f = apply(f, [say('It is ok \u{1F600}', 0), step(2, { reasoning_units: 11 })]);
+  assert.equal(last(f).partial, undefined, 'whole, counted as the browser counts');
+  f = apply(f, [say('An older server', 0), step(3, {})]);
+  assert.equal(last(f).partial, true, 'no length: not known to be whole');
 });

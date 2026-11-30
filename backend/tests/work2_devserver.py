@@ -100,7 +100,7 @@ def build(port: int, data: Path, *, host: str = "127.0.0.1", web_dir: Path | Non
     if web:
         _more_models(Path(opts["spark_llm_dir"]))
     env.complete_setup(api, st, router_url, fr.KEY, opts, email=EMAIL, password=password, name="Dev Owner")
-    env.enable_work(api, max_mode="ask")   # 0.22.1: the run's mode is the administrator's; the scripted run shows an approval
+    env.enable_work(api, max_mode="full")  # the person may choose any mode; the seeded profile starts with Ask
     if web:
         _enable_and_probe(api, st)
     fr.SCRIPT["fn"] = script   # after the probes: they talk to the router's built-in behaviour
@@ -128,6 +128,8 @@ def _more_models(d: Path) -> None:
     ini = (d / "models.ini").read_text()
     for m, ctx in EXTRA_MODELS.items():
         ini += f"\n[{m}]\nmodel = /models/{m}.gguf\nctx-size = {ctx}\nparallel = 2\n"
+    # a context size of the main model: the same weights file started with one slot
+    ini += "\n[qwen3.6-35b-a3b--long]\nmodel = /models/q36.gguf\nctx-size = 131072\nparallel = 1\n"
     (d / "models.ini").write_text(ini)
     rows = json.loads((d / "models.json").read_text())
     rows += [{"id": m, "ctx": ctx, "parallel": 2, "est_mem_mb": 6000} for m, ctx in EXTRA_MODELS.items()]

@@ -182,6 +182,58 @@ def _prefs(s, run_or_conv) -> tuple[dict, list | None, WorkProfile | None, WorkP
     return prefs, None, prof, proj, conv
 
 
+EFFORTS = ("low", "medium", "high")
+REASONING = ("on", "off", *EFFORTS)
+
+
+def fit_reasoning(choice: str, levels: list[str]) -> str | None:
+    """The person's choice in this model's own terms (helpers may run another model). None = the model's default.
+    The web client's fitReasoning says the same."""
+    if choice in levels:
+        return choice
+    if "low" in levels:                       # effort levels only: it always reasons, so "off" is its least
+        return "low" if choice == "off" else None
+    return "on" if "on" in levels and choice in EFFORTS else None
+
+
+def reasoning_for(s, run: WkRun, info: ModelInfo | None) -> str | None:
+    """The reasoning choice for one model call: the conversation's, else the project's, else the profile's. None (the model's
+    own default) when nothing is chosen or this model does not have that choice. Read on every call, so a change applies at
+    the next step."""
+    if info is None:
+        return None
+    conv, proj, prof = (s.get(WorkConversation, run.conversation_id),
+                        s.get(WorkProject, run.project_id) if run.project_id else None, s.get(WorkProfile, run.profile_id))
+    for src in ((conv.model_overrides if conv else None), (proj.model_prefs if proj else None),
+                (prof.model_prefs if prof else None)):
+        v = (src or {}).get("reasoning")
+        if v == "default":
+            return None
+        if v in REASONING:
+            return fit_reasoning(v, info.caps.reasoning_levels)
+    return None
+
+
+def apply_mode(st, s, principal, conv: WorkConversation) -> None:
+    """A permission change reaches the run that is already working. An agent that had the run's mode gets the new one; an
+    agent deliberately started stricter is never made more permissive. Calls already waiting for an answer keep waiting."""
+    run = active_run(s, conv.id)
+    prof = s.get(WorkProfile, conv.profile_id)
+    if run is None or prof is None:
+        return
+    proj = s.get(WorkProject, conv.project_id) if conv.project_id else None
+    new = gate.effective_mode(st, s, principal, profile_mode=prof.permission_mode,
+                              project_mode=proj.permission_mode if proj else None, conversation_mode=conv.permission_mode)
+    old = run.mode
+    if new == old:
+        return
+    run.mode = new
+    for a in s.execute(select(WkAgent).where(WkAgent.run_id == run.id, WkAgent.status.not_in(AGENT_TERMINAL))).scalars():
+        a.mode = new if a.mode == old else policy.narrow_mode(a.mode, new)
+    _touch(run)
+    _ev(st, s, run, "run_status", {"status": run.status, "mode": new})
+
+
 def _ok_model(info: ModelInfo | None, pool: list | None) -> str | None:
     if info is None:
         return "That model does not exist or is not available to you."
@@ -190,6 +242,15 @@ def _ok_model(info: ModelInfo | None, pool: list | None) -> str | None:
     if not info.caps.work_ready or info.caps.tools == "none":
         return "That model is not ready for Work (no tool calling or too little context)."
     return None
+
+
+def _loads_context(s, run_or_conv, info: ModelInfo) -> bool:
+    """Would an agent's own choice of this model make the router load a context preset (the same weights again, with a larger
+    window)? Only the person chooses those; one that is loaded already, or that the run already works on, is fine."""
+    if not isinstance(run_or_conv, WkRun) or "--" not in info.real_id or info.state in ("loaded", "loading"):
+        return False
+    lead = lead_of(s, run_or_conv.id)
+    return lead is None or lead.model_id != info.id
 
 
 def choose_model(st, s, principal, role: str, run_or_conv, *, requested: str | None = None,
@@ -211,10 +272,14 @@ def choose_model(st, s, principal, role: str, run_or_conv, *, requested: str | N
         why = _ok_model(info, pool)
         if why:
             if info is None and listed:
-                ready = [f"{i.id} ({i.label})" for i in listed if i.caps.work_ready and i.caps.tools != "none"][:12]
+                ready = [f"{i.id} ({i.label})" for i in listed if i.caps.work_ready and i.caps.tools != "none"
+                         and not _loads_context(s, run_or_conv, i)][:12]
                 if ready:
                     why += " Models you can give a helper: " + ", ".join(ready) + "."
             raise WorkError("bad_model", why, 422)
+        if _loads_context(s, run_or_conv, info):
+            raise WorkError("bad_model", "That is a context size of a model, and it is not loaded. Only the person chooses to load "
+                                         "one. Give the helper another model, or leave the model out.", 422)
         return info
     if isinstance(run_or_conv, WkRun):   # keep a run on few models (modelcaps prefers the ones it already uses)
         prefs["in_run"] = sorted({m for (m,) in s.execute(select(WkAgent.model_id).where(WkAgent.run_id == run_or_conv.id)).all() if m})
@@ -258,15 +323,16 @@ def new_agent(st, s, run: WkRun, *, task: WkTask, parent: WkAgent | None, role: 
 
 def new_run(st, s, *, user, principal, conv: WorkConversation, goal: str, strategy: str | None = None,
             idempotency_key: str | None = None, trigger_message_id: str | None = None) -> WkRun:
-    """A run with its lead task and lead agent (queued). Mode = narrowest of ceiling, profile, project, conversation."""
+    """A run with its lead task and lead agent (queued). Mode = gate.effective_mode."""
     L = limits(st, s)
     prof = s.get(WorkProfile, conv.profile_id)
     if prof is None or prof.owner_user_id != user.id:
         raise _nf("profile")
     proj = s.get(WorkProject, conv.project_id) if conv.project_id else None
-    # 0.22.1: the person does not choose a permission mode; every run gets the administrator's setting (work2.max_mode).
-    # Host isolation, the network policy and credential protection apply in every mode.
-    mode = gate.ceiling(st, s, principal)
+    # 0.22.2: the person's choice again, limited only by the administrator (work2.max_mode). Host isolation, the network
+    # policy and credential protection (policy.forbidden) apply in every mode.
+    mode = gate.effective_mode(st, s, principal, profile_mode=prof.permission_mode,
+                               project_mode=proj.permission_mode if proj else None, conversation_mode=conv.permission_mode)
     if strategy not in STRATEGIES:
         strategy = "deep" if (prof.research_prefs or {}).get("depth") == "deep" else "auto"
     pl = prof.limits or {}
@@ -659,9 +725,13 @@ def materialize(st, s, run: WkRun, task: WkTask, *, principal, L: Limits) -> WkA
         _ev(st, s, run, "task_status", {"task": task_out(st, task, run.org_id)}, task_id=task.id)
         return None
     pref = task.model_pref or {}
-    if pref.get("model"):
-        model_id = pref["model"]
-    else:
+    model_id = pref.get("model")
+    if model_id and "digest" not in pref:   # named in a plan (spawn checked its own): the same rules, else the automatic choice
+        try:
+            model_id = choose_model(st, s, principal, task.role, run, requested=model_id).id
+        except WorkError:
+            model_id = None
+    if not model_id:
         try:
             model_id = choose_model(st, s, principal, task.role, run).id
         except WorkError as e:
@@ -1055,7 +1125,26 @@ def list_runs(st, s, user_id: str, *, active: bool, limit: int = 50, project_id:
     for run in s.execute(q.order_by(WkRun.updated_at.desc()).limit(limit)).scalars():
         n = s.execute(select(func.count()).select_from(WkToolCall).where(WkToolCall.run_id == run.id,
                                                                          WkToolCall.status == "awaiting_approval")).scalar_one()
-        out.append({**run_out(run), "pending_approvals": n})
+        out.append({**run_out(run), "pending_approvals": n, **({"agents": running_agents(st, s, run)} if active else {})})
+    return out
+
+
+def running_agents(st, s, run: WkRun) -> list[dict]:
+    """The unfinished agents of a run and what each does now: the tool call that runs, or the model call in progress."""
+    agents = list(s.execute(select(WkAgent).where(WkAgent.run_id == run.id, WkAgent.status.not_in(AGENT_TERMINAL))
+                            .order_by(WkAgent.created_at)).scalars())
+    calls: dict[str, WkToolCall] = {}
+    for tc in s.execute(select(WkToolCall).where(WkToolCall.run_id == run.id, WkToolCall.status == "running")
+                        .order_by(WkToolCall.started_at)).scalars():
+        calls[tc.agent_id] = tc
+    h, out = events.hub(st), []
+    for a in agents:
+        tc = calls.get(a.id)
+        args = dec_json(st, run.org_id, tc.args_enc, {}) if tc else {}
+        brief = {k: v[:200] for k, v in args.items() if isinstance(v, str)} if isinstance(args, dict) else {}
+        out.append({"id": a.id, "parent_agent_id": a.parent_agent_id, "role": a.role, "title": a.title, "status": a.status,
+                    "model_id": a.model_id, "started_at": a.started_at,
+                    "doing": {"call": {"tool": tc.tool, "args": brief} if tc else None, "live": h.peek(run.id, a.id)}})
     return out
 
 

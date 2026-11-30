@@ -326,10 +326,12 @@ def test_models_payload_shape_and_no_paths_or_keys(wapp, st):
     rows = modelcaps.models_payload(infos)
     assert len(rows) == len(infos)
     keys = {"id", "label", "family", "backend", "backend_id", "state", "context", "tools", "structured", "reasoning", "vision",
-            "streaming", "parallel", "memory_gib", "work_ready", "limitations", "evidence"}
+            "reasoning_levels", "base", "context_profile", "streaming", "parallel", "memory_gib", "work_ready", "limitations", "evidence"}
     assert all(set(r) == keys for r in rows)
     q = next(r for r in rows if r["label"] == "qwen3.6-35b-a3b")
     assert q["backend"] == "llamacpp" and q["tools"] == "native" and q["context"] == 65536 and q["work_ready"] is True
+    long = next(r for r in rows if r["label"].startswith("qwen3.6-35b-a3b--long"))     # a context size of the same model
+    assert (long["base"], long["context_profile"]) == ("qwen3.6-35b-a3b", "long") and (q["base"], q["context_profile"]) == ("qwen3.6-35b-a3b", "")
     blob = json.dumps(rows)
     assert "/secret" not in blob and fr.KEY not in blob and "llama-server" not in blob
 

@@ -183,6 +183,14 @@ def base_id(real_id: str) -> str:
     return b.removesuffix("-extended")
 
 
+def context_profile(real_id: str) -> str:
+    """`...--long` -> "long", `...-extended--max` -> "extended-max", a base preset -> "" (the router's own naming)."""
+    if "--" not in real_id:
+        return ""
+    head, tail = real_id.split("--", 1)
+    return ("extended-" if head.endswith("-extended") else "") + tail
+
+
 # =========================================================================================================================
 # Runtime state (residency) with a short cache
 # =========================================================================================================================
@@ -487,12 +495,14 @@ def _info(st, s, m: Model, b: Backend, *, res: Residency | None, probes: dict, m
     # ---- tools -------------------------------------------------------------------------------------------------------------
     admin_caps = (m.profile or {}).get("capabilities")
     inherited = None
-    if kind == "llamacpp" and not v and "--" in m.real_id:
-        bid = base_id(m.real_id)
-        bv = verified.get(bid) or {}
-        same = (ini.get(bid) or {}).get("weights") and (ini.get(bid) or {}).get("weights") == e_ini.get("weights")
-        if bv and same:
-            v, inherited = bv, bid
+    # Router presets started from the same weights file (a context profile, "-agent"): its base first, then the others.
+    twins: list[str] = []
+    if kind == "llamacpp" and e_ini.get("weights"):
+        twins = sorted((rid for rid, e in ini.items() if rid != m.real_id and e.get("weights") == e_ini["weights"]),
+                       key=lambda rid: (rid != base_id(m.real_id), rid))
+    if not v:
+        inherited = next((rid for rid in twins if verified.get(rid)), None)
+        v = verified[inherited] if inherited else v
     tools, tsrc = "none", {}
     if isinstance(admin_caps, list) and admin_caps and "tools" not in admin_caps:
         # The administrator's explicit capability list replaces the reported one (catalog_svc.capabilities): no "tools" in it
@@ -506,7 +516,7 @@ def _info(st, s, m: Model, b: Backend, *, res: Residency | None, probes: dict, m
         tsrc = {"source": "models.verified.json", "date": vdate, "detail": "one-tool round trip measured"}
         if inherited:
             tsrc["inherited_from"] = inherited
-            lim.append(f"Tool use was measured on {inherited} (same weights), not on this context profile.")
+            lim.append(f"Tool use was measured on {inherited} (same weights), not on this preset.")
     elif v.get("tool_roundtrip") is False and not (stale and ss.get("tools") in ("native", "json")):
         tools, tsrc = "none", {"source": "models.verified.json", "date": vdate, "detail": "measured: never emitted a tool call"}
         lim.append("Did not call tools in the measured check.")
@@ -540,6 +550,10 @@ def _info(st, s, m: Model, b: Backend, *, res: Residency | None, probes: dict, m
     elif stale and ss.get("reasoning") is not None:
         reasoning = bool(ss["reasoning"])
         ev["reasoning"] = {"source": "probe (stale)"}
+    elif any(isinstance((table.get(rid) or {}).get("reasoning"), bool) for rid in twins):
+        twin = next(rid for rid in twins if isinstance((table.get(rid) or {}).get("reasoning"), bool))
+        reasoning = table[twin]["reasoning"]
+        ev["reasoning"] = {"source": "models.json (configured, not measured)", "inherited_from": twin}
     else:
         reasoning = False
         ev["reasoning"] = {"source": "none"}
@@ -580,7 +594,10 @@ def _info(st, s, m: Model, b: Backend, *, res: Residency | None, probes: dict, m
     elif not ctx:
         lim.append("Its context window is not known.")
         work_ready = False
-    caps = ModelCaps(tools=tools, structured=structured, reasoning=reasoning, vision=vision, streaming=True, context=ctx,
+    levels: list[str] = []
+    if kind == "llamacpp" and not (fresh and fs.get("reasoning_switch_off") is False and not m.real_id.startswith("gpt-oss")):
+        levels = lc.reasoning_levels(m.real_id, reasoning)   # a switch the probe measured as having no effect is not offered
+    caps = ModelCaps(tools=tools, structured=structured, reasoning=reasoning, reasoning_levels=levels, vision=vision, streaming=True, context=ctx,
                      parallel=parallel, memory_gib=mem_gib, work_ready=work_ready, limitations=list(dict.fromkeys(lim)),
                      evidence=ev)
     return ModelInfo(id=m.id, real_id=m.real_id, label=m.alias, family=family_of(m), backend_id=b.id, backend_kind=kind,
@@ -772,7 +789,9 @@ def models_payload(infos: list[ModelInfo]) -> list[dict]:
         c = i.caps
         out.append({"id": i.id, "label": i.label, "family": i.family, "backend": i.backend_kind, "backend_id": i.backend_id,
                     "state": i.state, "context": c.context, "tools": c.tools, "structured": c.structured,
-                    "reasoning": c.reasoning, "vision": c.vision, "streaming": c.streaming, "parallel": c.parallel,
+                    "reasoning": c.reasoning, "reasoning_levels": list(c.reasoning_levels),
+                    "base": base_id(i.real_id) if i.backend_kind == "llamacpp" else i.real_id,
+                    "context_profile": context_profile(i.real_id) if i.backend_kind == "llamacpp" else "", "vision": c.vision, "streaming": c.streaming, "parallel": c.parallel,
                     "memory_gib": c.memory_gib, "work_ready": c.work_ready, "limitations": list(c.limitations),
                     "evidence": json.loads(json.dumps(c.evidence, default=str))})
     return out

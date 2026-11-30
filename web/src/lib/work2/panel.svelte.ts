@@ -18,7 +18,7 @@ export const panel = $state({
   open: false,
   tab: 'agents' as Tab,
   width: PANEL_DEFAULT,
-  /** the agent whose live output is shown (and streamed: focus=) */
+  /** the agent whose steps and live output are shown */
   agent: null as string | null,
   /** the source to scroll to and mark in Sources */
   source: null as number | null,
@@ -53,4 +53,8 @@ export function showTab(t: Tab, sel: Partial<Pick<typeof panel, 'agent' | 'sourc
   Object.assign(panel, sel);
   savePanel();
 }
+/** An agent picked in the sidebar that works in another conversation: shown once that conversation has opened. */
+let asked: { cid: string; agent: string; run: string } | null = null;
+export const askFor = (cid: string, agent: string, run: string) => void (asked = { cid, agent, run });
+export function takeAsked(cid: string) { const a = asked?.cid === cid ? asked : null; asked = null; return a; }
 export function closePanel() { panel.open = false; savePanel(); }

@@ -1,42 +1,68 @@
 <script lang="ts">
-  // The ONE model the person chooses: the orchestrator. It picks and loads every other model itself (helpers, pictures,
-  // videos). "Inherit" keeps the project's or profile's choice. Capabilities are what the server measured (GET /models): an
-  // unknown capability is left out, never claimed.
+  // The ONE model the person chooses, and its context size when the server has several for it (Fast, Long, Max, Extended:
+  // the same model started with another window, so each is its own catalogue entry). It picks and loads every other model
+  // itself. Capabilities are what the server measured (GET /models): an unknown capability is left out, never claimed.
   import type { ModelPrefs, ModelRec } from '$lib/work2/types';
-  import { modelOf, roleModel, w2 } from '$lib/work2/store.svelte';
-  let { overrides = {}, project = null, profile = null, onchange, scope = 'conversation' }:
-    { overrides?: ModelPrefs | null; project?: ModelPrefs | null; profile?: ModelPrefs | null; onchange: (next: ModelPrefs) => Promise<boolean | void>; scope?: 'conversation' | 'project' | 'profile' } = $props();
+  import { CONTEXT_LABEL, CONTEXT_ORDER, baseKey, baseLabel, modelOf, roleModel, w2 } from '$lib/work2/store.svelte';
+  let { overrides = {}, project = null, profile = null, liveModel = '', onchange, scope = 'conversation' }:
+    { overrides?: ModelPrefs | null; project?: ModelPrefs | null; profile?: ModelPrefs | null; /** what the run working now uses */ liveModel?: string;
+      onchange: (next: ModelPrefs) => Promise<boolean | void>; scope?: 'conversation' | 'project' | 'profile' } = $props();
 
   const usable = $derived(w2.models.filter((m) => m.work_ready));
+  /** One entry per model, with its context sizes smallest label first (the standard preset leads). */
+  const groups = $derived.by(() => {
+    const by = new Map<string, ModelRec[]>();
+    for (const m of usable) { const k = baseKey(m); by.set(k, [...(by.get(k) ?? []), m]); }
+    const rank = (m: ModelRec) => { const i = CONTEXT_ORDER.indexOf(m.context_profile ?? ''); return i < 0 ? CONTEXT_ORDER.length : i; };
+    return [...by.entries()].map(([key, list]) => ({ key, list: list.sort((a, b) => rank(a) - rank(b)) }));
+  });
+  const own = $derived((overrides ?? {}).orchestrator ?? '');
   const inherited = $derived(scope === 'conversation' ? roleModel('orchestrator', null, project, profile) : scope === 'project' ? roleModel('orchestrator', null, null, profile) : { id: null, from: null });
+  const chosen = $derived(modelOf(own || inherited.id));
+  const sizes = $derived(chosen ? groups.find((g) => g.key === baseKey(chosen))?.list ?? [] : []);
+
   let busy = $state(false), err = $state('');
-  async function pick(v: string) {
+  async function pick(id: string) {
     busy = true; err = '';
-    const next: ModelPrefs = {};
-    if (v) next.orchestrator = v;
+    const next: ModelPrefs = { ...(overrides ?? {}) };   // keeps the reasoning choice
+    if (id) next.orchestrator = id; else delete next.orchestrator;
     try { if ((await onchange(next)) === false) err = 'Not saved.'; } finally { busy = false; }
   }
-  const chosen = $derived(modelOf((overrides ?? {}).orchestrator ?? inherited.id));
+  /** Another model keeps the context size chosen now when it has it, else starts with its first one. */
+  function pickModel(key: string) {
+    if (!key) return pick('');
+    const list = groups.find((g) => g.key === key)?.list ?? [];
+    const same = own ? list.find((m) => (m.context_profile ?? '') === (chosen?.context_profile ?? '')) : undefined;
+    return pick((same ?? list[0])?.id ?? '');
+  }
+  const k = (n: number) => (n >= 1_000_000 ? `${Math.round(n / 100_000) / 10}M` : `${Math.round(n / 1024)}K`);
+  const size = (m: ModelRec) => `${CONTEXT_LABEL[m.context_profile ?? ''] ?? m.context_profile}${m.context ? `, ${k(m.context)} tokens` : ''}`;
 </script>
-
-{#snippet caps(m: ModelRec)}
-  <ul class="caps" aria-label={`What ${m.label} can do`}>
-    {#if m.reasoning}<li>Reasoning</li>{/if}
-    {#if m.vision}<li>Reads pictures</li>{/if}
-    {#if m.context}<li>{Math.round(m.context / 1024)}k context</li>{/if}
-    <li class:no={m.state === 'unavailable'}>{m.state === 'loaded' ? 'Loaded' : m.state === 'loading' ? 'Loading' : m.state === 'unloaded' ? 'Loads on first use' : 'Unavailable now'}</li>
-  </ul>
-{/snippet}
 
 <div class="mp">
   {#if w2.modelsError}<p class="small err">{w2.modelsError}</p>{:else if !usable.length}<p class="small muted">No model on this server can run Work yet.</p>{/if}
-  <label class="lbl" for={`mp-${scope}`}>Model</label>
-  <select id={`mp-${scope}`} class="input" disabled={busy} value={(overrides ?? {}).orchestrator ?? ''} onchange={(e) => pick((e.currentTarget as HTMLSelectElement).value)}>
+  <!-- the profile page's section already has this heading and says what the model does -->
+  <label class={scope === 'conversation' ? 'lbl' : 'sr-only'} for={`mp-${scope}`}>Model</label>
+  <select id={`mp-${scope}`} class="input" disabled={busy} value={own && chosen ? baseKey(chosen) : ''} onchange={(e) => pickModel((e.currentTarget as HTMLSelectElement).value)}>
     <option value="">{inherited.id ? `${modelOf(inherited.id)?.label ?? inherited.id} (from the ${inherited.from})` : 'Automatic'}</option>
-    {#each usable as m (m.id)}<option value={m.id}>{m.label}{m.state === 'unavailable' ? ' (unavailable now)' : ''}</option>{/each}
+    {#each groups as g (g.key)}<option value={g.key}>{baseLabel(g.list[0])}{g.list.every((m) => m.state === 'unavailable') ? ' (unavailable now)' : ''}</option>{/each}
   </select>
-  {#if chosen}{@render caps(chosen)}{/if}
-  <p class="small muted">It chooses and loads the other models it needs: helpers, pictures and videos.</p>
+  {#if sizes.length > 1}
+    <label class="lbl" for={`mc-${scope}`}>Context</label>
+    <select id={`mc-${scope}`} class="input" disabled={busy} value={chosen?.id} onchange={(e) => pick((e.currentTarget as HTMLSelectElement).value)}>
+      {#each sizes as m (m.id)}<option value={m.id}>{size(m)}</option>{/each}
+    </select>
+  {/if}
+  {#if chosen}
+    <ul class="caps" aria-label={`What ${chosen.label} can do`}>
+      {#if chosen.vision}<li>Reads pictures</li>{/if}
+      {#if chosen.context && sizes.length < 2}<li>{k(chosen.context)} context</li>{/if}
+      {#if chosen.memory_gib}<li>About {Math.round(chosen.memory_gib)} GB of memory</li>{/if}
+      <li class:no={chosen.state === 'unavailable'}>{chosen.state === 'loaded' ? 'Loaded' : chosen.state === 'loading' ? 'Loading' : chosen.state === 'unloaded' ? 'Loads on first use' : 'Unavailable now'}</li>
+    </ul>
+  {/if}
+  {#if liveModel && chosen && liveModel !== chosen.label}<p class="small">The work running now keeps using {liveModel}. Your choice applies to the next run.</p>{/if}
+  {#if scope === 'conversation'}<p class="small muted">It chooses and loads the other models it needs: helpers, pictures and videos.</p>{/if}
   {#if err}<p class="small err" role="alert">{err}</p>{/if}
 </div>
 

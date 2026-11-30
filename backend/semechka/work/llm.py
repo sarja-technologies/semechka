@@ -264,9 +264,11 @@ class RouterModelClient:
             params["temperature"] = temperature
         if reasoning is not None:
             params["thinking"] = str(reasoning).lower() not in ("off", "none", "false", "0", "no")
+            if str(reasoning).lower() in ("low", "medium", "high"):
+                params["reasoning_effort"] = str(reasoning).lower()
         msgs = list(messages)
         if mode == "native":
-            params.update(tools=tools, tools_gate="registry")
+            params.update(tools=tools, tools_gate="registry", tool_deltas=True)
         elif mode == "json":
             msgs = to_json_protocol(messages, tools or [])
         if response_format:
@@ -462,9 +464,16 @@ class RouterModelClient:
                         out["text"].append(ev["content"])
                         if live:
                             yield LLMEvent("text", text=ev["content"])
+                        elif not out.get("said"):   # held back until it is checked: say that something is being written
+                            out["said"] = True
+                            yield LLMEvent("status", text="Writing its next step")
                     if ev.get("reasoning"):
                         out["reasoning"].append(ev["reasoning"])
                         yield LLMEvent("reasoning", text=ev["reasoning"])
+                elif t == "tool_delta":
+                    out.setdefault("first_at", time.monotonic())
+                    yield LLMEvent("tool_delta", text=ev.get("text") or "", tool_call={"index": ev.get("index", 0),
+                                                                                       "name": ev.get("name") or ""})
                 elif t == "tool_calls":
                     out["calls"].extend(ev.get("calls") or [])
                 elif t == "status":

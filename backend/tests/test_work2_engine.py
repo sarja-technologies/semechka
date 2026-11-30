@@ -179,6 +179,45 @@ def test_ask_mode_approval_park_approve_deny_and_survives_restart(w2):
     assert again.status_code == 409
 
 
+def test_skip_permissions_chosen_mid_run_reaches_the_run_and_the_next_conversation_run(w2):
+    from .work2_fakes import setting
+    cid = w2.conversation(mode="ask")            # the profile's default is Ask
+    setting(w2.api, "work2.max_mode", "full")    # the administrator allows everything
+
+    def lead(turn, m, tools):
+        return [call("write_file", path="a.txt", content="alpha"), call("delete_file", path="a.txt"), say("done")][min(turn, 2)]
+    w2.model.script("lead", lead)
+    rid = w2.send(cid, "[[lead]] write then delete")["run_id"]
+    first = wait_until(lambda: w2.run(rid)["approvals"], what="the Ask approval")[0]
+    r = w2.api.patch(f"/api/work/v2/conversations/{cid}", json={"permission_mode": "full"})
+    assert r.status_code == 200, r.text
+    assert w2.run(rid)["mode"] == "full" and {a.mode for a in w2.agents(rid)} == {"full"}
+    assert w2.run(rid)["approvals"][0]["id"] == first["id"]      # what already waits for an answer keeps waiting
+    assert w2.api.post(f"/api/work/v2/tool_calls/{first['id']}/decision", json={"decision": "approve"}).status_code == 200
+    assert w2.wait_run(rid)["status"] == "succeeded"
+    assert {c.tool + ":" + c.status for c in tool_calls(w2, rid)} == {"write_file:succeeded", "delete_file:succeeded"}
+    w2.model.script("again", lead)
+    rid2 = w2.send(cid, "[[again]] same")["run_id"]              # the conversation's choice beats the profile's Ask
+    assert w2.wait_run(rid2)["status"] == "succeeded" and w2.run(rid2)["mode"] == "full"
+
+
+def test_the_reasoning_choice_is_sent_with_the_model_call(w2):
+    for m in w2.caps.models:
+        m.caps.reasoning_levels = ["on", "off"]
+    cid = w2.conversation(mode="full", prefs={"reasoning": "on"})
+    w2.model.script("solo", lambda t, m, tools: say("ok"))
+
+    def sent(choice):
+        if choice is not None:
+            r = w2.api.patch(f"/api/work/v2/conversations/{cid}", json={"model_overrides": {"reasoning": choice}})
+            assert r.status_code == 200, r.text
+        assert w2.wait_run(w2.send(cid, "[[solo]] go")["run_id"])["status"] == "succeeded"
+        return w2.model.calls_for("solo")[-1]["reasoning"]
+    assert sent(None) == "on"            # the profile's choice
+    assert sent("off") == "off"          # the conversation's wins
+    assert sent("default") is None       # back to the model's own
+
+
 def test_automatic_runs_commands_but_parks_elevated_ones(w2):
     cid = w2.conversation(mode="auto")
 
@@ -406,7 +445,7 @@ def test_sse_since_resume_and_focus_deltas(w2):
     rid = w2.send(cid, "[[lead]] stream", strategy="single_agent")["run_id"]
     lead_a = lead_of(w2, rid)
     evs = w2.events(rid, focus=lead_a.id)                     # read live until the run ends
-    deltas = [e for e in evs if e["event"] == "delta"]
+    deltas = [e for e in evs if e["event"] == "delta" and e["kind"] != "begin"]   # "begin": a model call starts
     assert deltas and all(d["agent_id"] == lead_a.id and d["kind"] == "text" for d in deltas)
     assert "".join(d["text"] for d in deltas).strip() == ("streamed answer " * 6).strip()
     durable = [e for e in evs if e["event"] != "delta"]
@@ -648,3 +687,47 @@ def test_a_helper_model_can_be_named_by_label_and_a_wrong_name_lists_the_choices
     assert bad.status == "failed" and "Models you can give a helper" in bad.error and "m_alt (Balanced)" in bad.error
     assert good.status == "succeeded"
     assert next(a for a in w2.agents(rid) if a.title == "Kid").model_id == "m_alt"
+
+
+def test_running_agents_are_listed_with_what_each_does(w2):
+    cid = w2.conversation(mode="full")
+    w2.model.script("lead", lambda t, m, tools: [call("spawn_agent", title="Prices", brief="[[kid]] look"), call("wait_for"),
+                                                 say("done")][min(t, 2)])
+    w2.model.script("kid", lambda t, m, tools: Reply(text="Comparing the prices of three makers. " * 4, chunks=12, chunk_delay=0.25))
+    rid = w2.send(cid, "[[lead]] compare prices")["run_id"]
+
+    def listed():
+        runs_ = w2.api.get("/api/work/v2/runs?active=1").json()
+        runs_ = runs_["runs"] if isinstance(runs_, dict) else runs_
+        return {a["title"]: a for r in runs_ if r["id"] == rid for a in r["agents"]}
+    wait_until(lambda: "three makers" in (((listed().get("Prices") or {}).get("doing") or {}).get("live") or {}).get("text", ""),
+               what="the helper's words in the list")
+    kid = listed()["Prices"]
+    assert kid["status"] == "running" and kid["parent_agent_id"] and kid["doing"]["call"] is None
+    evs = w2.events(rid, focus="*")                    # opened mid-turn: the helper's turn from its first word
+    said = [e for e in evs if e["event"] == "delta" and e["agent_id"] == kid["id"] and e["kind"] == "text"]
+    assert said and said[0]["offset"] == 0 and said[0]["text"].startswith("Comparing the prices")
+    assert w2.wait_run(rid)["status"] == "succeeded"
+    assert listed() == {}
+
+
+def test_an_agent_cannot_load_a_context_size_the_person_did_not_choose(w2):
+    import dataclasses
+    from semechka.work import runs
+    w2.caps.models.append(dataclasses.replace(w2.caps.models[1], id="m_long", real_id="router-alt--long", label="Long", state="unloaded"))
+    cid = w2.conversation(mode="full")
+    plan = [{"key": "a", "title": "Planned", "brief": "[[kid]] do it", "model": "m_long"}]
+    w2.model.script("lead", lambda t, m, tools: [call("spawn_agent", title="Direct", brief="[[kid]] x", model="m_long"),
+                                                 call("plan_revise", tasks=plan), call("wait_for"), say("ok")][min(t, 3)])
+    w2.model.script("kid", lambda t, m, tools: say("kid done"))
+    rid = w2.send(cid, "[[lead]] delegate")["run_id"]
+    assert w2.wait_run(rid)["status"] == "succeeded"
+    direct = tool_calls(w2, rid, "spawn_agent")[0]
+    assert direct.status == "failed" and "Only the person chooses" in direct.error
+    assert next(a for a in w2.agents(rid) if a.title == "Planned").model_id != "m_long"
+    assert not [c for c in w2.model.log if c["model_id"] == "m_long"]
+    # loaded already: an agent may use it
+    w2.caps.models[-1] = dataclasses.replace(w2.caps.models[-1], state="loaded")
+    with w2.st.db.session() as s:
+        run = s.get(runs.WkRun, rid)
+        assert runs._loads_context(s, run, w2.caps.models[-1]) is False

@@ -48,7 +48,7 @@
 {:else if !prof}
   <div class="first">
     <h1>Create your first profile</h1>
-    <p class="muted">A profile is who the agents work for: its instructions, knowledge, models and how much they may do on their own. Projects and conversations live inside it.</p>
+    <p class="muted">A profile is who the agents work for: its instructions, knowledge and model. Projects and conversations live inside it.</p>
     <form onsubmit={createFirst}>
       <div class="field"><label for="fp-name">Name</label><input id="fp-name" class="input" bind:value={name} maxlength="120" required placeholder="For example: Acme research" /></div>
       <div class="field"><label for="fp-desc">Description <span class="muted">(optional)</span></label><input id="fp-desc" class="input" bind:value={desc} maxlength="500" /></div>

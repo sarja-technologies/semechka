@@ -118,13 +118,13 @@ export function toggleOpen(id: string, on?: boolean) {
   write(`sem.work2.open.${uid()}`, w2.open);
 }
 
-// ---- permission modes (PLAN.md section 7: every level can only narrow) -----------------------------------------------------
+// ---- permission modes (the most specific choice wins; only the administrator limits it) -----------------------------------------------------
 
-export const MODE_LABEL: Record<Mode, string> = { ask: 'Ask', auto: 'Automatic', full: 'Full Workspace Access' };
+export const MODE_LABEL: Record<Mode, string> = { ask: 'Ask', auto: 'Automatic', full: 'Skip permissions' };
 export const MODE_HINT: Record<Mode, string> = {
   ask: 'Asks before it writes files, runs commands or uses the browser.',
   auto: 'Writes files and runs commands in the workspace on its own; asks for anything risky.',
-  full: 'Does everything inside the workspace without asking. Still asks before effects outside it.'
+  full: 'Never stops to ask: writes and deletes files, runs commands, installs packages and uses the browser.'
 };
 
 /** The most permissive mode the administrator allows this person (status.modes), Ask when nothing is reported. */
@@ -134,17 +134,36 @@ export function ceiling(): Mode {
 }
 export const modeAllowed = (m: Mode) => MODE_ORDER[m] <= MODE_ORDER[ceiling()];
 
-export type Effective = { mode: Mode; chosen: Mode; cappedBy: 'administrator' | 'profile' | 'project' | null };
+export type Effective = { mode: Mode; chosen: Mode; cappedBy: 'administrator' | null };
 /** The mode a run would use, what the conversation asked for, and which level narrowed it (if any). */
 export function effectiveMode(p: { profile?: Mode | null; project?: Mode | null; conversation?: Mode | null }): Effective {
   const chosen: Mode = p.conversation ?? p.project ?? p.profile ?? 'ask';
-  const levels: [Effective['cappedBy'], Mode | null | undefined][] = [['administrator', ceiling()], ['profile', p.profile], ['project', p.project]];
-  let mode = chosen, by: Effective['cappedBy'] = null;
-  for (const [who, m] of levels) if (m && MODE_ORDER[m] < MODE_ORDER[mode]) { mode = m; by = who; }
-  return { mode, chosen, cappedBy: by };
+  const top = ceiling();
+  return MODE_ORDER[top] < MODE_ORDER[chosen] ? { mode: top, chosen, cappedBy: 'administrator' } : { mode: chosen, chosen, cappedBy: null };
 }
 
-export const ROLE_LABEL: Record<string, string> = { orchestrator: 'Lead', subagent: 'Agents it starts', research: 'Research', coding: 'Coding', review: 'Review' };
+// ---- context sizes and reasoning --------------------------------------------------------------------------------------------
+
+export const CONTEXT_ORDER = ['', 'fast', 'long', 'max', 'extended-long', 'extended-max'];
+export const CONTEXT_LABEL: Record<string, string> = { '': 'Standard', fast: 'Fast', long: 'Long', max: 'Max', 'extended-long': 'Extended', 'extended-max': 'Extended max' };
+export const REASONING_LABEL: Record<string, string> = { on: 'Reasoning on', off: 'Reasoning off', low: 'Low reasoning', medium: 'Medium reasoning', high: 'High reasoning' };
+export const REASONING_HINT: Record<string, string> = {
+  default: 'What the model does on its own.', on: 'Thinks before each step.', off: 'Answers straight away. Faster.',
+  low: 'Thinks briefly. Fastest.', medium: 'A balance of speed and depth.', high: 'Thinks longest. Slowest.'
+};
+/** The choice in this model's own terms, the way the server applies it (runs.fit_reasoning). null = the model's default. */
+export function fitReasoning(choice: string | null | undefined, levels: string[]): string | null {
+  if (!choice) return null;
+  if (levels.includes(choice)) return choice;
+  if (levels.includes('low')) return choice === 'off' ? 'low' : null;
+  return levels.includes('on') && ['low', 'medium', 'high'].includes(choice) ? 'on' : null;
+}
+/** Context sizes of one model share this key. */
+export const baseKey = (m: ModelRec) => `${m.backend_id ?? ''}:${m.base ?? m.id}`;
+/** The model's name without its context size: the standard preset's name when this person can see it. */
+export const baseLabel = (m: ModelRec) => (m.context_profile ? w2.models.find((x) => baseKey(x) === baseKey(m) && !x.context_profile)?.label ?? m.base ?? m.label : m.label);
+
+export const ROLE_LABEL: Record<string, string> = { orchestrator: 'Main agent', subagent: 'Agents it starts', research: 'Research', coding: 'Coding', review: 'Review' };
 
 /** The model a role would use: the conversation's choice, else the project's, else the profile's. null = the server decides. */
 export function roleModel(role: string, ...levels: (Record<string, any> | null | undefined)[]): { id: string | null; from: string | null } {
