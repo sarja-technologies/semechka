@@ -112,6 +112,7 @@ export function personArgs(tool: string, args: Record<string, unknown>): string[
     case 'finish': return ['result'];
     case 'remember': return ['text'];
     case 'propose_decision': return ['decision', 'rationale'];
+    case 'plan_revise': return ['notes'];
     case 'compile_report': return ['markdown'];  // the whole body; `sections` stays as JSON
     case 'publish_artifact': {
       if (args.kind !== 'report' && args.kind !== 'document') return [];
@@ -122,6 +123,34 @@ export function personArgs(tool: string, args: Record<string, unknown>): string[
     }
     default: return [];
   }
+}
+
+export interface ListItem { title: string; after: string[]; body: string }
+/** A plan's tasks and a report's sections as titles and text. A task's `depends_on` keys become those tasks' titles. Null when
+ *  anything is in another shape, so the caller shows the list exactly as it is and nothing is lost. */
+export function listArg(tool: string, key: string, v: unknown): ListItem[] | null {
+  if (!Array.isArray(v) || !v.length) return null;
+  const plan = tool === 'plan_revise' && key === 'tasks', report = tool === 'compile_report' && key === 'sections';
+  if (!plan && !report) return null;
+  const known = plan ? ['key', 'title', 'brief', 'role', 'depends_on'] : ['heading', 'markdown'];
+  const rows = v as Record<string, unknown>[];
+  if (!rows.every((r) => r && typeof r === 'object' && !Array.isArray(r) && Object.keys(r).every((k) => known.includes(k)))) return null;
+  if (report) {
+    if (!rows.every((r) => typeof r.markdown === 'string' && (r.heading === undefined || typeof r.heading === 'string'))) return null;
+    return rows.map((r) => ({ title: (r.heading as string) ?? '', after: [], body: r.markdown as string }));
+  }
+  const str = (x: unknown) => x === undefined || typeof x === 'string';
+  if (!rows.every((r) => typeof r.title === 'string' && typeof r.brief === 'string' && str(r.key) && str(r.role)
+    && (r.depends_on === undefined || (Array.isArray(r.depends_on) && r.depends_on.every((d) => typeof d === 'string'))))) return null;
+  const norm = (k: string) => k.trim().toLowerCase();
+  const titles = new Map(rows.map((r, i) => [norm((r.key as string) || `t${i + 1}`), r.title as string]));
+  const out: ListItem[] = [];
+  for (const r of rows) {
+    const after = ((r.depends_on as string[]) ?? []).map((d) => titles.get(norm(d)));
+    if (after.includes(undefined)) return null;   // it waits for a task that is not in this list
+    out.push({ title: r.title as string, after: after as string[], body: r.brief as string });
+  }
+  return out;
 }
 
 // Arguments that only hold internal IDs or task keys, for the orchestration tools only.

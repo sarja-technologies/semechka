@@ -17,11 +17,12 @@
   import { agentName, isDone, joinTools, leadId, pendingApprovals, roleLabel, tokens, type Item, type RunFold } from '$lib/work2/fold';
   import { duration, elapsed, tokensText } from '$lib/work2/format';
   import { stateWord } from '$lib/work2/status';
+  import { untrack } from 'svelte';
   import { showTab, panel } from '$lib/work2/panel.svelte';
   import type { ConvView } from '$lib/work2/conv.svelte';
   import type { Message } from '$lib/work2/types';
 
-  let { view, f, now, steering = [] }: { view: ConvView; f: RunFold; now: number; steering?: Message[] } = $props();
+  let { view, f, now, steering = [], reading = () => false }: { view: ConvView; f: RunFold; now: number; steering?: Message[]; reading?: () => boolean } = $props();
   const rid = $derived(f.run.id);
   const st = $derived(String(f.run.status ?? ''));
   const done = $derived(isDone(f));
@@ -31,6 +32,16 @@
 
   let manual = $state<boolean | null>(null);
   const open = $derived(manual ?? !done);
+  // A run folds when it finishes, but not while the reader has scrolled up to read it: it then stays open until they fold it.
+  // This runs before the page is updated, so what they are reading never moves.
+  let seen: { rid: string; done: boolean } | null = null;
+  $effect.pre(() => {
+    const now_ = { rid, done };
+    untrack(() => {
+      if (now_.done && seen?.rid === now_.rid && !seen.done && manual === null && reading()) manual = true;
+      seen = now_;
+    });
+  });
   function toggle() {
     manual = !open;
     if (manual && done && !f.timeline.length) view.replay(rid);

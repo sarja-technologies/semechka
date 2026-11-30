@@ -190,7 +190,7 @@
                 {:else if r.queued}<span class="tiny muted">Queued: starts when the current run ends</span>{/if}
               </div>
             {:else if r.kind === 'run'}
-              <RunBlock {view} f={runOf(r.rid)} {now} steering={r.steering} />
+              <RunBlock {view} f={runOf(r.rid)} {now} steering={r.steering} reading={() => !!fol && !fol.following} />
             {:else}
               <div class="answer" data-answer-run={r.rid ?? ''}>
                 <Markdown text={r.m.content} cites={cites(r.m)} />

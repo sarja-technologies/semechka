@@ -2,7 +2,7 @@
 // exactly as it was. Pure (node --test); the rendered rows are checked in web/e2e_work2/look-7.spec.ts.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseWaitFor, parseGetResult, personArgs, hiddenArgs, confirmation, summaryLabel } from './toolText.ts';
+import { parseWaitFor, parseGetResult, personArgs, hiddenArgs, confirmation, summaryLabel, listArg } from './toolText.ts';
 import { toolTitle } from './format.ts';
 import { plainTitle } from '../mdfix.ts';
 
@@ -159,7 +159,7 @@ test('personArgs: the people text of each tool, and nothing else', () => {
   assert.deepEqual(personArgs('remember', { text: 'x' }), ['text']);
   assert.deepEqual(personArgs('propose_decision', { title: 't', decision: 'd', rationale: 'r' }), ['decision', 'rationale']);
   assert.deepEqual(personArgs('compile_report', { title: 't', markdown: 'm', sections: [] }), ['markdown']);
-  assert.deepEqual(personArgs('plan_revise', { tasks: [{ key: 'a', brief: 'b' }] }), [], 'plan_revise.tasks stays JSON');
+  assert.deepEqual(personArgs('plan_revise', { tasks: [{ key: 'a', brief: 'b' }], notes: 'n' }), ['notes'], 'its tasks are shown by listArg');
   assert.deepEqual(personArgs('run_command', { command: 'ls' }), []);
   assert.deepEqual(personArgs('read_file', { path: 'a.md' }), []);
   assert.deepEqual(personArgs('edit_file', { path: 'a.md', old: 'x', new: 'y' }), []);
@@ -172,6 +172,20 @@ test('personArgs: publish_artifact content only for a report or document, with n
   assert.deepEqual(personArgs('publish_artifact', { kind: 'document', content: 'c', mime: 'application/pdf' }), []);
   assert.deepEqual(personArgs('publish_artifact', { kind: 'code', content: 'c' }), []);
   assert.deepEqual(personArgs('publish_artifact', { kind: 'html', content: '<p>' }), []);
+});
+
+test('listArg: a plan and a report read as titles and text; anything unexpected stays exactly as it is', () => {
+  const tasks = [{ key: 'alpha', title: '**Market**', brief: '## Do\n\n**this**', role: 'research' }, { title: 'Write', brief: 'b', depends_on: ['Alpha '] }, { title: 'Check', brief: 'c', depends_on: ['t2', 'alpha'] }];
+  assert.deepEqual(listArg('plan_revise', 'tasks', tasks), [
+    { title: '**Market**', after: [], body: '## Do\n\n**this**' }, { title: 'Write', after: ['**Market**'], body: 'b' }, { title: 'Check', after: ['Write', '**Market**'], body: 'c' }]);
+  assert.deepEqual(listArg('compile_report', 'sections', [{ heading: '## H', markdown: '**m**' }, { markdown: 'x' }]),
+    [{ title: '## H', after: [], body: '**m**' }, { title: '', after: [], body: 'x' }]);
+  for (const bad of [[], 'x', null, [null], ['x'], [[1]], [{ title: 'T' }], [{ title: 'T', brief: 1 }], [{ title: 'T', brief: 'b', model: 'm' }],
+    [{ title: 'T', brief: 'b', depends_on: ['missing'] }], [{ title: 'T', brief: 'b', depends_on: 'alpha' }], [...tasks, { title: 'T' }]])
+    assert.equal(listArg('plan_revise', 'tasks', bad), null, JSON.stringify(bad));
+  for (const bad of [[{ heading: 'H' }], [{ heading: 1, markdown: 'm' }], [{ markdown: 'm', extra: 1 }]]) assert.equal(listArg('compile_report', 'sections', bad), null);
+  assert.equal(listArg('run_command', 'tasks', tasks), null);
+  assert.equal(listArg('plan_revise', 'other', tasks), null);
 });
 
 test('hiddenArgs: only the orchestration tools hide their ID and key arguments', () => {

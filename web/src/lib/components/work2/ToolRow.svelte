@@ -8,7 +8,7 @@
   import StatusMark from './StatusMark.svelte';
   import { toolResult, errMsg } from '$lib/work2/client';
   import { duration, execOutput, MAIN_ARG } from '$lib/work2/format';
-  import { confirmation, CUT_TEXT, hiddenArgs, parseGetResult, parseWaitFor, personArgs, summaryLabel } from '$lib/work2/toolText';
+  import { confirmation, CUT_TEXT, hiddenArgs, listArg, parseGetResult, parseWaitFor, personArgs, summaryLabel } from '$lib/work2/toolText';
   import { artifactName } from '$lib/work2/sidebar.ts';
   import type { ToolView } from '$lib/work2/fold';
   let { t, who = '', onterminal }: { t: ToolView; who?: string; onterminal?: () => void } = $props();
@@ -78,7 +78,12 @@
     <div class="body">
       {#if t.summary && label !== t.title}<p class="sum">{t.title}</p>{/if}
       {#if args.length}
-        <dl class="args">{#each args as [k, v] (k)}<dt>{k}</dt><dd>{#if isMd(k, v)}<div class="md"><Markdown text={people.includes(k) ? (v as string) : documentMarkdown(v as string)} /></div>{:else}<pre>{argText(v)}</pre>{/if}</dd>{/each}</dl>
+        <dl class="args">{#each args as [k, v] (k)}{@const items = listArg(t.tool, k, v)}<dt>{k}</dt><dd>{#if items}{#each items as it, i (i)}
+              <section class="part">
+                {#if it.title}<h4 class="pt">{plainTitle(it.title)}</h4>{/if}
+                {#if it.after.length}<p class="tiny muted note">Starts after: {it.after.map((x) => plainTitle(x)).join(', ')}</p>{/if}
+                <div class="md"><Markdown text={it.body} /></div>
+              </section>{/each}{:else if isMd(k, v)}<div class="md"><Markdown text={people.includes(k) ? (v as string) : documentMarkdown(v as string)} /></div>{:else}<pre>{argText(v)}</pre>{/if}</dd>{/each}</dl>
       {/if}
       {#if t.risk}<p class="risk"><Icon name="warn" size={13} /> {t.risk}</p>{/if}
       {#if loading}<p class="tiny muted" role="status">Loading the result…</p>{/if}
