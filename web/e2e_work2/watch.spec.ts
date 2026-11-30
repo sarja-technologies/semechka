@@ -2,6 +2,7 @@
 // the middle of a thought shows it from its first word; the sidebar lists every running agent with what it does, and picking
 // one shows it live, and the conversation shows what every helper thinks and says, also from another page and on a phone.
 import AxeBuilder from '@axe-core/playwright';
+import type { Locator } from '@playwright/test';
 import { expect, noOverflow, shot, startConversation, test } from './support';
 
 test('thoughts stream in full, survive a reload, and the sidebar opens any running agent', async ({ page, person }) => {
@@ -128,4 +129,77 @@ test('thinking can be hidden: the running agents are a list, each row opens its 
   await toggle.click();
   await expect(dash).toHaveCount(0);
   await expect(detail.getByTestId('thinking').first()).toContainText('The reader wants the total first.', { timeout: 30_000 });
+});
+
+test('the + stays on the line of the chips and Send at every width, and level with Projects', async ({ page, person }) => {
+  await person.profile('Plus', { mode: 'full' });
+  await page.setViewportSize({ width: 1440, height: 844 });
+  await page.goto('/work');
+  const heading = page.getByRole('heading', { name: 'Projects', exact: true });
+  const newProject = page.getByRole('button', { name: 'New project', exact: true });
+  const side = page.getByTestId('running-agents');
+  const centreY = async (loc: Locator) => { const b = await loc.boundingBox(); if (!b) throw new Error('not visible'); return b.y + b.height / 2; };
+  const level = async (a: Locator, b: Locator) => expect(Math.abs((await centreY(a)) - (await centreY(b)))).toBeLessThanOrEqual(2);
+
+  // the sidebar heading and its button, before any run and again while the running list is shown
+  await expect(heading).toBeVisible();
+  await expect(side).toHaveCount(0);
+  await level(heading, newProject);
+  await startConversation(page, '[[watch]] Check the plus button layout');
+  await expect(side).toBeVisible({ timeout: 30_000 });
+  await level(heading, newProject);
+
+  // the composer: the + , every chip and Send in one line, none covered
+  const plus = page.getByRole('button', { name: 'Add files' });
+  const send = page.getByRole('button', { name: 'Send', exact: true });
+  const chips = page.locator('.wc .ctl .chipb');
+  const hit = async (loc: Locator) => {
+    const b = await loc.boundingBox(); const h = await loc.elementHandle();
+    return page.evaluate(([el, x, y]: any[]) => !!el && el.contains(document.elementFromPoint(x, y)), [h, b!.x + b!.width / 2, b!.y + b!.height / 2]);
+  };
+  const composer = async () => {
+    await expect(plus).toBeVisible(); await expect(send).toBeVisible();
+    expect(await hit(plus)).toBe(true);
+    expect(await hit(send)).toBe(true);
+    const ys = [await centreY(plus), await centreY(chips.first()), await centreY(send)];
+    for (const c of await chips.all()) ys.push(await centreY(c));
+    expect(Math.max(...ys) - Math.min(...ys)).toBeLessThanOrEqual(2);
+    await noOverflow(page);
+  };
+  const permissionMenu = async () => {
+    const chip = page.getByTestId('mode-chip');
+    await chip.scrollIntoViewIfNeeded();
+    await chip.click();
+    const pop = page.locator('.wc .pop');
+    await expect(pop).toBeVisible();
+    const b = (await pop.boundingBox())!, vp = page.viewportSize()!;
+    expect(b.x).toBeGreaterThanOrEqual(0); expect(b.y).toBeGreaterThanOrEqual(0);
+    expect(b.x + b.width).toBeLessThanOrEqual(vp.width); expect(b.y + b.height).toBeLessThanOrEqual(vp.height);
+    const h = await pop.elementHandle();
+    expect(await page.evaluate(([el, x, y]: any[]) => !!el && el.contains(document.elementFromPoint(x, y)), [h, b.x + b.width / 2, b.y + 8])).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(pop).toBeHidden();
+  };
+
+  await composer();
+  await permissionMenu();
+  await shot(page, 'plus-1440-light');
+
+  await page.setViewportSize({ width: 900, height: 844 });
+  await composer();
+  await page.getByTestId('panel-toggle').click();
+  await composer();
+  await page.getByTestId('panel-toggle').click();
+
+  await page.setViewportSize({ width: 600, height: 844 });
+  await composer();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await composer();
+  await permissionMenu();
+  await shot(page, 'plus-390-light');
+  await page.getByTestId('mode-chip').click();
+  await expect(page.locator('.wc .pop')).toBeVisible();
+  await shot(page, 'plus-390-menu-light');
+  await page.keyboard.press('Escape');
 });

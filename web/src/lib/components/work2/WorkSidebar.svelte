@@ -275,7 +275,7 @@
   .lists { flex: 1; overflow-y: auto; min-height: 0; margin: 4px -4px 0; padding: 0 4px; overscroll-behavior: contain; }
   ul { list-style: none; margin: 0; padding: 0; }
   .gh { font-size: 12px; font-weight: 500; color: var(--fg-muted); margin: 16px 8px 4px; }
-  .fh { display: flex; align-items: center; justify-content: space-between; } .fh .gh { margin-right: 0; }
+  .fh { display: flex; align-items: center; justify-content: space-between; margin: 16px 0 4px 8px; } .fh .gh { margin: 0; }
   .it { position: relative; display: flex; align-items: center; border-radius: var(--radius-sm); }
   .it:hover, .it:focus-within { background: var(--hover); }
   .it.on { background: var(--selected); }

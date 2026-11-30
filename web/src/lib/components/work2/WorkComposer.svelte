@@ -114,8 +114,9 @@
   .box.off { opacity: 0.7; }
   textarea { all: unset; box-sizing: border-box; width: 100%; min-height: 24px; max-height: 280px; overflow-y: auto; font: inherit; font-size: 15px; line-height: 1.5; color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; padding: 2px 0; }
   textarea::placeholder { color: var(--fg-muted); }
-  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; margin-left: -4px; }
-  .ctl { flex: 1 1 auto; display: flex; align-items: center; gap: 4px; min-width: 0; }
+  .bar { display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; min-width: 0; margin-left: -4px; }
+  .ctl { flex: 1 1 0; display: flex; align-items: center; gap: 4px; min-width: 0; }
+  @media (min-width: 561px) { .ctl { overflow: visible; } }
   .acts { display: flex; align-items: center; gap: 6px; margin-left: auto; flex: none; }
   .round { all: unset; box-sizing: border-box; flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; cursor: pointer; color: var(--fg-2); border: 1px solid var(--border); background: var(--composer-bg); }
   .round:hover:not(:disabled) { background: var(--hover); color: var(--fg); }
@@ -140,7 +141,6 @@
   .x { all: unset; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; cursor: pointer; color: var(--fg-muted); }
   .x:hover { background: var(--hover); color: var(--fg); } .x:focus-visible { outline: 2px solid var(--accent); }
   @media (pointer: coarse) { .round { width: 40px; height: 40px; } .chipb { height: 36px; } }
-  /* phones: the chips get their own row above the buttons, so neither is squeezed into an unreadable stub */
-  /* on a phone the chips wrap rather than shrink, so each stays readable */
-  @media (max-width: 560px) { .ctl { order: -1; flex-basis: 100%; margin-left: 4px; flex-wrap: wrap; row-gap: 6px; } .ctl > :global(*) { flex: 0 0 auto; } }
+  /* phones: the + and the buttons keep their place; the chips stay in the same line and swipe sideways, each keeping its label */
+  @media (max-width: 560px) { .ctl { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; } .ctl::-webkit-scrollbar { display: none; } .ctl > :global(*) { flex: 0 0 auto; } }
 </style>
