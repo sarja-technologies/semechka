@@ -34,7 +34,12 @@ OUTPUT_RULES = (
 SUBAGENT_OUTPUT = (
     "Your result goes back to the agent that started you, not to the person. Finish with the finish tool (or a final answer "
     "without tool calls): a compact result (at most about 4000 characters) with the findings, the files or artifacts you made "
-    "and what is still open. Long material belongs in a workspace file or an artifact; give its path or id."
+    "and what is still open. Long material belongs in a workspace file or an artifact; give its path or id. Save each "
+    "finished part to a workspace file (write_file) before the next long step, not after every small step. The run can "
+    "end at its budget at any time; only what is saved in a file survives it, and a single reply holds only about 4000 "
+    "tokens, so a long result is written as numbered part files with the topic in each name (heat-pump-costs-01.md, "
+    "heat-pump-costs-02.md), one part per reply; each part must make sense on its own. List the files first to see the names "
+    "already used, never replace another agent's file, and to continue later start with the next number."
 )
 
 STRATEGY = {
@@ -75,7 +80,12 @@ def lead_system(*, pack: ContextPack | None, person: str, profile_name: str, pro
          "image and video models. Make pictures with generate_image and videos with generate_video; they load their models "
          "themselves. Prefer models that are already loaded, and a different model family for a review."),
         f"Limits of this run: at most {limits.get('agents')} agents in total, delegation depth {limits.get('depth')}, "
-        f"{limits.get('parallel')} agents at the same time. Budgets are shared by everyone in the run.",
+        f"{limits.get('parallel')} agents at the same time. Budgets are shared by everyone in the run. The run's time and "
+        "tokens end it: keep the last fifth for your final answer, start only helpers that can finish in that time, and save "
+        "each finished result to a workspace file as it arrives (text that is not saved in a file is lost when the budget ends). "
+        "A result split into part files is not one file: say which parts exist, and say they were joined only if you joined them."
+        + (" Before you start, call list_files: files from earlier runs in this project stay; do not redo finished parts."
+           if any(t.name == "list_files" for t in tools) else ""),
         _tools_section(tools),
     ]
     if playbook:
@@ -110,8 +120,18 @@ def wrapup(reason: str) -> str:
 
 
 def budget_warning(what: str) -> str:
-    return (f"[Orchestrator] 80% of the {what} budget is used. Converge: finish the most important part and prepare your "
-            "answer; do not start new lines of work.")
+    return (f"[Orchestrator] 80% of the {what} budget is used. Converge: save each finished part to a workspace file now "
+            "(write_file; a long result as numbered part files), finish the most important part and prepare your answer; "
+            "do not start new lines of work.")
+
+
+def save_phase(reason: str, turns_left: int) -> str:
+    """The saving turns (0.22.9): the budget is used up, but finished work can still be saved."""
+    more = f" ({turns_left} more saving turn{'s' if turns_left != 1 else ''} after this)" if turns_left > 0 else ""
+    return (f"[Orchestrator] The budget for this work is used up ({reason}). You can still save: write each finished part "
+            "to a workspace file with write_file (one part per call; a long result as numbered part files, the next number "
+            "each time), or edit_file, then finish with a short result that says what is saved and what is "
+            f"missing. Nothing else can run now.{more}")
 
 
 def inbox(text: str, *, sender: str, kind: str) -> str:

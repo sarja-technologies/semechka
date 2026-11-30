@@ -153,7 +153,8 @@ def research_playbook(role: str, *, depth: str = "standard", tools: set[str] | f
     academic, browser = "academic_search" in tools, "browser_open" in tools
     try:
         if role == "lead" and callable(getattr(mod, "lead_playbook", None)):
-            return str(mod.lead_playbook(depth if depth in ("quick", "standard", "deep") else "standard", academic=academic) or "")
+            return str(mod.lead_playbook(depth if depth in ("quick", "standard", "deep") else "standard", academic=academic,
+                                         list_files="list_files" in tools) or "")
         if role == "research" and callable(getattr(mod, "researcher_system", None)):
             return str(mod.researcher_system(academic=academic, browser=browser) or "")
         if role == "review" and isinstance(getattr(mod, "VERIFIER_SYSTEM", None), str):

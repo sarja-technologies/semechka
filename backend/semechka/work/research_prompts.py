@@ -48,13 +48,15 @@ What you return to the lead (the lead's context is small; your full transcript i
 - Use record_finding for each substantive claim so the lead can read the ledger instead of your prose."""
 
 
-def lead_playbook(depth: str = "standard", *, max_sources: int | None = None, academic: bool = True, code_analysis: bool = True) -> str:
+def lead_playbook(depth: str = "standard", *, max_sources: int | None = None, academic: bool = True, code_analysis: bool = True,
+                  list_files: bool = False) -> str:
     """The research procedure for the lead (orchestrator) agent. depth: quick | standard | deep (profile research_prefs.depth)."""
     depth = depth if depth in ("quick", "standard", "deep") else "standard"
     sources = max_sources or {"quick": 5, "standard": 12, "deep": 30}[depth]
     steps = [
         "1. Frame. Restate the question, the audience and what a good answer contains. Establish a taxonomy: 3-8 topics or "
-        "sub-questions that together cover it, each with the evidence that would settle it. Note the time frame and any region/language scope.",
+        "sub-questions that together cover it, each with the evidence that would settle it. Note the time frame and any region/language scope."
+        + (" Call list_files first: files saved by earlier runs in this project stay, so do not redo finished parts." if list_files else ""),
         f"2. Plan the work. Quick: do it yourself. Standard/deep: spawn one researcher per topic (up to the parallelism limit) with "
         f"spawn_agent, titled after its topic ('Battery prices in Europe', never 'Wave 1 researcher'). Each brief must be distinct and self-contained: the topic, the exact questions, which tools to use "
         f"({'web_search, fetch_url, read_pdf, academic_search' if academic else 'web_search, fetch_url, read_pdf'}), what to "
@@ -91,8 +93,13 @@ def researcher_system(*, academic: bool = True, browser: bool = False) -> str:
             "authoritative results; follow citations to primary sources; read PDFs by page range rather than whole. Prefer "
             "recent sources for current facts and original sources for definitions and numbers. If a page is blocked or empty, "
             "move on and say so.\n"
+            "Save as you go: after about every 3 sources, and before any long step, write their key facts with their source "
+            "numbers to a workspace file for your topic (write_file: a new numbered part file each time, such as topic-01.md, "
+            "topic-02.md; never overwrite another file). Put that save "
+            "in the same reply as your next search when you can. Your run can end at its budget at any time, and only saved "
+            "files survive it.\n"
             "Before you finish: run cross_reference on your key claims, record_finding for each (honest status and confidence), "
-            "then answer with the compact return the lead asked for.\n\n"
+            "save the findings file, then answer with the compact return the lead asked for.\n\n"
             + SUBAGENT_RETURN_RULES + "\n\n" + SOURCE_RULES + "\n\n" + UNTRUSTED_CONTENT_RULES)
 
 

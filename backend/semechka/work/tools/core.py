@@ -21,7 +21,8 @@ from sqlalchemy import select
 
 from .. import deps2, runs
 from ..contracts import ArtifactRef, ExecUnavailable, ToolCtx, ToolResult, ToolSpec
-from ..journal import (AGENT_TERMINAL, TASK_TERMINAL, Limits, clip, dec, first_line, in_db, owned, read, run_in, write)
+from ..journal import (clock, AGENT_TERMINAL, TASK_TERMINAL, Limits, clip, dec, first_line, in_db, owned, read,
+                       run_deadline, run_in, write)
 from ..models import WkAgent, WkRun, WkTask, WorkArtifact2
 
 READ_MAX_BYTES = 2_000_000
@@ -164,6 +165,16 @@ async def _read_file(ctx: ToolCtx, args: dict) -> ToolResult:
                       data={"path": path, "start_line": start, "end_line": shown_end, "lines": len(lines), "size": size})
 
 
+async def _refuse_other_agents_file(ctx: ToolCtx, path: str, op: str) -> None:
+    """0.22.9: the file's owner is its task (runs.file_refusal): an open task's files are not changed by other tasks; after it
+    ends, edits are allowed and writes and deletes only for the agents above it and its dependents."""
+    def tx(s):
+        return runs.file_refusal(ctx.st, s, s.get(WkRun, ctx.run_id), s.get(WkAgent, ctx.agent_id), path, op)
+    msg = await in_db(read, ctx.st, tx)
+    if msg:
+        raise ToolError(msg)
+
+
 async def _write_file(ctx: ToolCtx, args: dict) -> ToolResult:
     be = _be(ctx)
     path = norm_path(args.get("path"), allow_root=False)
@@ -174,6 +185,7 @@ async def _write_file(ctx: ToolCtx, args: dict) -> ToolResult:
     if len(data) > WRITE_MAX_BYTES:
         raise ToolError(f"The content is larger than {WRITE_MAX_BYTES // 1_000_000} MB; write it in parts or generate it "
                         "with a command.")
+    await _refuse_other_agents_file(ctx, path, "write")
     await be.write_file(ctx.workspace_id, path, data)
     return ToolResult(content=f"Wrote {path} ({len(data)} bytes, {content.count(chr(10)) + (1 if content else 0)} lines).",
                       summary=f"Wrote {path}", data={"path": path, "bytes": len(data)})
@@ -187,6 +199,7 @@ async def _edit_file(ctx: ToolCtx, args: dict) -> ToolResult:
         raise ToolError("old_text (non-empty) and new_text must be strings.")
     if old == new:
         raise ToolError("old_text and new_text are the same; nothing to change.")
+    await _refuse_other_agents_file(ctx, path, "edit")
     text, _size = await _read_text(ctx, path)
     n = text.count(old)
     if n == 0:
@@ -208,6 +221,7 @@ async def _edit_file(ctx: ToolCtx, args: dict) -> ToolResult:
 async def _delete_file(ctx: ToolCtx, args: dict) -> ToolResult:
     be = _be(ctx)
     path = norm_path(args.get("path"), allow_root=False)
+    await _refuse_other_agents_file(ctx, path, "delete")          # 0.22.9 review A7, 0.22.9: see runs.file_refusal
     try:
         await be.delete_file(ctx.workspace_id, path)
     except FileNotFoundError:
@@ -540,7 +554,11 @@ async def _wait_for(ctx: ToolCtx, args: dict) -> ToolResult:
     def q(s):
         run, a = s.get(WkRun, ctx.run_id), s.get(WkAgent, ctx.agent_id)
         targets = runs.wait_targets(s, run, a, ids)
-        spec = {"tasks": targets, "mode": mode, "until": time.time() + timeout_s}
+        # 0.22.9: the wait ends at the run's deadline at the latest, so the agent gets its last turns in time; before, a wait
+        # could park the lead for its whole timeout (30 minutes by default) after the run's budget had run out
+        dl = run_deadline(run)
+        wait_s = float(timeout_s) if dl is None else max(10.0, min(float(timeout_s), dl - clock()))
+        spec = {"tasks": targets, "mode": mode, "until": clock() + wait_s}
         met, rows, timed_out = runs.wait_state(s, spec)
         return spec, met, (runs.fan_in(ctx.st, run, rows, timed_out) if met else "")
     spec, met, text = await _read(ctx, q)

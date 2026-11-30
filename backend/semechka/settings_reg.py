@@ -955,11 +955,11 @@ DEFS: list[Def] = [
     Def("work2.max_parallel_tools", W2, "Tool calls at once per run", "Tool calls of one run that run at the same time.", "int", 4,
         min=1, max=16, scopes=["deployment"], edit_perm="admin.quotas.edit"),
     Def("work2.budget_tokens", W2, "Token budget per run", "Prompt plus output tokens one run may use; at the limit the agents "
-        "write a partial answer from what they have.", "int", 2_000_000, min=10_000, max=50_000_000, scopes=["deployment"],
+        "write a partial answer from what they have.", "int", 7_000_000, min=10_000, max=50_000_000, scopes=["deployment"],
         edit_perm="admin.quotas.edit"),
     Def("work2.budget_wall_s", W2, "Time budget per run (seconds)", "Longest a run may work before it wraps up with a partial "
-        "answer.", "int", 3600, min=60, max=86400, scopes=["deployment"], edit_perm="admin.quotas.edit"),
-    Def("work2.budget_tool_calls", W2, "Tool-call budget per run", "Tool calls one run may make in total.", "int", 300, min=1,
+        "answer.", "int", 7200, min=60, max=86400, scopes=["deployment"], edit_perm="admin.quotas.edit"),
+    Def("work2.budget_tool_calls", W2, "Tool-call budget per run", "Tool calls one run may make in total.", "int", 750, min=1,
         max=10000, scopes=["deployment"], edit_perm="admin.quotas.edit"),
     Def("work2.agent_max_steps", W2, "Model turns per agent", "Model turns one helper agent may take (the lead gets twice this).",
         "int", 40, min=1, max=500, scopes=["deployment"], edit_perm="admin.quotas.edit"),

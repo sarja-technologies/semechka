@@ -24,13 +24,15 @@ import uuid
 from sqlalchemy import func, select, update
 
 from . import deps2, hostgc, runs
-from .journal import (AGENT_LIVE, AGENT_TERMINAL, CALL_TERMINAL, HEARTBEAT_S, LEAD_KEY, LEASE_S, RUN_TERMINAL, Limits, dec,
-                      enc, in_db, limits, read, run_in, write)
+from .journal import (clock, closing, run_closing_at, AGENT_LIVE, AGENT_TERMINAL, CALL_TERMINAL, HEARTBEAT_S, LEAD_KEY, LEASE_S, RUN_TERMINAL,
+                      RUN_TOOL_RESERVE, TASK_TERMINAL, Limits, MIN_SHARE, dec, enc, end_reserve, finish_plan, in_db, lead_end_reserve,
+                      limits, read, run_clock, run_in, stage, write)
 from .models import WkAgent, WkExecSession, WkInbox, WkRun, WkTask, WkToolCall
 
 log = logging.getLogger("semechka.work")
 
 ACTIVE_TICK_S = 2.0
+NOT_STARTED = "Not started: the run was nearly out of time."
 IDLE_TICK_S = 30.0
 REAP_S = 30.0
 CANCEL_GRACE_S = 5.0
@@ -213,7 +215,7 @@ class Supervisor:
 
     async def tick(self) -> None:
         self.stats["ticks"] += 1
-        now = time.time()
+        now = clock()
         hostgc.maybe_drain(self)
         active = await in_db(read, self.st, _anything_to_do)
         self._idle = not active and not self.runners
@@ -275,7 +277,7 @@ class Supervisor:
                 log.warning("work2 heartbeat failed", exc_info=True)
 
     def _beat(self, s) -> None:
-        until = time.time() + LEASE_S
+        until = clock() + LEASE_S
         s.execute(update(WkAgent).where(WkAgent.lease_owner == self.boot_id, WkAgent.status.in_(AGENT_LIVE))
                   .values(lease_until=until).execution_options(synchronize_session=False))
         s.execute(update(WkRun).where(WkRun.boot_id == self.boot_id, WkRun.status.not_in(RUN_TERMINAL))
@@ -286,11 +288,11 @@ class Supervisor:
         st = self.st
         if a.status == "cancelling" or run.cancel_requested or a.cancel_requested:
             runs._cancel_calls(st, s, run, a, handles)
-            a.status, a.finished_at, a.error, a.lease_owner = "cancelled", time.time(), "Cancelled.", ""
+            a.status, a.finished_at, a.error, a.lease_owner = "cancelled", clock(), "Cancelled.", ""
             runs._ev(st, s, run, "agent_finished", {"agent": runs.agent_out(a), "reason": "cancelled"}, agent_id=a.id, task_id=a.task_id)
             t = s.get(WkTask, a.task_id) if a.task_id else None
             if t is not None and t.status not in ("succeeded", "failed", "cancelled", "skipped", "blocked"):
-                t.status, t.finished_at = "cancelled", time.time()
+                t.status, t.finished_at = "cancelled", clock()
             return {}
         for tc in s.execute(select(WkToolCall).where(WkToolCall.agent_id == a.id, WkToolCall.status == "running",
                                                      WkToolCall.exec_backend != "wait")).scalars():
@@ -312,7 +314,7 @@ class Supervisor:
                 continue
             run = s.get(WkRun, a.run_id)
             if run is None or run.status in RUN_TERMINAL:
-                a.status, a.finished_at = "cancelled", time.time()
+                a.status, a.finished_at = "cancelled", clock()
                 continue
             self._requeue(s, run, a, crashed=a.status == "running", reason="restart", handles=handles)
             touched.add(run.id)
@@ -354,6 +356,9 @@ class Supervisor:
             return out
         agents = list(s.execute(select(WkAgent).where(WkAgent.run_id.in_(list(active)),
                                                       WkAgent.status.not_in(AGENT_TERMINAL))).scalars())
+        # 0. finishing stages (0.22.9): closing by tool calls, a helper stopped at its stage end, the lead stopped at the run's end,
+        #    helpers that can no longer start end at once (their parents are woken by step 4 of this same check)
+        self._stage_tx(s, now, active, agents, out)
         # 1. expired leases whose runner is gone (a wedged or vanished owner)
         if reap:
             for a in agents:
@@ -385,7 +390,7 @@ class Supervisor:
             if a.status == "waiting_approval":
                 runs.wake_if_decided(st, s, run, a)
             elif a.status == "waiting_children":
-                met, rows, timed_out = runs.wait_state(s, a.waiting_on or {})
+                met, rows, timed_out = runs.wait_state(s, a.waiting_on or {}, frozen=bool(run.pause_requested or run.status == "paused"))
                 if met or run.cancel_requested:
                     self._deliver_wait(s, run, a, rows, timed_out)
                 elif _urgent_inbox(s, run, a):   # an interrupt / redirect does not wait for the children
@@ -403,6 +408,7 @@ class Supervisor:
             mine = [a for a in agents if a.run_id == run.id]
             if run.pause_requested and run.status in ("running", "wrapping_up", "planned") and not any(a.status in AGENT_LIVE for a in mine):
                 run.status = "paused"
+                runs.mark_paused(run, now)
                 runs._ev(st, s, run, "run_status", {"status": "paused"})
             if run.status == "cancelling" and not any(a.status not in AGENT_TERMINAL for a in mine):
                 out["effects"].append(runs.finish_run(st, s, run, status="cancelled", error="Cancelled."))
@@ -433,15 +439,133 @@ class Supervisor:
         out["start"] = self._claim(s, now, L, active, [a for a in agents if a.id not in live])
         return out
 
+    def _tool_closing(self, s, run: WkRun, b: dict, now: float) -> None:
+        """Closing by tool calls (R2): the run's used calls reached run_closing_at (journal: the same rule as the runner's)."""
+        tcap = int(b.get("tool_calls") or 0)
+        if tcap and run.used_tool_calls >= run_closing_at(tcap):
+            b.update(closing_at=run_clock(run, now), closing_reason="tool calls")
+            run.budget = b
+            runs._ev(self.st, s, run, "budget", {"closing": "tool calls"})
+
+    def _stage_tx(self, s, now: float, active: dict, agents: list, out: dict) -> None:
+        """0.22.9: the finishing stages of every run (see journal.finish_plan)."""
+        st = self.st
+        for run in active.values():
+            if not run.started_at or not (run.budget or {}).get("wall_s"):
+                continue
+            if run.status in RUN_TERMINAL or run.status == "cancelling":
+                continue
+            b = dict(run.budget or {})
+            if b.get("closing_at") is None:
+                self._tool_closing(s, run, b, now)
+            mine = [a for a in agents if a.run_id == run.id]
+            if b.get("closing_at") is None:
+                self._token_closing(s, run, b, mine, now)
+            plan = finish_plan(run)
+            if plan is None:
+                continue
+            e = run_clock(run, now)
+            for a in mine:
+                if a.status in AGENT_TERMINAL:
+                    continue
+                if a.parent_agent_id is None:
+                    if e >= plan["block_end"]:
+                        got = runs.stop_unfinished(st, s, run, a, "the run's time limit")
+                        self._merge_stop(out, got)
+                    continue
+                sg = stage(run, a.depth)
+                if sg is None:
+                    continue
+                if e >= sg[1]:
+                    got = runs.stop_unfinished(st, s, run, a, "this stage's time limit")
+                    self._merge_stop(out, got)
+                elif a.started_at is None and e >= sg[0]:
+                    self._not_started(s, run, a)
+                elif a.started_at is None and closing(run):        # 0.22.9 (A1): closing starts no new helper
+                    self._not_started(s, run, a)
+            for t in s.execute(select(WkTask).where(WkTask.run_id == run.id, WkTask.key != LEAD_KEY,
+                                                    WkTask.status.in_(("pending", "retry_wait", "ready")))).scalars():
+                sg = stage(run, t.depth)
+                if (sg is not None and e >= sg[0] or closing(run)) and not any(a.task_id == t.id and a.started_at for a in mine):
+                    t.status, t.finished_at = "blocked", now      # 0.22.9: a task the server could not start is blocked
+                    t.last_error = NOT_STARTED
+                    runs._ev(st, s, run, "task_status", {"task": runs.task_out(st, t, run.org_id)}, task_id=t.id)
+
+    def _token_closing(self, s, run: WkRun, b: dict, mine: list, now: float) -> None:
+        """Closing by tokens (0.22.9): settled use leaves too little for useful work, or no live agent can start another normal
+        turn while no model call is running. A reservation that is still in flight never starts it."""
+        cap = int(b.get("tokens") or 0)
+        if not cap:
+            return
+        in_flight = sum(int((a.budget or {}).get("res") or 0) for a in mine)
+        settled = int(run.used_tokens_in or 0) + int(run.used_tokens_out or 0) - in_flight
+        left = cap - settled
+        # the room a run needs for normal work: the lead's end reserve, plus a helper's share only when it has helpers (A1 fix:
+        # a lead-only run of under ~66 000 tokens was "starved" at its first turn by the share it never needed)
+        has_helpers = any(a.parent_agent_id is not None for a in mine)
+        starved = left < lead_end_reserve(cap) + (MIN_SHARE if has_helpers else 0)
+        if not starved and in_flight == 0:
+            live = [a for a in mine if a.status not in AGENT_TERMINAL]
+            starved = bool(live) and all(self._no_turn_room(s, run, a, cap) for a in live)
+        if starved:
+            b.update(closing_at=run_clock(run, now), closing_reason="tokens")
+            run.budget = b
+            runs._ev(self.st, s, run, "budget", {"closing": "tokens"})
+
+    @staticmethod
+    def _no_turn_room(s, run: WkRun, a: WkAgent, cap: int) -> bool:
+        used = int(a.used_tokens_in or 0) + int(a.used_tokens_out or 0)
+        held = runs.children_commitment(s, run, a.id)
+        if a.parent_agent_id is None:
+            # a small run never has MIN_SHARE // 3 to spare, so its mark is a tenth of its own limit (at 25 000 tokens the fixed
+            # mark closed the run before its first turn); the runner still refuses any turn that does not fit
+            return cap - used - held - lead_end_reserve(cap) < min(MIN_SHARE // 3, cap // 10)
+        share = int((a.budget or {}).get("tokens") or 0)
+        return share - used - held - end_reserve(share) < MIN_SHARE // 3
+
+    def _not_started(self, s, run: WkRun, a: WkAgent) -> None:
+        if a.status not in ("queued", "paused"):
+            return
+        a.status, a.finished_at, a.error = "cancelled", clock(), NOT_STARTED
+        t = s.get(WkTask, a.task_id) if a.task_id else None
+        if t is not None and t.status not in TASK_TERMINAL:
+            t.status, t.finished_at, t.last_error = "blocked", clock(), NOT_STARTED      # 0.22.9: could not start: blocked
+        runs._ev(self.st, s, run, "agent_finished", {"agent": runs.agent_out(a), "reason": NOT_STARTED}, agent_id=a.id,
+                 task_id=a.task_id)
+
+    @staticmethod
+    def _merge_stop(out: dict, got: dict) -> None:
+        out["cancel_live"] += got.get("cancel_live", [])
+        out["exec"] += got.get("exec", [])
+        rest = {k: v for k, v in got.items() if k not in ("cancel_live", "exec")}
+        if rest:
+            out["effects"].append(rest)
+
     def _deliver_wait(self, s, run: WkRun, a: WkAgent, rows, timed_out: bool, interrupted: bool = False) -> None:
         st = self.st
+        if (a.waiting_on or {}).get("held"):
+            # the lead's held answer: its helpers have finished (or stopped); it gets one more turn with their results (0.22.9)
+            runs.add_inbox(st, s, run, text="The helpers you were waiting for have finished or stopped at their time limit. "
+                                            "Update your answer with their results if they change it, then give the final "
+                                            "answer.\n\n" + runs.fan_in(st, run, rows, timed_out), sender="system", kind="message",
+                           target_agent_id=a.id)
+            a.status, a.waiting_on = "queued", {}
+            runs._ev(st, s, run, "agent_status", {"agent": runs.agent_out(a)}, agent_id=a.id, task_id=a.task_id)
+            return
         tc = s.get(WkToolCall, (a.waiting_on or {}).get("call") or "")
+        if tc is None and (a.waiting_on or {}).get("closing"):
+            why = str((a.waiting_on or {}).get("closing"))
+            says = {"tokens": "the run's token limit is nearly used up", "tool calls": "the run's tool-call limit is nearly used up",
+                    "time": "the time for this part is nearly used up"}.get(why, f"your budget is used up ({why})")
+            runs.add_inbox(st, s, run, text=f"Your helpers have finished or stopped, and {says}. Give your answer now from "
+                                            "their results.\n\n" + runs.fan_in(st, run, rows, timed_out),
+                           sender="system", kind="message", target_agent_id=a.id)
         if tc is not None and tc.status not in CALL_TERMINAL:
             text = runs.fan_in(st, run, rows, timed_out)
             if interrupted:
                 text += ("\n\n(The wait was interrupted by a new message from the person; unfinished agents keep running. "
                          "Call wait_for again when you want their results.)")
-            now = time.time()
+            now = clock()
             tc.status, tc.finished_at, tc.result_enc = "succeeded", now, enc(st, run.org_id, text)
             tc.seconds = round(now - (tc.started_at or now), 3)
             tc.result_summary = (f"{sum(1 for t, _ in rows if t.status in ('succeeded',))} of {len(rows)} finished"
@@ -461,13 +585,34 @@ class Supervisor:
             per_user[uid_] = per_user.get(uid_, 0) + 1
             per_run[rid] = per_run.get(rid, 0) + 1
         cands = [a for a in agents if a.status == "queued" and float((a.waiting_on or {}).get("until") or 0) <= now]
-        cands.sort(key=lambda a: (per_user.get(active[a.run_id].user_id, 0), a.created_at))
+        def order(a):
+            # R1: agents that already started come first, the one whose stage ends soonest first (a helper that only needs to
+            # save is not kept out by agents whose stage ends later); then the old fairness rule (per user, then age)
+            run = active[a.run_id]
+            own = stage(run, a.depth) if a.started_at is not None else None
+            return (0 if a.started_at is not None else 1, own[1] if own is not None else float("inf"),
+                    per_user.get(run.user_id, 0), a.created_at)
+        cands.sort(key=order)
         started = []
         for a in cands:
             run = active[a.run_id]
             if total >= L.max_running_agents:
                 break
             if run.status not in CLAIMABLE_RUN or run.pause_requested or run.cancel_requested:
+                continue
+            # R1: a helper that has NEVER started cannot start while its run is closing (it would only write a wrap-up).
+            # A helper that has started (after an approval, its children, a restart or its own retry-less requeue) is claimed
+            # again until the end of its own stage: its runner then does normal work before its stage, saving after it.
+            if a.parent_agent_id is not None and a.started_at is None and closing(run):
+                continue
+            if a.parent_agent_id is not None and a.started_at is not None:
+                own = stage(run, a.depth)
+                if own is not None and run_clock(run, now) >= own[1]:
+                    continue                              # its own stage has ended: it is finished there
+            # 0.22.9: a helper that has not started by the time its run is closing would only write its wrap-up (no work):
+            # it stays queued and ends with the run. Agents that already started may still save and report.
+            sg = stage(run, a.depth) if a.started_at is None else None
+            if sg is not None and run_clock(run, now) >= sg[0]:
                 continue
             if per_user.get(run.user_id, 0) >= L.per_user or per_run.get(run.id, 0) >= max(1, run.max_parallel_agents):
                 continue
@@ -602,7 +747,7 @@ async def exec_session(st, be, *, run_id: str | None, agent_id: str | None, proj
                 row.state = "lost"
                 return None
             if row is not None:
-                row.last_used_at = time.time()
+                row.last_used_at = clock()
                 return row.remote_id
             return None
         rid = await in_db(write, st, find)

@@ -111,6 +111,8 @@ class FakeModel:
             except asyncio.TimeoutError:
                 pass
         if r.error:
+            if r.text:                          # 0.22.9: an error after some output: the text arrives first
+                yield LLMEvent(kind="text", text=r.text)
             entry["end"] = time.time()
             yield LLMEvent(kind="error", text=f"scripted {r.error}", error_kind=r.error)
             return

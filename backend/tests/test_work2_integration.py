@@ -290,7 +290,7 @@ def test_research_run_lead_two_concurrent_researchers_cited_report_and_artifact(
     assert {x.kind for x in sess} == {"work"} and all(x.backend == "aurora" for x in sess)
     wait_until(lambda: all(x.state == "closed" for x in wi.rows(WkExecSession, WkExecSession.run_id == rid)), 20,
                what="the run's container session closed")
-    assert sess[0].remote_id in wi.fake.closed
+    wait_until(lambda: sess[0].remote_id in wi.fake.closed, 20, what="the host closed the run's session")   # the close is a background call
 
     # the durable timeline has every event type the web folds
     types = {e.type for e in wi.rows(WkEvent, WkEvent.run_id == rid)}
@@ -450,6 +450,9 @@ def test_full_mode_still_cannot_touch_host_paths_or_forbidden_effects(wi):
     rid = wi.send(c["id"], "[[full]] try the host", strategy="single_agent")["run_id"]
     run = wi.wait_run(rid)
     assert run["status"] == "succeeded" and not run["approvals"]
+    # 0.22.9: the refused write is listed under "Not saved" with its reason, and the allowed save still happened
+    answer = wi.messages(c["id"])[-1]["content"]
+    assert "Not saved:" in answer and "etc/cron.d/x" in answer
     calls = wi.calls(rid)
     by = [(x.tool, x.status) for x in calls]
     assert by[:5] == [("run_command", "denied"), ("run_command", "denied"), ("write_file", "failed"), ("read_file", "failed"),

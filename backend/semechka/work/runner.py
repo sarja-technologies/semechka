@@ -18,13 +18,14 @@ import logging
 import time
 from dataclasses import dataclass, field
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from . import deps2, events, prompts, runs
 from .contracts import ExecUnavailable, LLMEvent, ToolCtx, ToolResult, ToolSpec
 from .gate import WorkError
-from .journal import (CALL_TERMINAL, LeaseLost, args_hash, backoff, clip, dec, dec_json, enc, enc_json, est_tokens,
-                      first_line, idem_key, in_db, limits, owned, read, reserve_tokens, run_in, settle_tokens, take, write)
+from .journal import (ANSWER_EST_S, agent_closing_at, agent_keep, lead_save_keep, run_closing_at, run_keep, clock, AGENT_TERMINAL, at_run_second, end_reserve, finish_plan, lead_end_reserve, run_clock, stage, CALL_TERMINAL, RUN_TOOL_RESERVE, SAVE_CALLS, SAVE_TOOLS, SAVE_TURNS, LeaseLost, args_hash, backoff, clip,
+                      dec, dec_json, enc, enc_json, est_tokens, final_reserve, first_line, idem_key, in_db, limits, owned, read,
+                      reserve_tokens, run_in, settle_tokens, take, wrap_time_s, write)
 from .models import WkAgent, WkRun, WkStep, WkTask, WkToolCall, WorkProfile, WorkProject
 from .tools import core
 
@@ -69,6 +70,11 @@ class Turn:
     interrupted: bool = False
     cancelled: bool = False
     seconds: float = 0.0
+    cut_off: bool = False                    # 0.22.9: stopped at the agent's deadline (text kept, tool calls dropped)
+    prompt_est: int = 0                      # 0.22.9: the prompt's size as sent (for a call cut off without usage)
+    live_text: list = field(default_factory=list)       # text as it streamed in, kept even when the call is cut off
+    live_reasoning: list = field(default_factory=list)
+    sent: bool = False                       # 0.22.9 (round 5): the request reached the model (False: the call never started)
 
 
 def turn_speed(res: "Turn") -> dict:
@@ -195,6 +201,7 @@ class AgentRunner:
         self._wrap_reason: str | None = None
         self._busy_since: float | None = None
         self._busy_note = 0.0
+        self._end_wait: float | None = None            # since when a saving or answer call has been refused (0.22.9)
         self._repairs = 0
         self._emits: dict[str, list[asyncio.Task]] = {}
         self._src_seen: dict[str, set[str]] = {}         # sources a tool already announced itself (research tools do)
@@ -267,8 +274,16 @@ class AgentRunner:
                     return
                 continue
             reason = self._wrap_reason or self._budget_reason(snap)
+            if reason and await in_db(write, self.st, lambda s: self._park_for_children_tx(s, reason)):
+                return      # 0.22.9 (A1): waiting for live helpers, no model turn, until they end or this agent's stage starts
             if reason:
-                await self._wrap_up(snap, reason)
+                saved = await self._save_phase(snap, reason)   # 0.22.9: saving turns first, then the answer
+                if saved == "stop":
+                    return
+                if saved == "continue":
+                    continue
+                if await self._wrap_up(snap, reason):
+                    continue                       # 0.22.9: the engine refused the answer call: it is made again
                 return
             nxt = await self._turn(snap)
             if nxt == "stop":
@@ -426,6 +441,28 @@ class AgentRunner:
                 return {"stop": True}
         return {}
 
+    def _park_for_children_tx(self, s, reason: str) -> bool:
+        """0.22.9 (A1): a parent whose budget is used up, or closing, with helpers still live waits for them, without a model
+        turn. The wait ends when they have all ended, or at the start of its own finishing stage (never later)."""
+        a = owned(s, self.agent_id, self.epoch)
+        run = s.get(WkRun, a.run_id)
+        if self._stop_asked(run, a):
+            return False
+        kids = [c for c in s.execute(select(WkAgent).where(WkAgent.run_id == run.id, WkAgent.parent_agent_id == a.id)).scalars()
+                if c.status not in AGENT_TERMINAL and c.task_id]
+        if not kids:
+            return False
+        sg = stage(run, a.depth)
+        if sg is not None and run_clock(run) >= sg[0]:
+            return False                                   # its own stage has begun: it saves now
+        until = at_run_second(run, sg[0]) if sg is not None else 0.0
+        # R3: the reason this agent stopped working (its own budget, or the run's closing), so its answer is told the truth
+        a.status, a.waiting_on = "waiting_children", {"tasks": [c.task_id for c in kids], "mode": "all", "until": until,
+                                                      "closing": str(reason)[:40]}
+        a.lease_owner, a.lease_until = "", 0.0
+        runs._ev(self.st, s, run, "agent_status", {"agent": runs.agent_out(a)}, agent_id=a.id, task_id=a.task_id)
+        return True
+
     @staticmethod
     def _stop_asked(run: WkRun, a: WkAgent) -> bool:
         """A stop was recorded since this turn began. Parking or requeueing the agent now would overwrite it."""
@@ -436,11 +473,11 @@ class AgentRunner:
         runs._cancel_calls(st, s, run, a, handles)
         for h in handles:
             self.sup.background(self.sup.cancel_exec(h))
-        a.status, a.finished_at, a.error, a.lease_owner = "cancelled", time.time(), a.error or "Cancelled.", ""
+        a.status, a.finished_at, a.error, a.lease_owner = "cancelled", clock(), a.error or "Cancelled.", ""
         runs._ev(st, s, run, "agent_finished", {"agent": runs.agent_out(a)}, agent_id=a.id, task_id=a.task_id)
         t = s.get(WkTask, a.task_id) if a.task_id else None
         if t is not None and t.status not in ("succeeded", "failed", "cancelled", "skipped", "blocked"):
-            t.status, t.finished_at, t.last_error = "cancelled", time.time(), "Cancelled."
+            t.status, t.finished_at, t.last_error = "cancelled", clock(), "Cancelled."
             runs._ev(st, s, run, "task_status", {"task": runs.task_out(st, t, run.org_id)}, task_id=t.id)
 
     def _cancelled_tx(self, s) -> None:
@@ -470,13 +507,57 @@ class AgentRunner:
     def _budget_reason(self, snap: Snap) -> str | None:
         a, run = snap.agent, snap.run
         b, ab = run.budget or {}, a.budget or {}
-        if a.used_model_calls >= int(ab.get("steps", snap.L.agent_steps)):
+        if b.get("closing_at") is not None and b.get("closing_reason"):
+            return str(b["closing_reason"])       # 0.22.9 (A1): closing by tokens or tool calls stops all ordinary work now
+        steps = int(ab.get("steps", snap.L.agent_steps))
+        if a.used_model_calls >= steps - steps_kept(steps):      # 0.22.9: the saving turns and the answer fit in the limit
             return "model turns"
-        if run.started_at and time.time() - run.started_at > int(b.get("wall_s", snap.L.wall_s)):
+        # 0.22.9: the tool calls kept back for saving count as used up for ordinary work. Deciding it here (not only when a
+        # call fails) means a restarted agent goes to its saving turns too.
+        tcap = int(b.get("tool_calls", snap.L.tool_calls))
+        atcap = int(ab.get("tool_calls", tcap))
+        if a.used_tool_calls >= agent_closing_at(atcap) or run.used_tool_calls >= run_closing_at(tcap):
+            return "tool calls"
+        # 0.22.9: the last eighth of a wall budget (at most 900 s) is kept back for saving and the answer
+        sg = stage(run, a.depth)    # 0.22.9: each agent's own finishing stage (the lead's is the last one)
+        if sg is not None and run_clock(run) >= sg[0]:
             return "time"
-        if a.used_wall_ms / 1000 > int(ab.get("wall_s", snap.L.wall_s)):
+        awall = int(ab.get("wall_s", snap.L.wall_s))
+        if a.used_wall_ms / 1000 > awall - wrap_time_s(awall):
             return "time"
         return None
+
+    async def _save_phase(self, snap: Snap, reason: str) -> str | None:
+        """0.22.9: a budget is used up. The agent gets up to SAVE_TURNS model turns that offer only the saving tools
+        (write_file, edit_file, finish), run on the tool calls and tokens kept back for them. Returns "continue" when a saving
+        turn ran and the loop goes on, "stop" when the agent ended in it, None when there is no saving turn left (wrap up)."""
+        if not (set(snap.agent.tools or []) & SAVE_TOOLS) or snap.info is None or not snap.info.caps.work_ready:
+            return None
+        st = self.st
+
+        def tx(s) -> bool:
+            a = owned(s, self.agent_id, self.epoch)
+            run = s.get(WkRun, a.run_id)
+            ab = dict(a.budget or {})
+            left = int(ab.get("save_left", SAVE_TURNS))
+            steps = int(ab.get("steps", snap.L.agent_steps))
+            if left <= 0 or run.cancel_requested or a.cancel_requested or a.status == "cancelling":
+                return False
+            if a.used_model_calls >= steps - 1:       # 0.22.9: the last model turn of the limit is kept for the answer
+                return False
+            again = bool(ab.pop("save_again", False))      # the engine refused this turn: its note is already in the prompt
+            ab.update(save_left=left - 1, saving=True, save_reason=reason[:40])
+            a.budget = ab
+            if not again:
+                self._note(s, run, a, prompts.save_phase(reason, left - 1))
+                runs._ev(st, s, run, "budget", {"saving": reason, "turns_left": left - 1}, agent_id=a.id, task_id=a.task_id)
+            return True
+
+        if not await in_db(write, st, tx):
+            return None
+        snap = await in_db(read, st, self._load)       # the note just written belongs to the saving turn's prompt
+        nxt = await self._turn(snap, save=True)
+        return "stop" if nxt == "stop" else "continue"
 
     # ---- tool calls ------------------------------------------------------------------------------------------------------------
     async def _run_calls(self, snap: Snap) -> None:
@@ -527,7 +608,10 @@ class AgentRunner:
                              "set_handle": lambda h, cid=c.id: in_db(write, st, lambda s: self._handle_tx(s, cid, h))})
         t0 = time.monotonic()
         try:
-            res = await asyncio.wait_for(spec.handler(ctx, args), timeout=max(5, spec.timeout_s) + 30)
+            left = self._time_left(snap.run, a)
+            if left <= 0:
+                raise asyncio.TimeoutError()
+            res = await asyncio.wait_for(spec.handler(ctx, args), timeout=min(max(5, spec.timeout_s) + 30, left))
             if not isinstance(res, ToolResult):
                 res = ToolResult(content=str(res))
         except core.ToolError as e:
@@ -538,8 +622,10 @@ class AgentRunner:
             res = ToolResult(content=f"Error: the execution host is unavailable: {e}", summary="Execution host unavailable",
                              is_error=True)
         except asyncio.TimeoutError:
-            res = ToolResult(content=f"Error: {c.tool} took longer than {spec.timeout_s} s and was stopped.",
+            res = ToolResult(content=f"Error: {c.tool} took longer than its time allows and was stopped.",
                              summary="Timed out", is_error=True)
+            if ctx.exec_handle or c.exec_handle:       # the command must really end on the host
+                await self._stop_host(ctx.exec_handle or c.exec_handle)
         except (LeaseLost, asyncio.CancelledError):
             raise
         except Exception as e:
@@ -557,6 +643,26 @@ class AgentRunner:
             self._finish = ctx.extra["finish"]
         await in_db(write, st, lambda s: self._result_tx(s, c.id, res, seconds))
         self._src_seen.pop(c.id, None)
+
+    @staticmethod
+    def _time_left(run, agent=None) -> float:
+        """Seconds until this agent's own deadline (0.22.9, B1): the end of its finishing stage (the lead's is the hard end);
+        without an agent, the run's hard end. A large number without a wall budget."""
+        p = finish_plan(run)
+        if p is None:
+            return 1e9
+        end = p["block_end"]
+        if agent is not None:
+            sg = stage(run, int(getattr(agent, "depth", 0) or 0))
+            if sg is not None:
+                end = min(end, sg[1])
+        return max(0.0, end - run_clock(run))
+
+    async def _stop_host(self, handle: str | None) -> None:
+        try:
+            await self.sup.cancel_exec(handle)
+        except Exception:  # noqa: BLE001 - reported below as not confirmed
+            log.warning("work2: could not confirm that a stopped command ended (%s)", handle)
 
     def _emitter(self, run: WkRun, a: WkAgent, call_id: str):
         h = events.hub(self.st)
@@ -593,21 +699,63 @@ class AgentRunner:
         st = self.st
         a = owned(s, self.agent_id, self.epoch)
         run = s.get(WkRun, a.run_id)
+        if past_hard_end(run):     # 0.22.9: no tool starts at or after the run's hard end
+            return "budget"
         tc = s.get(WkToolCall, cid)
         if tc is None or tc.status != "approved":
             return "skip"
         cap = int((run.budget or {}).get("tool_calls", 300))
         acap = int((a.budget or {}).get("tool_calls", cap))
-        if a.used_tool_calls >= acap or not take(s, run.id, "tool_calls", cap):
-            now = time.time()
-            tc.status, tc.finished_at, tc.result_summary = "failed", now, "Tool-call budget used up"
+        ab = dict(a.budget or {})
+        # 0.22.9: the calls already started by this agent count against its limit too (a turn may start several at once).
+        started = s.execute(select(func.count(WkToolCall.id)).where(WkToolCall.agent_id == a.id,
+                                                                  WkToolCall.status == "running")).scalar_one()
+        used = a.used_tool_calls + int(started)
+        saver = tc.tool in SAVE_TOOLS
+        saving = bool(ab.get("saving"))
+        lead = a.parent_agent_id is None
+        why = None
+        room = False
+        if saving and saver:
+            # Saving phase: each agent starts at most SAVE_CALLS saving calls (counted in its budget, in this transaction).
+            # A helper's saving stops short of the lead's last calls; the lead's saving may use the run's whole limit.
+            done = int(ab.get("save_calls", 0) or 0)
+            if done >= SAVE_CALLS:
+                why = "save"
+            else:
+                save_cap = cap if lead else cap - lead_save_keep(cap)
+                room = used < acap and take(s, run.id, "tool_calls", save_cap)
+                if room:
+                    ab["save_calls"] = done + 1
+                    a.budget = ab
+        elif tc.tool == "finish" and not saving:
+            # 0.22.9: a finished answer is not ordinary work, so it may use the calls kept back for saving (the lead up to cap, a
+            # helper up to cap - lead_save_keep). It is not counted in save_calls: it is not a save.
+            save_cap = cap if lead else cap - lead_save_keep(cap)
+            room = used < acap and take(s, run.id, "tool_calls", save_cap)
+        else:
+            # ordinary calls keep the agent's and the run's saving reserves back (0.22.9, R2: the same rule as the closing checks)
+            room = (not saving) and used < acap - agent_keep(acap) and take(s, run.id, "tool_calls", cap - run_keep(cap))
+        if not room:
+            now = clock()
+            tc.status, tc.finished_at = "failed", now
             tc.error = "budget"
-            tc.result_enc = enc(st, run.org_id, "The tool-call budget is used up; this call did not run. Write your answer from "
-                                                "what you have.")
+            if why == "save":
+                tc.result_summary = (f"Saving calls used up: this agent has used its {SAVE_CALLS} saving calls; "
+                                     "this save did not run.")
+                tc.result_enc = enc(st, run.org_id, tc.result_summary + " Write your answer from what is saved.")
+            elif saving and not saver:
+                tc.result_summary = "Saving phase: only saving tools run now"
+                tc.result_enc = enc(st, run.org_id, "The budget is used up and this is the last turn to save: only write_file, "
+                                                    "edit_file and finish run now. This call did not run.")
+            else:
+                tc.result_summary = "Tool-call budget used up"
+                tc.result_enc = enc(st, run.org_id, "The tool-call budget is used up; this call did not run. Write your answer from "
+                                                    "what you have.")
             runs._ev(st, s, run, "tool_result", {"tool_call_id": tc.id, "tool": tc.tool, "status": tc.status,
                                                  "summary": tc.result_summary, "is_error": True}, agent_id=a.id, task_id=a.task_id)
             return "budget"
-        tc.status, tc.started_at = "running", time.time()
+        tc.status, tc.started_at = "running", clock()
         runs._ev(st, s, run, "tool_call", runs.call_event(st, tc, run.org_id), agent_id=a.id, task_id=a.task_id)
         return "ok"
 
@@ -637,7 +785,7 @@ class AgentRunner:
         if res.exec_handle:
             tc.exec_handle = res.exec_handle[:120]
             tc.exec_backend = res.exec_handle.split(":", 1)[0][:12]
-        tc.seconds, tc.finished_at = round(seconds, 3), time.time()
+        tc.seconds, tc.finished_at = round(seconds, 3), clock()
         a.used_tool_calls += 1
         a.used_wall_ms += int(seconds * 1000)
         data = res.data if len(json.dumps(res.data, default=str)) <= 16000 else {"truncated": True}
@@ -672,46 +820,78 @@ class AgentRunner:
         ctx = (snap.info.caps.context if snap.info is not None else 0) or 16384
         return max(256, min(snap.L.max_tokens_per_call, ctx // 4))
 
-    async def _turn(self, snap: Snap) -> str:
+    async def _turn(self, snap: Snap, save: bool = False) -> str:
         if snap.info is None or not snap.info.caps.work_ready:
-            return await self._fallback(snap, "The model of this agent is no longer available to you.")
+            return await self._fallback(snap, "The model of this agent is no longer available to you.", fail=not save)
         specs = self._specs(snap)
+        if save:                                   # a saving turn offers only the saving tools (0.22.9)
+            specs = {n: sp for n, sp in specs.items() if n in SAVE_TOOLS}
         tools = [sp.schema() for sp in specs.values()]
         max_tokens = self._max_tokens(snap)
         try:
             msgs = fit(build_messages(self.st, snap.run, snap.steps, snap.calls), tools=tools,
                        context=snap.info.caps.context or 16384, max_tokens=max_tokens)
         except ContextOverflow as e:
-            return await self._fallback(snap, str(e), want_bigger=True)
-        why = await in_db(write, self.st, lambda s: self._reserve_tx(s, max_tokens, wrap=False))
+            return await self._fallback(snap, str(e), want_bigger=True, fail=not save)
+        # 0.22.9: the reservation covers the prompt as well as the reply; it is trued up with the real usage after the call
+        reserved = _size(msgs, est_tokens(json.dumps(tools, default=str))) + max_tokens
+        why = await in_db(write, self.st, lambda s: self._reserve_tx(s, reserved, wrap=save))
         if why:
             self._wrap_reason = why
             return "continue"
-        res = await self._stream(snap, msgs, tools, max_tokens)
+        res = await self._bounded_stream(snap, msgs, tools, max_tokens)
         if res.cancelled:
-            await in_db(write, self.st, lambda s: self._settle_tx(s, max_tokens, res))
+            await in_db(write, self.st, lambda s: self._settle_tx(s, reserved, res))
             return "continue"
         if res.error is not None and not res.interrupted:
-            await in_db(write, self.st, lambda s: self._settle_tx(s, max_tokens, res))
+            again = save and self._again(snap, res)
+            await in_db(write, self.st, lambda s: self._settle_tx(s, reserved, res, keep_save=again))
+            if again:
+                await self._engine_pause(res.error)
+                return "continue"
+            if save:      # 0.22.9: this saving turn is used, but the agent never fails here: the answer step always gives a result
+                if res.error.error_kind in ("context_overflow", "unavailable"):
+                    return await self._fallback(snap, clip(res.error.text or "the model call failed", 300),
+                                                want_bigger=res.error.error_kind == "context_overflow", fail=False)
+                return "continue"
             return await self._model_error(snap, res.error)
-        self._busy_since = None
-        out = await in_db(write, self.st, lambda s: self._record_tx(s, snap, res, max_tokens, specs))
+        self._busy_since = self._end_wait = None
+        out = await in_db(write, self.st, lambda s: self._record_tx(s, snap, res, reserved, specs))
         self._interrupted = False
         if out.get("effects") is not None:
             await self.sup.after_run(out["effects"])
             return "stop"
         return "continue"
 
-    async def _stream(self, snap: Snap, msgs: list[dict], tools: list | None, max_tokens: int) -> Turn:
+    async def _bounded_stream(self, snap: Snap, msgs: list[dict], tools: list | None, max_tokens: int) -> Turn:
+        """A model call that ends by this agent's deadline (0.22.9). At the deadline it is cancelled: the text and reasoning it
+        already streamed are kept and marked cut off; its tool calls are dropped, never run. Charged by _charged."""
+        prompt = _size(msgs, 0)
+        left = self._time_left(snap.run, snap.agent)
+        if left <= 0:
+            return Turn(interrupted=True, cut_off=True, prompt_est=prompt, sent=False)
+        into = Turn()
+        try:
+            res = await asyncio.wait_for(self._stream(snap, msgs, tools, max_tokens, into), timeout=left)
+            res.prompt_est = prompt
+            return res
+        except asyncio.TimeoutError:
+            into.text, into.reasoning = "".join(into.live_text), "".join(into.live_reasoning)
+            into.calls, into.interrupted, into.cut_off = [], True, True
+            into.prompt_est, into.seconds = prompt, left
+            return into
+
+    async def _stream(self, snap: Snap, msgs: list[dict], tools: list | None, max_tokens: int, into: Turn | None = None) -> Turn:
         client = deps2.model_client(self.st)
         h = events.hub(self.st)
         ev = asyncio.Event()
         if self.cancel_ev.is_set():
             ev.set()
         self.model_cancel = ev
-        out = Turn()
-        text, reasoning = [], []
+        out = into if into is not None else Turn()
+        text, reasoning = out.live_text, out.live_reasoning
         t0 = time.monotonic()
+        out.sent = True                        # the request is on its way from here on (0.22.9, round 5)
         h.begin(snap.run.id, self.agent_id)
         try:
             async for e in client.stream(model_id=snap.info.id, messages=msgs, tools=tools or None, max_tokens=max_tokens,
@@ -765,22 +945,83 @@ class AgentRunner:
     def _reserve_tx(self, s, n: int, *, wrap: bool) -> str | None:
         a = owned(s, self.agent_id, self.epoch)
         run = s.get(WkRun, a.run_id)
-        cap = int((run.budget or {}).get("tokens", 2_000_000))
-        acap = int((a.budget or {}).get("tokens", cap))
-        if not wrap:   # the run's budget first (shared by everyone; it decides 'wrapping_up'), then this agent's share
-            run_left = run.used_tokens_in + run.used_tokens_out + n <= cap - wrap_allowance(cap)
-            if run_left and a.used_tokens_in + a.used_tokens_out + n > acap - wrap_allowance(acap):
-                return "this agent's tokens"
-        if not reserve_tokens(s, run.id, n, cap if wrap else cap - wrap_allowance(cap)):
+        if past_hard_end(run):     # 0.22.9: no model call starts at or after the run's hard end
+            return "time"
+        cap = int((run.budget or {}).get("tokens", 7_000_000))
+        b = dict(a.budget or {})
+        stale = int(b.get("res") or 0)      # a call of an earlier attempt that never settled: charged in full (never less)
+        if stale:
+            a.used_tokens_out += stale
+            b["res"] = 0
+        # 0.22.9: a turn may use what is left of the agent's own share: the lead's share is the run minus what helpers hold;
+        # ordinary turns also leave the agent's own end reserve (saving and answer). n is prompt plus reply.
+        room = self._room(s, a, run, wrap)
+        if n > room:
+            a.budget = b
+            # the lead works from the run's own tokens: when those are what ran out, that is the reason (as before 0.22.9)
+            run_out = (a.parent_agent_id is None
+                       and run.used_tokens_in + run.used_tokens_out + n > cap - lead_end_reserve(cap))
+            return "tokens" if wrap or run_out else "this agent's tokens"
+        if not reserve_tokens(s, run.id, n, cap):
+            a.budget = b
             return "tokens"
+        b["res"] = n
+        a.budget = b
         return None
 
-    def _settle_tx(self, s, reserved: int, res: Turn) -> None:
+    @staticmethod
+    def _room(s, a: WkAgent, run: WkRun, wrap: bool) -> int:
+        """Tokens this agent may still reserve (0.22.9): the lead's room is the run minus what helpers hold; a helper's is its own
+        share minus what it used and what its children hold. Ordinary turns also leave the agent's end reserve."""
+        cap = int((run.budget or {}).get("tokens", 7_000_000))
+        used = a.used_tokens_in + a.used_tokens_out
+        held = runs.children_commitment(s, run, a.id)
+        if a.parent_agent_id is None:
+            return cap - used - held - (0 if wrap else lead_end_reserve(cap))
+        share = int((a.budget or {}).get("tokens") or cap)
+        return share - used - held - (0 if wrap else end_reserve(share))
+
+    async def _room_now(self) -> int:
+        def tx(s) -> int:
+            a = s.get(WkAgent, self.agent_id)
+            return self._room(s, a, s.get(WkRun, a.run_id), wrap=True)
+        return await in_db(read, self.st, tx)
+
+    def _settle_tx(self, s, reserved: int, res: Turn, keep_save: bool = False) -> None:
         a = owned(s, self.agent_id, self.epoch)
-        tin, tout = self._usage(res)
-        if res.error is not None and not res.usage:
-            tin, tout = 0, 0
+        tin, tout = self._charged(res, reserved)
         settle_tokens(s, a.run_id, reserved, tin, tout)
+        self._release(a, tin, tout)
+        if keep_save:                          # 0.22.9: the refused call gives its saving turn back (in this transaction)
+            b = dict(a.budget or {})
+            b.update(save_left=int(b.get("save_left", 0)) + 1, save_again=True)
+            a.budget = b
+
+    @staticmethod
+    def _charged(res: Turn, reserved: int) -> tuple[int, int]:
+        """What a call cost (0.22.9, round 5). Reported usage is recorded exactly, even above the reservation. Without usage:
+        a call cut off at the deadline after its request was sent is charged its whole reservation; a call that never started
+        costs nothing; a call that failed costs nothing when nothing came back, and what an interruption costs (its prompt and
+        its output so far, up to the reservation) when some output came back; a call the person interrupted is charged the
+        same way."""
+        if res.usage:
+            return _usage_of(res)
+        if res.cut_off:
+            return (0, int(reserved)) if res.sent else (0, 0)
+        output = bool(res.text or res.reasoning or res.calls)
+        if res.error is not None and not output:
+            return 0, 0
+        if res.error is not None or res.interrupted:
+            tin = min(int(res.prompt_est), int(reserved))
+            tout = min(est_tokens(res.text + res.reasoning) + 4 * len(res.calls), int(reserved) - tin)
+            return tin, max(0, tout)
+        return _usage_of(res)
+
+    @staticmethod
+    def _release(a: WkAgent, tin: int, tout: int) -> None:
+        b = dict(a.budget or {})
+        b["res"] = 0
+        a.budget = b
         a.used_tokens_in += tin
         a.used_tokens_out += tout
 
@@ -789,7 +1030,7 @@ class AgentRunner:
         st = self.st
         a = owned(s, self.agent_id, self.epoch)
         run = s.get(WkRun, a.run_id)
-        tin, tout = self._usage(res)
+        tin, tout = self._charged(res, reserved)
         settle_tokens(s, run.id, reserved, tin, tout)
         n = a.step_n
         calls = [] if res.interrupted else res.calls
@@ -811,7 +1052,7 @@ class AgentRunner:
                             args_enc=enc_json(st, run.org_id, args if args is not None else {"_raw": str(raw)[:2000]}),
                             args_hash=args_hash(name, args if args is not None else str(raw)))
             spec = specs.get(name)
-            now = time.time()
+            now = clock()
             if args is None:
                 tc.status, tc.finished_at, tc.result_summary = "failed", now, "Invalid arguments"
                 tc.result_enc = enc(st, run.org_id, f"Error: the arguments for {name} were not a valid JSON object. Call it again "
@@ -824,14 +1065,16 @@ class AgentRunner:
                 from . import policy
                 effect, risk, d = policy.evaluate(spec, args, a.mode)
                 tc.effect, tc.risk = effect, (risk or "")[:300]
+                saving_now = bool((a.budget or {}).get("saving"))
                 if d.decision == "auto":
                     tc.status = "approved"
-                elif d.decision == "ask":
+                elif d.decision == "ask" and not saving_now:      # 0.22.9: a saving turn never waits for an approval
                     tc.status, tc.approval_reason = "awaiting_approval", (d.reason or "")[:300]
                 else:
                     tc.status, tc.finished_at, tc.result_summary = "denied", now, "Not allowed"
                     tc.approval_reason = (d.reason or "")[:300]
-                    tc.result_enc = enc(st, run.org_id, f"This action is not allowed in Work: {d.reason}")
+                    why = d.reason or ("it needs an approval and no time is left to ask for one" if saving_now else "")
+                    tc.result_enc = enc(st, run.org_id, f"This action is not allowed in Work: {why}")
             s.add(tc)
             rows.append(tc)
         s.add(WkStep(agent_id=a.id, n=n, kind="assistant", content_enc=enc(st, run.org_id, text),
@@ -840,8 +1083,7 @@ class AgentRunner:
                      tokens_in=tin, tokens_out=tout, finish_reason=(res.finish or "")[:24], model_id=snap.info.id[:32],
                      seconds=round(res.seconds, 3)))
         a.step_n = n + 1
-        a.used_tokens_in += tin
-        a.used_tokens_out += tout
+        self._release(a, tin, tout)
         a.used_model_calls += 1
         a.used_wall_ms += int(res.seconds * 1000)
         if (a.waiting_on or {}).get("retries"):
@@ -881,8 +1123,10 @@ class AgentRunner:
             return {}
         if res.interrupted:
             return {}
-        if text.strip():
-            return {"effects": runs.finish_agent(st, s, run, a, text=text, partial=False)}
+        if text.strip():   # an answer given in a saving turn (or after a budget ran out) is a partial result
+            saving = bool((a.budget or {}).get("saving"))
+            final = text + (self._saved_line(s, a) if saving else "")
+            return {"effects": runs.finish_agent(st, s, run, a, text=final, partial=saving)}
         if self._repairs < REPAIRS:
             self._repairs += 1
             self._note(s, run, a, prompts.repair("the reply was empty"))
@@ -896,9 +1140,11 @@ class AgentRunner:
     def _warnings(self, s, run: WkRun, a: WkAgent) -> None:
         b, ab = run.budget or {}, dict(a.budget or {})
         warned = set(ab.get("warned") or [])
+        elapsed = run_clock(run)      # 0.22.9: agents were never told about time
         checks = {"tokens": (run.used_tokens_in + run.used_tokens_out, int(b.get("tokens", 0) or 0)),
                   "tool calls": (run.used_tool_calls, int(b.get("tool_calls", 0) or 0)),
-                  "model turns": (a.used_model_calls, int(ab.get("steps", 0) or 0))}
+                  "model turns": (a.used_model_calls, int(ab.get("steps", 0) or 0)),
+                  "time": (elapsed, int(b.get("wall_s", 0) or 0))}
         for what, (used, cap) in checks.items():
             if cap and used >= 0.8 * cap and what not in warned:
                 warned.add(what)
@@ -926,6 +1172,30 @@ class AgentRunner:
         return dec(self.st, run.org_id, x.content_enc) if x is not None else ""
 
     # ---- errors, fallbacks, retries --------------------------------------------------------------------------------------
+    def _again(self, snap: Snap, res: Turn) -> bool:
+        """0.22.9: whether a saving or answer call is made again. Only a call the engine refused (busy, or a temporary error) that
+        brought nothing back: for up to BUSY_WAIT_S in all, and only while one more call fits before this agent's deadline."""
+        if res.error is None or res.error.error_kind not in ("busy", "transient"):
+            return False
+        if res.usage or res.text or res.reasoning or res.calls:
+            return False
+        now = time.monotonic()
+        if self._end_wait is None:
+            self._end_wait = now
+        return now - self._end_wait <= BUSY_WAIT_S and self._time_left(snap.run, snap.agent) > BUSY_POLL_S + ANSWER_EST_S
+
+    async def _engine_pause(self, err: LLMEvent) -> None:
+        """Wait BUSY_POLL_S before the next try (a stop ends the wait), with a notice at most once a minute."""
+        now = time.monotonic()
+        if now - self._busy_note >= 60:
+            self._busy_note = now
+            safe = clip(err.text or "the model call failed", 300)
+            await in_db(write, self.st, lambda s: self._notice_tx(s, "waiting_engine", f"Waiting for the model engine: {safe}"))
+        try:
+            await asyncio.wait_for(self.cancel_ev.wait(), BUSY_POLL_S)
+        except asyncio.TimeoutError:
+            pass
+
     async def _model_error(self, snap: Snap, err: LLMEvent) -> str:
         kind = err.error_kind or "permanent"
         safe = clip(err.text or "the model call failed", 300)
@@ -934,18 +1204,12 @@ class AgentRunner:
             self._busy_since = self._busy_since or now
             if now - self._busy_since > BUSY_WAIT_S:
                 return await self._fail(f"The model engine stayed busy for {int(BUSY_WAIT_S // 60)} minutes: {safe}", retryable=True)
-            if now - self._busy_note >= 60:
-                self._busy_note = now
-                await in_db(write, self.st, lambda s: self._notice_tx(s, "waiting_engine", f"Waiting for the model engine: {safe}"))
-            try:
-                await asyncio.wait_for(self.cancel_ev.wait(), BUSY_POLL_S)
-            except asyncio.TimeoutError:
-                pass
+            await self._engine_pause(err)
             return "continue"
         if kind == "transient":
             retries = int((snap.agent.waiting_on or {}).get("retries") or 0)
             if retries < STEP_RETRIES:
-                until = time.time() + backoff(retries)
+                until = clock() + backoff(retries)
                 await in_db(write, self.st, lambda s: self._retry_tx(s, until, retries + 1, safe))
                 return "stop"
             return await self._fail(f"The model call failed {STEP_RETRIES + 1} times: {safe}", retryable=True)
@@ -976,7 +1240,7 @@ class AgentRunner:
                                                    "text": f"Retrying after a temporary model error: {why}"},
                  agent_id=a.id, task_id=a.task_id)
 
-    async def _fallback(self, snap: Snap, why: str, want_bigger: bool = False) -> str:
+    async def _fallback(self, snap: Snap, why: str, want_bigger: bool = False, fail: bool = True) -> str:
         from . import engine
         await engine.warm_models(self.st)      # the transaction below chooses a model from the cache only
 
@@ -997,7 +1261,7 @@ class AgentRunner:
                                                  "text": f"Switched to another model: {why}"}, agent_id=a.id, task_id=a.task_id)
             return info.id
         new = await in_db(write, self.st, tx)
-        if new:
+        if new or not fail:                    # fail=False (a saving turn): the loop goes on to the answer instead
             return "continue"
         return await self._fail(f"{why} No other suitable model is available.", retryable=False)
 
@@ -1017,44 +1281,72 @@ class AgentRunner:
         return runs.finish_agent(self.st, s, run, a, text=result or self._last_text(s, a) or "(no result)", partial=partial)
 
     # ---- budget exhausted: one wrap-up turn without tools ------------------------------------------------------------------
-    async def _wrap_up(self, snap: Snap, reason: str) -> None:
+    async def _wrap_up(self, snap: Snap, reason: str) -> bool:
+        """The answer. -> True when the engine refused the call and it is to be made again (nothing was recorded)."""
         st = self.st
-        cap = int((snap.run.budget or {}).get("tokens", 2_000_000))
+        cap = int((snap.run.budget or {}).get("tokens", 7_000_000))
         n = min(self._max_tokens(snap), wrap_allowance(cap))
         res = Turn()
-        why = await in_db(write, st, lambda s: self._reserve_tx(s, n, wrap=True))
-        if why is None and snap.info is not None:
+        reserved = 0
+        plan = finish_plan(snap.run)
+        # 0.22.9 (B6): too little time for a model turn: no call; the last-resort text is the answer
+        model_ok = snap.info is not None and (plan is None or plan["answer_model"])
+        if model_ok:
             msgs = build_messages(st, snap.run, snap.steps, snap.calls) + [{"role": "user", "content": prompts.wrapup(reason)}]
             try:
-                msgs = fit(msgs, tools=None, context=snap.info.caps.context or 16384, max_tokens=n)
-                res = await self._stream(snap, msgs, None, n)
+                # 0.22.9: the answer must fit in what the run and this agent have left: the prompt is shortened to that room
+                room = await self._room_now()
+                msgs = fit(msgs, tools=None, context=min(snap.info.caps.context or 16384, max(0, room)), max_tokens=n)
             except ContextOverflow:
+                msgs = None
                 res = Turn(error=LLMEvent(kind="error", text="context", error_kind="context_overflow"))
-        fx = await in_db(write, st, lambda s: self._wrapup_tx(s, snap, res, n if why is None else 0, reason))
+            if msgs is not None:
+                # 0.22.9: the final answer's reservation covers the prompt too (it was reserved as reply tokens only, so a run
+                # at its token limit gave the agent no model turn for its answer)
+                reserved = _size(msgs, 0) + n
+                why = await in_db(write, st, lambda s: self._reserve_tx(s, reserved, wrap=True))
+                if why is None:
+                    res = await self._bounded_stream(snap, msgs, None, n)
+                    if not res.interrupted and not res.cancelled and self._again(snap, res):
+                        await in_db(write, st, lambda s: self._settle_tx(s, reserved, res))
+                        await self._engine_pause(res.error)
+                        return True
+                else:
+                    reserved = 0
+        fx = await in_db(write, st, lambda s: self._wrapup_tx(s, snap, res, reserved, reason))
         await self.sup.after_run(fx or {})
+        return False
+
+    def _saved_line(self, s, a: WkAgent) -> str:
+        """0.22.9: the files this agent saved that still exist, by the same rules as every other list (runs.written_files)."""
+        saved = runs.written_files(self.st, s, s.get(WkRun, a.run_id), a.id)
+        return ("\n\nFiles saved in the workspace: " + ", ".join(saved) + ".") if saved else ""
 
     def _wrapup_tx(self, s, snap: Snap, res: Turn, reserved: int, reason: str) -> dict:
         st = self.st
         a = owned(s, self.agent_id, self.epoch)
         run = s.get(WkRun, a.run_id)
-        tin, tout = self._usage(res) if res.error is None and (res.text or res.usage) else (0, 0)
+        tin, tout = self._charged(res, reserved) if reserved else (0, 0)
         if reserved:
             settle_tokens(s, run.id, reserved, tin, tout)
         text = res.text.strip() if res.error is None else ""
+        if text and res.cut_off:
+            text += "\n\n(Cut off at the time limit: the rest of this answer was not written.)"
         if not text:
             last = self._last_text(s, a)
             done = [c.result_summary for c in s.execute(select(WkToolCall).where(WkToolCall.agent_id == a.id,
-                                                                                  WkToolCall.status == "succeeded")).scalars()]
+                                                                                  WkToolCall.status == "succeeded")
+                                                        .order_by(WkToolCall.step_n, WkToolCall.idx)).scalars()]
             text = (f"The budget ran out ({reason}) before I could finish."
                     + (f"\n\nWhere I was: {clip(last, 3000)}" if last else "")
                     + (f"\n\nWhat was done: " + "; ".join(done[-12:]) if done else ""))
+        text += self._saved_line(s, a)
         n = a.step_n
         s.add(WkStep(agent_id=a.id, n=n, kind="assistant", content_enc=enc(st, run.org_id, text),
                      reasoning_enc=enc(st, run.org_id, res.reasoning), tokens_in=tin, tokens_out=tout, finish_reason="wrap_up",
                      model_id=(snap.info.id if snap.info else "")[:32], seconds=round(res.seconds, 3)))
         a.step_n = n + 1
-        a.used_tokens_in += tin
-        a.used_tokens_out += tout
+        self._release(a, tin, tout)
         a.used_model_calls += 1 if res.text else 0
         if reason in ("tokens", "time", "tool calls") and run.status == "running":
             run.status = "wrapping_up"
@@ -1064,6 +1356,28 @@ class AgentRunner:
                                       "tokens_out": tout, "tool_calls": [], **turn_speed(res), "has_reasoning": bool(res.reasoning),
                                       "reasoning_units": events.units(res.reasoning)}, agent_id=a.id, task_id=a.task_id)
         return runs.finish_agent(st, s, run, a, text=text, partial=True)
+
+
+def _usage_of(res: Turn) -> tuple[int, int]:
+    """The usage a model call reported (prompt and reply tokens), estimated when the server reported none."""
+    u = res.usage or {}
+    tin = int(u.get("prompt_tokens") or 0)
+    tout = int(u.get("completion_tokens") or 0) or est_tokens(res.text + res.reasoning) + 4 * len(res.calls)
+    return tin, tout
+
+
+def steps_kept(steps: int) -> int:
+    """Model turns of an agent's limit kept back for its saving turns and its answer (0.22.9): at most SAVE_TURNS + 1,
+    and at least one of a limit of two or more."""
+    if steps < 2:
+        return 0
+    return max(1, min(SAVE_TURNS + 1, steps // 4))
+
+
+def past_hard_end(run) -> bool:
+    """True once the run has reached its hard end (the end of its last stage), counting no paused time."""
+    p = finish_plan(run)
+    return p is not None and run_clock(run) >= p["block_end"]
 
 
 def wrap_allowance(cap: int) -> int:

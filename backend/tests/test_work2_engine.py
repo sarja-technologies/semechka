@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import select
 
 from semechka.work import engine, events, runner, runs
-from semechka.work.journal import LeaseLost, agent_title, fenced_update, owned, write
+from semechka.work.journal import SAVE_TOOLS, SAVE_TURNS, LeaseLost, agent_title, fenced_update, owned, write
 from semechka.work.models import WkAgent, WkEvent, WkRun, WkStep, WkTask, WkToolCall, WorkConversation
 
 from .conftest import Api, make_user
@@ -171,6 +171,8 @@ def test_ask_mode_approval_park_approve_deny_and_survives_restart(w2):
     r = w2.api.post(f"/api/work/v2/tool_calls/{second['id']}/decision", json={"decision": "deny", "note": "not now"})
     assert r.status_code == 200
     assert w2.wait_run(rid)["status"] == "succeeded"
+    # 0.22.9: the refused save is listed under "Not saved" with its reason; it does not make the run partial by itself
+    assert "Not saved:" in w2.messages(cid)[-1][1] and "Denied by the person" in w2.messages(cid)[-1][1]
     assert "b.txt" not in w2.exec.files.get(workspace(w2, cid), {})
     st = {c.tool + ":" + c.status for c in tool_calls(w2, rid)}
     assert st == {"write_file:succeeded", "write_file:denied"}
@@ -257,20 +259,30 @@ def test_full_access_runs_everything_but_forbidden(w2):
 
 # ---- budgets ---------------------------------------------------------------------------------------------------------------------
 def test_token_budget_exhaustion_wraps_up_with_a_partial_answer(w2):
-    cid = w2.conversation(mode="ask", limits={"tokens": 10000})
+    # 0.22.9: the reservation is strict (prompt, tools and reply: about 8 300 tokens for a working turn here), and the lead keeps
+    # 6 000 tokens for its end at this limit (lead_end_reserve). At the old limit of 10 000 not even one working turn fits. At
+    # 25 000 a turn needs `used + 8 300 <= 19 000`, so working turns (3 050 each) run first, then the two saving turns (the
+    # model has nothing to save and says nothing), then the one answer call, which offers no tools. The script only looks at
+    # the tools it is offered and never raises: an error in a script is a model error to the runner, so it would be hidden.
+    cid = w2.conversation(mode="ask", limits={"tokens": 25000})
 
     def lead(turn, m, tools):
-        if "budget for this work is used up" in last_user(m):
-            assert tools is None                                   # the wrap-up turn has no tools
+        if not tools:
             return say("Partial: what I have so far.")
+        if {t["function"]["name"] for t in tools} <= SAVE_TOOLS:
+            return say("")
         return Reply(calls=[("plan_get", {})] if turn == 0 else [("list_files", {"depth": turn})], usage=(3000, 50))
     w2.model.script("lead", lead)
     rid = w2.send(cid, "[[lead]] a big job", strategy="single_agent")["run_id"]
     run = w2.wait_run(rid)
     assert run["status"] == "partial_success"
-    assert run["counters"]["tokens_in"] + run["counters"]["tokens_out"] <= 10000
+    assert run["counters"]["tokens_in"] + run["counters"]["tokens_out"] <= 25000
     assert w2.messages(cid)[-1] == ("assistant", "Partial: what I have so far.")
-    assert len(w2.model.calls_for("lead")) == 3                    # two normal turns, then the wrap-up
+    sent = w2.model.calls_for("lead")
+    kinds = ["answer" if not e["tools"] else "saving" if set(e["tools"]) <= SAVE_TOOLS else "working" for e in sent]
+    n = kinds.count("working")
+    assert 2 <= n <= 4 and kinds == ["working"] * n + ["saving"] * SAVE_TURNS + ["answer"], kinds
+    assert "budget for this work is used up" in last_user(sent[-1]["messages"])     # the answer call is told why
     assert any(e["event"] == "run_status" and e.get("status") == "wrapping_up" for e in w2.events(rid))
     lead_a = lead_of(w2, rid)
     assert w2.db(lambda s: s.get(WkTask, lead_a.task_id).result_kind) == "partial"
@@ -287,7 +299,7 @@ def test_tool_call_budget_exhaustion(w2):
     rid = w2.send(cid, "[[lead]] look around", strategy="single_agent")["run_id"]
     assert w2.wait_run(rid)["status"] == "partial_success"
     st = [c.status for c in tool_calls(w2, rid)]
-    assert st.count("succeeded") == 2 and st[-1] == "failed"
+    assert st == ["succeeded", "succeeded"]        # 0.22.6: the calls kept back for saving end ordinary work before a call fails
     assert w2.run(rid)["counters"]["tool_calls"] == 2
 
 
@@ -706,6 +718,7 @@ def test_unanswered_approval_is_denied_after_the_timeout(w2):
         s.get(WkToolCall, pending["id"]).created_at -= 2 * 3600
     w2.sup.kick()
     assert w2.wait_run(rid)["status"] == "succeeded"
+    assert "Not saved:" in w2.messages(cid)[-1][1] and "No decision in time" in w2.messages(cid)[-1][1]
     tc = tool_calls(w2, rid)[0]
     assert tc.status == "denied" and tc.decided_by == "timeout"
     assert "Nobody approved" in w2.messages(cid)[-1][1]
@@ -816,3 +829,39 @@ def test_an_agent_cannot_load_a_context_size_the_person_did_not_choose(w2):
     with w2.st.db.session() as s:
         run = s.get(runs.WkRun, rid)
         assert runs._loads_context(s, run, w2.caps.models[-1]) is False
+
+
+def test_at_10000_tokens_the_answer_is_one_call_and_the_totals_never_pass_the_limit(w2):
+    """0.22.9 (coordinator, review round 2): at the original 10 000-token limit the working turns that fit are refused, the
+    answer is the one wrap-up call, and the counted tokens (reported usage plus what is still reserved) never pass the limit.
+    Accuracy of the prompt estimate: not checked here (the fake model reports fixed usage, not real token counts)."""
+    cid = w2.conversation(mode="ask", limits={"tokens": 10000})
+
+    def lead(turn, m, tools):
+        if "budget for this work is used up" in last_user(m):
+            return say("Answer at the limit.")
+        return Reply(calls=[("list_files", {"depth": turn})], usage=(3000, 50))
+    w2.model.script("lead", lead)
+    rid = w2.send(cid, "[[lead]] a big job", strategy="single_agent")["run_id"]
+    run = w2.wait_run(rid)
+    wraps = [e for e in w2.model.calls_for("lead") if "budget for this work is used up" in last_user(e["messages"])]
+    assert len(wraps) == 1                                          # exactly one answer call
+    assert run["status"] == "partial_success"
+    used = run["counters"]["tokens_in"] + run["counters"]["tokens_out"]
+    assert used <= 10000, f"reported usage {used} passes the 10 000 limit"
+    assert w2.messages(cid)[-1] == ("assistant", "Answer at the limit.")
+
+
+def test_at_10000_tokens_an_answer_that_does_not_fit_ends_the_run_with_its_reason(w2):
+    """If even the answer does not fit, the run ends with a reason and keeps the work it saved (no answer is invented)."""
+    cid = w2.conversation(mode="ask", limits={"tokens": 10000})
+
+    def lead(turn, m, tools):
+        return Reply(calls=[("list_files", {"depth": turn})], usage=(9500, 400))
+    w2.model.script("lead", lead)
+    rid = w2.send(cid, "[[lead]] a big job", strategy="single_agent")["run_id"]
+    run = w2.wait_run(rid)
+    assert run["status"] in ("partial_success", "failed")
+    assert run["counters"]["tokens_in"] + run["counters"]["tokens_out"] <= 10000
+    assert any(e["event"] == "run_status" for e in w2.events(rid))   # the run has an ending on record
+
