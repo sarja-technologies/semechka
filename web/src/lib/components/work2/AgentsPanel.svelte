@@ -6,10 +6,10 @@
   import Markdown from '$lib/components/Markdown.svelte';
   import AgentTree from './AgentTree.svelte';
   import StatusMark from './StatusMark.svelte';
-  import ToolRow from './ToolRow.svelte';
+  import Actions from './Actions.svelte';
   import StepReasoning from './StepReasoning.svelte';
   import LiveTurn from './LiveTurn.svelte';
-  import { agentActive, agentName, isDone, leadId, tokens, type RunFold } from '$lib/work2/fold';
+  import { agentActive, agentName, isDone, joinTools, leadId, tokens, type RunFold } from '$lib/work2/fold';
   import { duration, elapsed, tokensText } from '$lib/work2/format';
   import { modelLabel } from '$lib/work2/store.svelte';
   import { panel, showTab } from '$lib/work2/panel.svelte';
@@ -69,11 +69,11 @@
         {#if sel.result_summary}<div class="res"><h4>Result</h4><Markdown text={sel.result_summary} /></div>{/if}
 
         <div class="items">
-          {#each sel.items as it (it.key)}
+          {#each joinTools(sel.items, (x) => (x.k === 'tool' && f.tools[x.id] ? x.id : null)) as { row: it, tools } (it.key)}
             {#if it.k === 'step' && it.final}<details class="fin"><summary><span class="chev"><Icon name="chevdown" size={12} /></span>Wrote the answer</summary><div class="step">
               {#if it.has_reasoning || it.reasoning}<StepReasoning {view} rid={f.run.id} aid={it.agent_id} n={it.n} text={it.reasoning ?? ''} partial={!!it.partial} />{/if}<Markdown text={it.text} /></div></details>
             {:else if it.k === 'step'}<div class="step">{#if it.has_reasoning || it.reasoning}<StepReasoning {view} rid={f.run.id} aid={it.agent_id} n={it.n} text={it.reasoning ?? ''} partial={!!it.partial} />{/if}{#if it.text.trim()}<Markdown text={it.text} />{/if}</div>
-            {:else if it.k === 'tool' && f.tools[it.id]}<ToolRow t={f.tools[it.id]} onterminal={() => showTab('terminal')} />
+            {:else if tools.length}<Actions tools={tools.map((id) => f.tools[id])} onterminal={() => showTab('terminal')} />
             {:else if it.k === 'notice'}<p class="note {it.level}"><Icon name="info" size={13} />{it.text}</p>
             {/if}
           {/each}

@@ -1,11 +1,13 @@
-// What an agent is doing right now, in words taken from what it really does: the tool call that runs, the call it is still
-// writing, its newest words, its newest thought, or what it waits for. Used by the sidebar (from GET /runs?active=1), the
+// What an agent says or thinks right now, in its own words: what it is saying, what it is thinking, or the newest words it
+// saved. Without any, what it waits for or the tool call it makes. Used by the sidebar (from GET /runs?active=1), the
 // agent tree and the live view (both from the event stream). Nothing here makes up activity.
 import { toolTitle } from './format.ts';
 
 export type Glance = {
   /** the tool call that runs now */
   call?: { tool: string; args?: Record<string, unknown> | null } | null;
+  /** the newest words of its saved steps (what it said, else what it thought) */
+  said?: string;
   /** the model call in progress (its newest words only, in lists) */
   live?: { status?: string; reasoning?: string; text?: string; tool?: string; args?: string } | null;
 };
@@ -73,9 +75,10 @@ export function doingText(status: string, g: Glance, helpers = 0): string {
     case 'paused': return 'Paused';
     case 'cancelling': return 'Stopping';
   }
-  if (g.call) return toolTitle(g.call.tool, g.call.args);
   const l = g.live;
+  const words = lastWords(l?.text) || lastWords(l?.reasoning) || l?.status || lastWords(g.said);
+  if (words) return words;
+  if (g.call) return toolTitle(g.call.tool, g.call.args);
   if (!l) return 'Working';
-  if (l.tool) return toolTitle(l.tool, partialArgs(l.args ?? '').args);
-  return lastWords(l.text) || lastWords(l.reasoning) || l.status || 'Waiting for the model';
+  return l.tool ? toolTitle(l.tool, partialArgs(l.args ?? '').args) : 'Waiting for the model';
 }

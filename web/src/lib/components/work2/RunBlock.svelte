@@ -1,15 +1,17 @@
 <script lang="ts">
   // One run inside the conversation. A single activity line says what is happening (from the run's real status, tree and
-  // clock) and opens to the main agent's steps; its agents are one button away. Approvals that wait for a person are always in view; the
+  // clock) and opens to what the main agent thought and said, with its tool calls folded; helpers that work now follow, each
+  // with its own thoughts and words. Approvals that wait for a person are always in view; the
   // lead's words stream underneath while it writes. A finished run folds to its line, with the answer below it.
   import Icon from '$lib/components/Icon.svelte';
   import Markdown from '$lib/components/Markdown.svelte';
-  import ToolRow from './ToolRow.svelte';
+  import Actions from './Actions.svelte';
+  import AgentVoice from './AgentVoice.svelte';
   import StepReasoning from './StepReasoning.svelte';
   import LiveTurn from './LiveTurn.svelte';
   import ApprovalCard from './ApprovalCard.svelte';
   import StatusMark from './StatusMark.svelte';
-  import { agentName, isDone, leadId, pendingApprovals, roleLabel, tokens, type Item, type RunFold } from '$lib/work2/fold';
+  import { agentActive, agentName, isDone, joinTools, leadId, pendingApprovals, roleLabel, tokens, type Item, type RunFold } from '$lib/work2/fold';
   import { duration, elapsed, tokensText } from '$lib/work2/format';
   import { showTab, panel } from '$lib/work2/panel.svelte';
   import type { ConvView } from '$lib/work2/conv.svelte';
@@ -57,6 +59,10 @@
     return r.sort((a, b) => a.at - b.at || a.i - b.i);
   });
   const whoOf = (aid: string) => (!aid || aid === lead ? 'Main agent' : agentName(f.agents[aid]));
+  const shown = $derived(joinTools(rows, (r) => (r.it?.k === 'tool' && f.tools[r.it.id] ? r.it.id : null)));
+  // the helpers that work now, each with what it thinks and says (one that is open beside the conversation is read there)
+  const helpers = $derived(f.order.map((id) => f.agents[id]).filter((a) => a.id !== lead && agentActive(a) && (a.live.on || a.items.some((it) => it.k === 'step'))
+    && !(panel.open && panel.tab === 'agents' && panel.agent === a.id)));
   const tasksTodo = $derived(f.tasks.filter((t) => !['cancelled', 'skipped'].includes(t.status)));
   let planBusy = $state(false);
   async function removeTask(id: string) { planBusy = true; await view.revisePlan(rid, f.tasks.filter((t) => t.id !== id).map(({ status: _s, ...t }) => t)); planBusy = false; }
@@ -81,7 +87,7 @@
   {#if open}
     <div class="body">
       {#if done && !rows.length}<p class="tiny muted pad">{f.lastId ? 'No steps were recorded for this run.' : 'Loading the steps…'}</p>{/if}
-      {#each rows as row (row.it?.key ?? row.m?.id)}
+      {#each shown as { row, tools } (row.it?.key ?? row.m?.id)}
         {#if row.m}
           <div class="steer"><span class="tiny muted">You, while it worked</span><div class="bubble">{row.m.content}</div></div>
         {:else if row.it?.k === 'step'}
@@ -89,8 +95,8 @@
             {#if row.it.has_reasoning || row.it.reasoning}<StepReasoning {view} {rid} aid={row.it.agent_id} n={row.it.n} text={row.it.reasoning ?? ''} partial={!!row.it.partial} />{/if}
             {#if row.it.text.trim() && !row.it.final}<Markdown text={row.it.text} />{/if}
           </div>
-        {:else if row.it?.k === 'tool' && f.tools[row.it.id]}
-          <ToolRow t={f.tools[row.it.id]} who={!row.it.agent_id || row.it.agent_id === lead ? '' : whoOf(row.it.agent_id)} onterminal={() => showTab('terminal')} />
+        {:else if tools.length}
+          <Actions tools={tools.map((id) => f.tools[id])} who={(aid) => (!aid || aid === lead ? '' : whoOf(aid))} onterminal={() => showTab('terminal')} />
         {:else if row.it?.k === 'approval' && f.approvals[row.it.id]}
           <ApprovalCard a={f.approvals[row.it.id]} who={whoOf(row.it.agent_id)} ondecide={(id, d, n) => view.decide(id, d, n)} />
         {:else if row.it?.k === 'notice'}
@@ -117,6 +123,7 @@
 
   {#if !done && leadAgent}
     <LiveTurn {f} a={leadAgent} />
+    {#if open}{#each helpers as a (a.id)}<AgentVoice {view} {f} {a} />{/each}{/if}
   {/if}
   {#if st === 'failed' && f.run.error && !open}<p class="note bad"><Icon name="warn" size={13} />{f.run.error}</p>{/if}
 </section>

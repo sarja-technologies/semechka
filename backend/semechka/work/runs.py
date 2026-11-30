@@ -1129,8 +1129,19 @@ def list_runs(st, s, user_id: str, *, active: bool, limit: int = 50, project_id:
     return out
 
 
+def _said(st, s, run: WkRun, agent_id: str) -> str:
+    """The newest words of an agent's saved steps: what it said, else what it thought."""
+    for x in s.execute(select(WkStep).where(WkStep.agent_id == agent_id, WkStep.kind == "assistant")
+                       .order_by(WkStep.n.desc()).limit(5)).scalars():
+        words = (dec(st, run.org_id, x.content_enc) or "").strip() or (dec(st, run.org_id, x.reasoning_enc) or "").strip()
+        if words:
+            return words[-400:]
+    return ""
+
+
 def running_agents(st, s, run: WkRun) -> list[dict]:
-    """The unfinished agents of a run and what each does now: the tool call that runs, or the model call in progress."""
+    """The unfinished agents of a run and what each says or does now: the model call in progress, its newest saved words
+    when that call has none yet, and the tool call that runs."""
     agents = list(s.execute(select(WkAgent).where(WkAgent.run_id == run.id, WkAgent.status.not_in(AGENT_TERMINAL))
                             .order_by(WkAgent.created_at)).scalars())
     calls: dict[str, WkToolCall] = {}
@@ -1142,9 +1153,11 @@ def running_agents(st, s, run: WkRun) -> list[dict]:
         tc = calls.get(a.id)
         args = dec_json(st, run.org_id, tc.args_enc, {}) if tc else {}
         brief = {k: v[:200] for k, v in args.items() if isinstance(v, str)} if isinstance(args, dict) else {}
+        live = h.peek(run.id, a.id)
+        said = "" if live and (live["text"] or live["reasoning"]) else _said(st, s, run, a.id)
         out.append({"id": a.id, "parent_agent_id": a.parent_agent_id, "role": a.role, "title": a.title, "status": a.status,
                     "model_id": a.model_id, "started_at": a.started_at,
-                    "doing": {"call": {"tool": tc.tool, "args": brief} if tc else None, "live": h.peek(run.id, a.id)}})
+                    "doing": {"call": {"tool": tc.tool, "args": brief} if tc else None, "live": live, "said": said}})
     return out
 
 

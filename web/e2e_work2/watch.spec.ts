@@ -1,6 +1,6 @@
 // Watching agents work (0.22.2): the model's thought is on screen as it streams and stays there afterwards; a page opened in
 // the middle of a thought shows it from its first word; the sidebar lists every running agent with what it does, and picking
-// one shows it live (thought, then the file it is writing), also from another page and on a phone.
+// one shows it live, and the conversation shows what every helper thinks and says, also from another page and on a phone.
 import AxeBuilder from '@axe-core/playwright';
 import { expect, noOverflow, shot, startConversation, test } from './support';
 
@@ -20,7 +20,7 @@ test('thoughts stream in full, survive a reload, and the sidebar opens any runni
   // the sidebar lists the lead and both helpers, each with what it really does
   await expect(side.getByRole('button')).toHaveCount(3, { timeout: 30_000 });
   await expect(side.getByRole('button', { name: /Main agent/ })).toContainText('Waiting for 2 agents', { timeout: 20_000 });
-  await expect(side.getByRole('button', { name: /Check the numbers/ })).toContainText(/segments|total|fourteen|Nine|shares|Write notes\/check/, { timeout: 20_000 });
+  await expect(side.getByRole('button', { name: /Check the numbers/ })).toContainText(/segments|total|fourteen|Nine|shares/, { timeout: 20_000 });
   // the lead's finished thought is still there, above what it said
   const step = run.locator('.step', { hasText: 'I will start two helpers.' });
   await expect(step.getByTestId('thinking')).toContainText('Two parts stand out here.');
@@ -28,9 +28,13 @@ test('thoughts stream in full, survive a reload, and the sidebar opens any runni
   await expect(step.getByTestId('thinking')).toContainText('wait for both results and compare them.');
   await expect(run.locator('.step').nth(1).getByTestId('thinking')).toHaveText('Let me work it out.', { timeout: 10_000 });
 
-  // nothing opened by itself; the rows say what was started
+  // nothing opened by itself: the conversation itself shows what each helper thinks and says; what they run is folded
   await expect(page.getByTestId('right-panel')).toBeHidden();
-  await expect(run.getByText('Start an agent: Write the page')).toBeVisible();
+  const helper = (name: string) => run.getByTestId('helper').filter({ hasText: name });
+  await expect(helper('Write the page').getByTestId('thinking').last()).toContainText('The reader wants the total first.', { timeout: 20_000 });
+  await expect(helper('Check the numbers').getByTestId('thinking').last()).toContainText('The segments should add up to the total.', { timeout: 20_000 });
+  await expect(run.getByText('Start an agent: Write the page')).toBeHidden();
+  await expect(run.getByRole('button', { name: /^\d+ actions?/ }).first()).toBeVisible();
   await shot(page, 'watch-conversation-1440-light');
 
   // one helper, live: its thought, then the file while it is written
@@ -42,7 +46,8 @@ test('thoughts stream in full, survive a reload, and the sidebar opens any runni
   await shot(page, 'watch-thinking-1440-light');
   const draft = detail.getByTestId('live-draft');
   await expect(draft).toContainText(/Write site\/index-\d\.html/, { timeout: 30_000 });
-  await expect(draft.locator('pre')).toContainText('<title>Market by segment', { timeout: 15_000 });
+  await expect(detail.locator('pre')).toHaveCount(0);   // the file itself is in Files
+  await expect(side.getByRole('button', { name: /Write the page/ })).toContainText(/total first|segments|scan on a phone|desktop/);
   await shot(page, 'watch-writing-1440-light');
 
   // the other one, without a new connection, then in the dark theme

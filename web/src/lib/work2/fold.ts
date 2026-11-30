@@ -401,6 +401,17 @@ export function tree(f: RunFold): Tree {
   return build(null, new Set());
 }
 
+/** Consecutive tool calls become one entry (`tools`, at the first one), so what an agent thinks and says stays together. */
+export function joinTools<T>(rows: T[], toolOf: (row: T) => string | null): { row: T; tools: string[] }[] {
+  const out: { row: T; tools: string[] }[] = [];
+  for (const row of rows) {
+    const id = toolOf(row), prev = out[out.length - 1];
+    if (id && prev?.tools.length) prev.tools.push(id);
+    else out.push({ row, tools: id ? [id] : [] });
+  }
+  return out;
+}
+
 /** The tool call an agent runs now, if any. */
 export function runningCall(f: RunFold, a: AgentView): ToolView | null {
   for (let i = a.items.length - 1; i >= 0; i--) {
@@ -409,11 +420,13 @@ export function runningCall(f: RunFold, a: AgentView): ToolView | null {
   }
   return null;
 }
-/** One line: what this agent does now (doing.ts). */
-export function doingNow(f: RunFold, a: AgentView): string {
+/** One line: what this agent says or thinks now (doing.ts). `saved`: its saved words count too (not where they are shown). */
+export function doingNow(f: RunFold, a: AgentView, saved = true): string {
   const call = runningCall(f, a), l = a.live;
   const helpers = f.order.filter((id) => f.agents[id].parent_agent_id === a.id && agentActive(f.agents[id])).length;
-  return doingText(a.status, { call, live: l.on ? { status: l.status, reasoning: l.reasoning, text: l.text, tool: l.draft?.tool, args: l.draft?.args } : null }, helpers);
+  let said = '';
+  for (let i = saved ? a.items.length - 1 : -1; i >= 0 && !said; i--) { const it = a.items[i]; if (it.k === 'step') said = it.text.trim() || it.reasoning || ''; }
+  return doingText(a.status, { call, said, live: l.on ? { status: l.status, reasoning: l.reasoning, text: l.text, tool: l.draft?.tool, args: l.draft?.args } : null }, helpers);
 }
 
 export const pendingApprovals = (f: RunFold) => Object.values(f.approvals).filter((a) => !a.decision);

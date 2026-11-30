@@ -1,7 +1,7 @@
 // Unit tests of the pure Work modules (node --test, no browser): the run fold, the stream frame parsers and the formatters.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { agentName, apply, doingNow, emptyRun, isDone, leadId, pendingApprovals, seed, tree, OUTPUT_CAP } from './fold.ts';
+import { agentName, apply, doingNow, joinTools, emptyRun, isDone, leadId, pendingApprovals, seed, tree, OUTPUT_CAP } from './fold.ts';
 import { doingText, lastWords, partialArgs } from './doing.ts';
 import { backoff, frames, readExecFrame, toEvent } from './frames.ts';
 import { duration, execOutput, look, parseCsv, titleFrom, tokensText, toolTitle, viewKind } from './format.ts';
@@ -285,12 +285,14 @@ test('a repeated model call starts over; loading is said until the first word; a
   assert.equal(doingNow(f, A()), 'A whole thought');
   f = apply(f, [{ type: 'delta', agent_id: 'A', kind: 'args', text: '', offset: 0, tool: 'write_file', index: 0 },
     { type: 'delta', agent_id: 'A', kind: 'args', text: '{"path": "site/index.html", "content": "<h1>He', offset: 0, tool: 'write_file', index: 0 }]);
-  assert.equal(doingNow(f, A()), 'Write site/index.html');
+  assert.equal(doingNow(f, A()), 'A whole thought', 'its words stay while it writes a call');
   f = apply(f, [{ type: 'delta', agent_id: 'A', kind: 'args', text: '{"path": "b', offset: 0, tool: 'write_file', index: 1 }]);
   assert.equal(A().live.draft?.args, '{"path": "b', 'the next call replaces the one before it');
   f = apply(f, [ev('step', { agent_id: 'A', n: 1, text: '', has_reasoning: true }), ev('tool_call', { agent_id: 'A', tool_call_id: 'w1', tool: 'web_search', args: { q: 'heat pumps' }, status: 'running' })]);
   assert.equal(A().live.draft, null);
-  assert.equal(doingNow(f, A()), 'Search the web for "heat pumps"');
+  assert.equal(doingNow(f, A()), 'A whole thought', 'and while the call runs');
+  assert.equal(doingText('running', { call: { tool: 'web_search', args: { q: 'heat pumps' } } }), 'Search the web for "heat pumps"', 'nothing said: what it does');
+  assert.deepEqual(joinTools(['a', 't1', 't2', 'b', 't3'], (x) => (x[0] === 't' ? x : null)).map((x) => x.tools), [[], ['t1', 't2'], [], ['t3']]);
   f = apply(f, [ev('agent_status', { agent_id: 'L', status: 'waiting_children' })]);
   assert.equal(doingNow(f, f.agents.L), 'Waiting for 2 agents');
 });

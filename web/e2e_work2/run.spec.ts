@@ -39,6 +39,8 @@ test('Ask mode: streaming and reasoning, the tree, focus, approve one and deny o
   await panel.getByRole('button', { name: /Research: competitors/ }).click();
   const detail = panel.getByTestId('agent-detail');
   await expect(detail).toContainText('Research: competitors');
+  await expect(detail.locator('[data-tool="web_search"]')).toBeHidden();   // its calls are folded into one line
+  await detail.getByRole('button', { name: /^\d+ actions?/ }).first().click();
   await expect(detail.locator('[data-tool="web_search"]')).toBeVisible();
 
   // the researcher wants to write its notes: approve; the lead wants to run a command: deny with a note

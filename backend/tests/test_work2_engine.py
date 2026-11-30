@@ -709,6 +709,9 @@ def test_running_agents_are_listed_with_what_each_does(w2):
     assert said and said[0]["offset"] == 0 and said[0]["text"].startswith("Comparing the prices")
     assert w2.wait_run(rid)["status"] == "succeeded"
     assert listed() == {}
+    from semechka.work import runs
+    with w2.st.db.session() as s:                      # between two model calls its newest saved words are shown
+        assert runs._said(w2.st, s, s.get(runs.WkRun, rid), kid["id"]).endswith("prices of three makers.")
 
 
 def test_an_agent_cannot_load_a_context_size_the_person_did_not_choose(w2):
