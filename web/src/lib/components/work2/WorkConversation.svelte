@@ -194,6 +194,7 @@
   .wk :global(.prose table) { display: block; max-width: 100%; overflow-x: auto; }
   .wk :global(.prose th), .wk :global(.prose td) { overflow-wrap: break-word; }
   .main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
+  @media (min-width: 900px) { .main { min-width: 320px; } }
   .bar { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 10px; flex: none; }
   .proj { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border-radius: var(--radius-sm); color: var(--fg-2); text-decoration: none; font-size: 13px; min-width: 0; }
   .proj span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

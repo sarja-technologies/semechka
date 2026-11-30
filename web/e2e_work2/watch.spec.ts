@@ -189,13 +189,37 @@ test('the + stays on the line of the chips and Send at every width, and level wi
   await composer();
   await page.getByTestId('panel-toggle').click();
   await composer();
+  const widths = await page.locator('.wc .ctl .chipb .lb').evaluateAll((els) => els.map((el) => `${el.textContent?.trim()}: client ${el.clientWidth}, scroll ${el.scrollWidth}`));
+  console.log(`plus 900 panel labels: ${widths.join(' | ')}`);
+  await shot(page, 'plus-900-panel-light');
   await page.getByTestId('panel-toggle').click();
 
   await page.setViewportSize({ width: 600, height: 844 });
   await composer();
 
   await page.setViewportSize({ width: 390, height: 844 });
+  // the row starts at its left end before anything is clicked, focused or scrolled at this width
+  const ctl = page.locator('.wc .ctl');
+  const ctlScroll = () => ctl.evaluate((el) => el.scrollLeft);
+  expect(await ctlScroll()).toBe(0);
+  expect((await chips.first().boundingBox())!.x).toBeGreaterThanOrEqual((await ctl.boundingBox())!.x - 0.5);
+  await shot(page, 'plus-390-start-light');
   await composer();
+  // a focused chip keeps 3 px inside the row on the top, bottom and right
+  const perm = page.getByTestId('mode-chip');
+  await perm.scrollIntoViewIfNeeded();
+  await perm.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.wc .pop')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.wc .pop')).toBeHidden();
+  expect(await perm.evaluate((el) => el.matches(':focus-visible'))).toBe(true);
+  const r = async (loc: Locator) => loc.evaluate((el) => { const b = el.getBoundingClientRect(); return { t: b.top, b: b.bottom, r: b.right, l: b.left }; });
+  const cr = await r(ctl), pr = await r(perm);
+  console.log(`plus 390 chip-in-row: top gap ${pr.t - cr.t}, bottom gap ${cr.b - pr.b}, right gap ${cr.r - pr.r}, scrollLeft ${await ctlScroll()}`);
+  expect(pr.t - cr.t).toBeGreaterThanOrEqual(2.5);
+  expect(cr.b - pr.b).toBeGreaterThanOrEqual(2.5);
+  expect(cr.r - pr.r).toBeGreaterThanOrEqual(2.5);
   await permissionMenu();
   await shot(page, 'plus-390-light');
   await page.getByTestId('mode-chip').click();
@@ -203,3 +227,121 @@ test('the + stays on the line of the chips and Send at every width, and level wi
   await shot(page, 'plus-390-menu-light');
   await page.keyboard.press('Escape');
 });
+
+test('the panel gives way and the message stays whole: beside the panel at 900 and 1100, typed, and the chips scroll with the wheel', async ({ page, person }) => {
+  await person.profile('Plus', { mode: 'full' });
+  await page.setViewportSize({ width: 1440, height: 844 });
+  await page.goto('/work');
+  const text = 'Check the panel beside the message box';
+  await startConversation(page, `[[watch]] ${text}`);
+  const stop = page.getByRole('button', { name: 'Stop the run' });
+  await expect(stop).toBeVisible({ timeout: 30_000 });
+  const plus = page.getByRole('button', { name: 'Add files' });
+  const send = page.getByRole('button', { name: 'Send', exact: true });
+  const delivery = page.getByTestId('delivery');
+  const chips = page.locator('.wc .ctl .chipb');
+  const panel = page.getByTestId('right-panel');
+  const msg = page.locator('#wk-msg');
+  const box = (loc: Locator) => loc.evaluate((el) => { const b = el.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom, w: b.width, h: b.height, cy: (b.top + b.bottom) / 2 }; });
+  const hitIn = (loc: Locator) => loc.evaluate((el) => {
+    const b = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+    return !!hit && el.contains(hit);
+  });
+  // the row: the buttons and the chips on one line, the buttons inside the box, Stop and Send not covered
+  const row = async (named: Locator[]) => {
+    const wc = await box(page.locator('.wc .box'));
+    for (const loc of named) {
+      await expect(loc).toBeVisible();
+      const b = await box(loc);
+      expect(b.l).toBeGreaterThanOrEqual(wc.l - 0.5); expect(b.r).toBeLessThanOrEqual(wc.r + 0.5);
+      expect(b.t).toBeGreaterThanOrEqual(wc.t - 0.5); expect(b.b).toBeLessThanOrEqual(wc.b + 0.5);
+      expect(await hitIn(loc)).toBe(true);
+    }
+    const ys = [...(await Promise.all([...named, ...(await chips.all())].map(async (l) => (await box(l)).cy)))];
+    expect(Math.max(...ys) - Math.min(...ys)).toBeLessThanOrEqual(2);
+    const ctl = await box(page.locator('.wc .ctl')), st = await box(stop);
+    expect(ctl.r).toBeLessThanOrEqual(st.l + 0.5);
+  };
+  const layout = async () => {
+    const main = await box(page.locator('.main').first()), pn = await box(panel);
+    expect(main.w).toBeGreaterThanOrEqual(319.5);
+    expect(pn.w).toBeGreaterThanOrEqual(319.5);
+    const bubbles = await page.locator('.main').first().getByText('Check the panel beside', { exact: false }).all();
+    expect(bubbles.length).toBeGreaterThan(0);
+    for (const b of bubbles) expect((await box(b)).r).toBeLessThanOrEqual(main.r + 0.5);
+    await noOverflow(page);
+  };
+  const labels = async (tag: string) => {
+    const ls = await page.locator('.wc .ctl .chipb .lb').evaluateAll((els) => els.map((el) => ({ t: el.textContent?.trim(), c: el.clientWidth, s: el.scrollWidth })));
+    const scrolls = await page.locator('.wc .ctl').evaluate((el) => getComputedStyle(el).overflowX === 'auto');
+    console.log(`${tag} labels (scrolling row ${scrolls}): ${ls.map((l) => `${l.t} client ${l.c} scroll ${l.s}`).join(' | ')}`);
+    if (scrolls) for (const l of ls) expect(l.c).toBeGreaterThanOrEqual(l.s - 1);
+  };
+
+  // 900 with the panel open: the panel gives way, the chips scroll, the message is whole
+  await page.setViewportSize({ width: 900, height: 844 });
+  await page.getByTestId('panel-toggle').click();
+  await expect(panel).toBeVisible();
+  await layout();
+  await row([plus, stop, send]);
+  await labels('900 panel');
+  await shot(page, 'plus-900-panel-light');
+
+  // the wheel moves the row sideways over the chips
+  const ctl = page.locator('.wc .ctl');
+  const cb = await box(ctl);
+  await page.mouse.move(cb.l + cb.w / 2, cb.cy);
+  await page.mouse.wheel(0, 300);
+  await expect.poll(() => ctl.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+
+  // the permissions menu opens inside the window and stops at the panel's left edge
+  const perm = page.getByTestId('mode-chip');
+  await perm.scrollIntoViewIfNeeded();
+  await perm.click();
+  const pop = page.locator('.wc .pop');
+  await expect(pop).toBeVisible();
+  const pb = await box(pop), vp = page.viewportSize()!, pn = await box(panel);
+  expect(pb.l).toBeGreaterThanOrEqual(0); expect(pb.t).toBeGreaterThanOrEqual(0);
+  expect(pb.r).toBeLessThanOrEqual(vp.width); expect(pb.b).toBeLessThanOrEqual(vp.height);
+  expect(pb.r).toBeLessThanOrEqual(pn.l + 0.5);
+  const popHit = await pop.evaluate((el, [x, y]) => { const hit = document.elementFromPoint(x, y); return !!hit && el.contains(hit); }, [pb.l + pb.w / 2, pb.t + 8]);
+  expect(popHit).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(pop).toBeHidden();
+
+  // the + menu: report only, it is older than this change
+  await plus.click();
+  const menu = page.locator('.wc .wc-pop');
+  await expect(menu).toBeVisible();
+  const mb = await box(menu);
+  const menuHit = await menu.evaluate((el, [x, y]) => { const hit = document.elementFromPoint(x, y); return !!hit && el.contains(hit); }, [mb.l + mb.w / 2, mb.t + 8]);
+  console.log(`plus 900 panel menu: x ${Math.round(mb.l)}-${Math.round(mb.r)}, y ${Math.round(mb.t)}-${Math.round(mb.b)}, panel left ${Math.round(pn.l)}, window ${vp.width}x${vp.height}, top-centre inside menu ${menuHit}`);
+  await plus.click();
+  await expect(menu).toBeHidden();
+
+  // typed while the run works: the delivery chip shows and the row still holds
+  await msg.fill('Typed while the run works');
+  await expect(delivery).toBeVisible();
+  await row([plus, delivery, stop, send]);
+  await shot(page, 'plus-900-panel-typed-light');
+  await msg.fill('');
+
+  // 1100 with the panel open
+  await page.setViewportSize({ width: 1100, height: 844 });
+  await layout();
+  await row([plus, stop, send]);
+  await labels('1100 panel');
+  await shot(page, 'plus-1100-panel-light');
+
+  // a phone with the panel closed: typed, the row holds
+  await page.getByTestId('panel-toggle').click();
+  await expect(panel).toBeHidden();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await msg.fill('Typed on a phone');
+  await expect(delivery).toBeVisible();
+  await row([plus, delivery, stop, send]);
+  await msg.fill('');
+  await noOverflow(page);
+});
+

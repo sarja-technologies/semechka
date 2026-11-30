@@ -44,6 +44,14 @@
   }
   function grow() { if (!ta) return; ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight, 280)}px`; }
   function choose(to: Staged['to']) { pickTo = to; menu = null; picker?.click(); }
+  /* a mouse wheel moves a row of chips that runs past the box sideways; the menus inside the row scroll as usual */
+  function wheel(e: WheelEvent) {
+    if ((e.target as Element | null)?.closest?.('[role="dialog"]')) return;
+    const el = e.currentTarget as HTMLElement;
+    if (!e.deltaY || e.deltaX || getComputedStyle(el).overflowX !== 'auto' || el.scrollWidth <= el.clientWidth) return;
+    e.preventDefault();
+    el.scrollLeft += e.deltaY;
+  }
   function picked(e: Event) {
     const inp = e.currentTarget as HTMLInputElement;
     files = [...files, ...[...(inp.files ?? [])].map((file) => ({ file, to: pickTo }))];
@@ -84,7 +92,7 @@
         {/if}
       </span>
       <input bind:this={picker} type="file" multiple hidden onchange={picked} aria-label="Choose files" />
-      <div class="ctl">{@render controls?.()}</div>
+      <div class="ctl" onwheel={wheel}>{@render controls?.()}</div>
       <span class="acts">
       {#if busy}
         {#if text.trim() || kind !== 'message'}<span class="pop-wrap">
@@ -108,7 +116,7 @@
 </div>
 
 <style>
-  .wc { width: 100%; }
+  .wc { width: 100%; container: wc / inline-size; }
   .box { position: relative; background: var(--composer-bg); border: 1px solid var(--border); border-radius: var(--radius-composer); box-shadow: var(--shadow-sm); padding: 10px 10px 8px 14px; display: grid; gap: 6px; transition: border-color var(--fast) var(--ease); }
   .box:focus-within { border-color: var(--border-strong); box-shadow: var(--shadow-sm), 0 0 0 1px var(--border-strong); }
   .box.off { opacity: 0.7; }
@@ -116,7 +124,6 @@
   textarea::placeholder { color: var(--fg-muted); }
   .bar { display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; min-width: 0; margin-left: -4px; }
   .ctl { flex: 1 1 0; display: flex; align-items: center; gap: 4px; min-width: 0; }
-  @media (min-width: 561px) { .ctl { overflow: visible; } }
   .acts { display: flex; align-items: center; gap: 6px; margin-left: auto; flex: none; }
   .round { all: unset; box-sizing: border-box; flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; cursor: pointer; color: var(--fg-2); border: 1px solid var(--border); background: var(--composer-bg); }
   .round:hover:not(:disabled) { background: var(--hover); color: var(--fg); }
@@ -142,5 +149,5 @@
   .x:hover { background: var(--hover); color: var(--fg); } .x:focus-visible { outline: 2px solid var(--accent); }
   @media (pointer: coarse) { .round { width: 40px; height: 40px; } .chipb { height: 36px; } }
   /* phones: the + and the buttons keep their place; the chips stay in the same line and swipe sideways, each keeping its label */
-  @media (max-width: 560px) { .ctl { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; } .ctl::-webkit-scrollbar { display: none; } .ctl > :global(*) { flex: 0 0 auto; } }
+  @container wc (max-width: 560px) { .ctl { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding: 3px; margin: -3px; } .ctl::-webkit-scrollbar { display: none; } .ctl::after { content: ''; flex: 0 0 3px; } .ctl > :global(*) { flex: 0 0 auto; } }
 </style>

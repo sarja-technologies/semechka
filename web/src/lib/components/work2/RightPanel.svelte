@@ -72,7 +72,7 @@
   });
 
   // ---- resize --------------------------------------------------------------------------------------------------------
-  const maxNow = () => Math.max(PANEL_MIN, Math.min(PANEL_MAX, (typeof innerWidth === 'number' ? innerWidth : 1440) - 520));
+  const maxNow = () => Math.max(PANEL_MIN, Math.min(PANEL_MAX, (typeof innerWidth === 'number' ? innerWidth : 1440) - 580));
   function setW(w: number) { panel.width = Math.min(clampWidth(w), maxNow()); }
   function startResize(e: PointerEvent) {
     const el = e.currentTarget as HTMLElement; el.setPointerCapture(e.pointerId);
@@ -135,7 +135,7 @@
 </aside>
 
 <style>
-  .rp { position: relative; width: var(--pw); flex: none; display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--bg); border-left: 1px solid var(--border); }
+  .rp { position: relative; width: var(--pw); flex: 0 1 auto; display: flex; flex-direction: column; min-height: 0; min-width: 320px; background: var(--bg); border-left: 1px solid var(--border); }
   .grip { position: absolute; left: -3px; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 3; touch-action: none; }
   .grip:hover { background: var(--border-strong); }
   .grip:focus-visible { background: var(--accent); outline: none; }
@@ -155,7 +155,7 @@
   .menu button:hover, .menu button:focus-visible { background: var(--hover); outline: none; }
   .body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   @media (max-width: 899px) {
-    .rp { position: fixed; inset: 0; z-index: 65; width: auto; border-left: 0; }
+    .rp { position: fixed; inset: 0; z-index: 65; width: auto; border-left: 0; min-width: 0; }
     .grip { display: none; }
     .hd { height: 48px; padding-top: env(safe-area-inset-top); }
   }
