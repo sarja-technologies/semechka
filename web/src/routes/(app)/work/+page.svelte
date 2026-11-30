@@ -29,6 +29,7 @@
     const id = projectId;
     if (!id) { ps = null; return; }
     ps = { id, status: 'loading' };
+    if (!w2.profilesLoaded) return;   // the project's profile is checked against this person's profiles: this runs again once they are loaded
     let current = true;
     openProject(id)
       .then((p) => { if (current) ps = { id, status: 'ready', project: p }; })
