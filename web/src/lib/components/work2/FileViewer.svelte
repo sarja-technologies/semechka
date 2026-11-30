@@ -5,12 +5,13 @@
   // typed copy in this page (an object URL), never by pointing the page at the file.
   import hljs from 'highlight.js/lib/core';
   import Markdown from '$lib/components/Markdown.svelte';
-  import { documentMarkdown } from '$lib/mdfix';
   import { wsBlobUrl, wsText, errMsg, type WsOwner } from '$lib/work2/client';
+  import { fileMarkdown, isMarkdownPath } from '$lib/work2/fileMarkdown';
   import { langFor, parseCsv, viewKind } from '$lib/work2/format';
   let { owner, path, mime = '' }: { owner: WsOwner; path: string; mime?: string } = $props();
 
-  const kind = $derived(viewKind(path, mime));
+  // the name decides for Markdown (in any case, folder or with more dots), whatever type the server sent
+  const kind = $derived(isMarkdownPath(path) ? 'markdown' : viewKind(path, mime));
   let text = $state(''), truncated = $state(false), loading = $state(false), error = $state(''), htmlPreview = $state(false), blob = $state('');
   const TYPE: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif', bmp: 'image/bmp', svg: 'image/svg+xml' };
   $effect(() => {
@@ -41,7 +42,7 @@
   {:else if kind === 'binary'}<p class="small muted pad">There is no preview for this kind of file. Download it to open it.</p>
   {:else}
     {#if truncated}<p class="tiny muted pad">Showing the first 1 MB. Download the file for the rest.</p>{/if}
-    {#if kind === 'markdown'}<div class="md"><Markdown text={documentMarkdown(text)} /></div>
+    {#if kind === 'markdown'}<div class="md"><Markdown text={fileMarkdown(text)} /></div>
     {:else if csv}
       <div class="tablewrap csv"><table class="t"><caption class="sr-only">{path}</caption>
         {#if csv.rows[0]}<thead><tr>{#each csv.rows[0] as h, i (i)}<th scope="col">{h}</th>{/each}</tr></thead>{/if}

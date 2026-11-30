@@ -26,7 +26,18 @@
     interrupt: ['Interrupt', 'Stops the current step and reads your message now.'],
     redirect: ['Redirect', 'Stops the current steps and makes a new plan from your message.']
   };
+  // each choice of when a message is read has its icon in its menu
+  const KIND_ICON: Record<Delivery, string> = { message: 'arrowup', queue: 'list', interrupt: 'stop', redirect: 'branch' };
   const canSend = $derived(!!text.trim() && !disabled && !sending);
+  /** a menu's first option takes the focus when it opens; Escape closes it and gives the focus back to its button */
+  function focusFirst(node: HTMLElement) { node.querySelector<HTMLElement>('[role="menuitem"], [role="menuitemradio"]')?.focus(); }
+  function menuKey(e: KeyboardEvent) {
+    if (e.key !== 'Escape') return;
+    e.preventDefault(); e.stopPropagation();
+    const wrap = (e.currentTarget as HTMLElement).closest('.pop-wrap');
+    menu = null;
+    tick().then(() => wrap?.querySelector<HTMLElement>('.wc-trig')?.focus());
+  }
   async function send() {
     if (!canSend) return;
     sending = true;
@@ -85,7 +96,7 @@
       <span class="pop-wrap">
         <button type="button" class="round wc-trig" aria-label="Add files" aria-haspopup="menu" aria-expanded={menu === 'attach'} disabled={disabled} onclick={() => (menu = menu === 'attach' ? null : 'attach')} title="Add files"><Icon name="plus" size={18} /></button>
         {#if menu === 'attach'}
-          <div class="wc-pop up" role="menu">
+          <div class="wc-pop up" role="menu" tabindex="-1" use:focusFirst onkeydown={menuKey}>
             <button role="menuitem" onclick={() => choose('conversation')}><Icon name="attach" size={15} /><span>Attach to this conversation<small>Copied into the workspace for this work</small></span></button>
             <button role="menuitem" onclick={() => choose('knowledge')}><Icon name="knowledge" size={15} /><span>Add to {knowledgeLabel}<small>Kept and searched in later conversations too</small></span></button>
           </div>
@@ -99,10 +110,10 @@
           <button type="button" class="chipb wc-trig" aria-haspopup="menu" aria-expanded={menu === 'kind'} onclick={() => (menu = menu === 'kind' ? null : 'kind')} title={KIND[kind][1]} data-testid="delivery">
             {KIND[kind][0]}<Icon name="chevdown" size={13} /></button>
           {#if menu === 'kind'}
-            <div class="wc-pop up right" role="menu" aria-label="When your message is read">
+            <div class="wc-pop up right" role="menu" tabindex="-1" aria-label="When your message is read" use:focusFirst onkeydown={menuKey}>
               {#each Object.entries(KIND) as [k, [l, h]] (k)}
                 <button role="menuitemradio" aria-checked={kind === k} onclick={() => { kind = k as Delivery; menu = null; ta?.focus(); }}>
-                  <span class="ck">{#if kind === k}<Icon name="check" size={14} />{/if}</span><span>{l}<small>{h}</small></span></button>
+                  <span class="ck">{#if kind === k}<Icon name="check" size={14} />{/if}</span><Icon name={KIND_ICON[k as Delivery]} size={15} /><span>{l}<small>{h}</small></span></button>
               {/each}
             </div>
           {/if}
@@ -123,7 +134,7 @@
   textarea { all: unset; box-sizing: border-box; width: 100%; min-height: 24px; max-height: 280px; overflow-y: auto; font: inherit; font-size: 15px; line-height: 1.5; color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; padding: 2px 0; }
   textarea::placeholder { color: var(--fg-muted); }
   .bar { display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; min-width: 0; margin-left: -4px; }
-  .ctl { flex: 1 1 0; display: flex; align-items: center; gap: 4px; min-width: 0; }
+  .ctl { position: relative; flex: 1 1 0; display: flex; align-items: center; gap: 4px; min-width: 0; overscroll-behavior: contain; }
   .acts { display: flex; align-items: center; gap: 6px; margin-left: auto; flex: none; }
   .round { all: unset; box-sizing: border-box; flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; cursor: pointer; color: var(--fg-2); border: 1px solid var(--border); background: var(--composer-bg); }
   .round:hover:not(:disabled) { background: var(--hover); color: var(--fg); }
@@ -149,5 +160,6 @@
   .x:hover { background: var(--hover); color: var(--fg); } .x:focus-visible { outline: 2px solid var(--accent); }
   @media (pointer: coarse) { .round { width: 40px; height: 40px; } .chipb { height: 36px; } }
   /* phones: the + and the buttons keep their place; the chips stay in the same line and swipe sideways, each keeping its label */
-  @container wc (max-width: 560px) { .ctl { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; padding: 3px; margin: -3px; } .ctl::-webkit-scrollbar { display: none; } .ctl::after { content: ''; flex: 0 0 3px; } .ctl > :global(*) { flex: 0 0 auto; } }
+  /* in a narrow box the row is the scrolling box: it is not the box a menu is placed in (static), so no menu is cut off by it */
+  @container wc (max-width: 560px) { .ctl { position: static; flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; padding: 3px; margin: -3px; } .ctl::-webkit-scrollbar { display: none; } .ctl::after { content: ''; flex: 0 0 3px; } .ctl > :global(*) { flex: 0 0 auto; } }
 </style>

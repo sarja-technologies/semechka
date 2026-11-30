@@ -30,7 +30,7 @@
 <style>
   .words { margin: 4px 0 8px 6px; font-size: 14px; min-width: 0; }
   .line { display: flex; align-items: center; gap: 8px; margin: 0; min-height: 28px; font-size: 13px; color: var(--fg-2); min-width: 0; }
-  .quiet { color: var(--fg-muted); }
+  .quiet { color: var(--fg-2); }
   /* a long line wraps: a tool's title and a waiting line are read in full */
   .t { min-width: 0; overflow-wrap: anywhere; }
 </style>

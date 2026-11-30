@@ -29,7 +29,9 @@
   .row { all: unset; box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
     min-height: 32px; padding: 4px 8px 4px calc(8px + var(--d) * 16px); border-radius: var(--radius-sm); cursor: pointer; font-size: 13px; color: var(--fg-2); }
   .row:hover { background: var(--hover); color: var(--fg); }
-  .row.on { background: var(--selected); color: var(--fg); }
+  /* the open row: the accent faintly mixed into the right panel (8%, as in RunningAgents) and a bolder name; hover keeps it */
+  .row.on, .row.on:hover { background: color-mix(in srgb, var(--accent) 8%, var(--bg)); color: var(--fg); }
+  .row.on .name { font-weight: 600; }
   .row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .name { color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   @media (pointer: coarse) { .row { min-height: 44px; } }

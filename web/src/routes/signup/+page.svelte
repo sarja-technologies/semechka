@@ -3,6 +3,7 @@
   import { post, ApiError } from '$lib/api';
   import { app } from '$lib/session.svelte';
   import AuthFrame from '$lib/components/AuthFrame.svelte';
+  import Markdown from '$lib/components/Markdown.svelte';
   let email = $state(''), name = $state(''), password = $state(''), invite = $state(page.url.searchParams.get('invite') ?? '');
   let busy = $state(false), error = $state(''), done = $state('');
   async function submit(e: Event) {
@@ -25,7 +26,7 @@
       <div class="field"><label for="e">Email</label><input id="e" class="input" type="email" autocomplete="email" bind:value={email} required /></div>
       <div class="field"><label for="p">Password</label><input id="p" class="input" type="password" autocomplete="new-password" bind:value={password} required aria-describedby="ph" /><span id="ph" class="hint">Use a long passphrase. Short or common passwords are refused.</span></div>
       {#if app.signup.needs_invite}<div class="field"><label for="i">Invitation code</label><input id="i" class="input mono" bind:value={invite} required /></div>{/if}
-      {#if app.privacyNotice}<p class="hint">{app.privacyNotice}</p>{/if}
+      {#if app.privacyNotice}<div class="hint"><Markdown text={app.privacyNotice} /></div>{/if}
       <button class="btn primary" style="width:100%" disabled={busy || !email || !name || !password}>{busy ? 'Creating…' : 'Create account'}</button>
     </form>
     <p class="small" style="margin-top:16px">Already registered? <a href="/login">Sign in</a>.</p>

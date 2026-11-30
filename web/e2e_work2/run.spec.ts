@@ -2,9 +2,25 @@
 // reasoning and words as they stream, the agent tree with live researchers, focusing one, approving one action and denying
 // another, the answer with citations and its sources; then steering a running lead (send now, queue, interrupt, redirect),
 // pause, resume and stop; closing the page mid-run and coming back; a conversation outside any project.
+import type { Page } from '@playwright/test';
 import { decide, expect, openTab, startConversation, test, TOPIC, SHOTS, openAgents } from './support';
 
 const W = '/api/work/v2';
+
+/** Resolves once this part of the run shows text while it is still streaming (aria-busy; a finished step shows the same thought
+ *  without it, so a saved one does not count). It looks at every frame: the scripted model's words can be on screen for only half
+ *  a second, and Playwright's own waits soon look just twice a second. Start it before the message is sent. (waitForFunction
+ *  evals on every frame, which the page's security policy refuses.) */
+const streamed = (page: Page, id: 'thinking' | 'live-text') => page.evaluate(({ id, limit }) => new Promise<void>((resolve, reject) => {
+  const t0 = performance.now();
+  const look = () => {
+    const el = document.querySelector<HTMLElement>(`section.run [data-testid="${id}"][aria-busy="true"]`);
+    if (el && el.innerText.trim() && el.getBoundingClientRect().height > 0) return resolve();
+    if (performance.now() - t0 > limit) return reject(new Error(`no streaming text was shown in ${id} within ${limit / 1000} s`));
+    requestAnimationFrame(look);
+  };
+  look();
+}), { id, limit: 30_000 });
 
 test('Ask mode: streaming and reasoning, the tree, focus, approve one and deny one, answer with citations, sources', async ({ page, person }) => {
   // the administrator's mode is Ask: every run asks before it writes or runs anything
@@ -12,14 +28,10 @@ test('Ask mode: streaming and reasoning, the tree, focus, approve one and deny o
   await page.goto('/work');
   await expect(page.getByRole('heading', { name: 'New conversation' })).toBeVisible();
   await expect(page.getByTestId('model-chip')).toContainText('qwen3.6-35b-a3b'); // the profile's model
-  await startConversation(page, TOPIC);
+  // the lead's reasoning and its words stream in before its first step is complete: the page is watched from before the send
+  await Promise.all([streamed(page, 'thinking'), streamed(page, 'live-text'), startConversation(page, TOPIC)]);
   await expect(page.locator('.you .bubble').first()).toContainText('heat pump market');
-
-  // the lead's reasoning and its words stream in before its first step is complete (both are on screen for a second or
-  // two, so they are waited for in the page, not polled)
   const run = page.locator('section.run').first();
-  await run.getByTestId('thinking').waitFor({ state: 'visible' });
-  await run.getByTestId('live-text').waitFor({ state: 'visible' });
   // the complete step keeps its thought in view, above what it said
   const step = run.locator('.step', { hasText: 'I will split this into three research questions' });
   await expect(step).toBeVisible();
@@ -47,6 +59,15 @@ test('Ask mode: streaming and reasoning, the tree, focus, approve one and deny o
   await decide(page, 'notes/competitors.md', 'Approve');
   await decide(page, 'python3 chart.py', 'Deny', 'No chart this time');
 
+  // the researcher's chat is still open: its name and the way back stay on screen, and the main chat has the answer
+  await expect(page.getByTestId('agent-top')).toBeInViewport({ ratio: 1 });
+  await expect(page.getByTestId('agent-top')).toContainText('Research: competitors');
+  // the command that was denied says so in the sidebar (it did not fail), and every section's heading starts at the same place
+  await expect(panel.locator('li.cmd', { hasText: 'python3 chart.py' })).toContainText('Denied');
+  const lefts = await Promise.all(['Agents', 'Files', 'Terminal'].map(async (n) => (await panel.getByRole('heading', { name: n, exact: true, level: 2 }).locator('svg').boundingBox())!.x));
+  expect(Math.max(...lefts) - Math.min(...lefts), `heading icons start at ${lefts.join(', ')}`).toBeLessThanOrEqual(1);
+  await page.getByTestId('back-to-conversation').click();
+
   // the answer: a table and citations; the run folds to one line that says how long it worked
   await expect(page.locator('.answer table')).toBeVisible({ timeout: 60_000 });
   const activity = page.getByTestId('activity').first();
@@ -61,7 +82,8 @@ test('Ask mode: streaming and reasoning, the tree, focus, approve one and deny o
   const cite = page.locator('.answer a.cite').first();
   const n = (await cite.textContent())!.trim();
   await cite.click();
-  await expect(panel.getByRole('tab', { name: 'Sources' })).toHaveAttribute('aria-selected', 'true');
+  await expect(panel.getByRole('heading', { name: 'Sources', exact: true, level: 2 })).toBeVisible();
+  await expect(panel.getByTestId('panel-back')).toBeVisible();
   await expect(panel.locator(`li.on[data-n="${n}"]`)).toBeVisible();
   await expect(panel.locator('ol[aria-label="Sources"] > li')).toHaveCount(4);
 
@@ -99,7 +121,7 @@ test('steer a running lead: send now, queue, pause and resume, then stop (a stop
   await page.getByRole('button', { name: 'Pause' }).click();
   await expect(page.getByTestId('activity').first()).toContainText('Paused', { timeout: 30_000 });
   await page.getByRole('button', { name: 'Resume' }).click();
-  await expect(page.getByTestId('activity').first()).toContainText(/Working/);
+  await expect(page.getByTestId('activity').first()).toContainText(/Running/);
 
   // stop, at once (this used to leave some runs in Stopping for good): the run ends as stopped, and the server drops what was queued behind it (it says so)
   await page.getByRole('button', { name: 'Stop the run' }).click();
@@ -159,7 +181,7 @@ test('close the page mid-run and come back: the run is still going and the page 
   const again = await context.newPage();
   await again.goto(url);
   const activity = again.getByTestId('activity').first();
-  await expect(activity).toContainText(/Working|Finishing/);
+  await expect(activity).toContainText(/Running|Finishing/);
   await expect(again.getByTestId('right-panel').getByRole('treeitem')).toHaveCount(4);
   // everything that happened while the page was closed is there once, then the rest arrives live
   await expect(again.locator('section.run [data-tool="plan_revise"]')).toHaveCount(1);
@@ -214,7 +236,7 @@ test('the composer chooses the model, its context size, its reasoning and the pe
   await page.goto(`/work/c/${c.id}`);
   const chip = (id: string) => page.locator('.wc .box').getByTestId(id);
   await expect(chip('model-chip')).toContainText('qwen3.6-35b-a3b');
-  await expect(chip('reasoning-chip')).toContainText(/Model's own setting(: Reasoning (on|off))?$/);
+  await expect(chip('reasoning-chip')).toContainText(/Reasoning: (model's own setting|\w+ \(model's own setting\))/i);
   await expect(chip('mode-chip')).toContainText('Ask');
 
   // context size: the same model under its one name, with the window the server reports
@@ -233,8 +255,8 @@ test('the composer chooses the model, its context size, its reasoning and the pe
   const rs = page.getByRole('dialog', { name: 'Reasoning' });
   await expect(rs.getByRole('radio')).toHaveCount(3);
   await page.screenshot({ path: `${SHOTS}/controls-reasoning-1440.png` });
-  await rs.getByRole('radio', { name: /Reasoning off/ }).click();
-  await expect(chip('reasoning-chip')).toContainText('Reasoning off');
+  await rs.getByRole('radio').filter({ has: page.locator('.nm', { hasText: /^Reasoning off$/ }) }).click();
+  await expect(chip('reasoning-chip')).toContainText('Reasoning: Off');
   await chip('model-chip').click();
   await pop.getByLabel('Context').selectOption({ label: 'Standard, 32K tokens' });
   await expect.poll(async () => (await saved()).model_overrides?.reasoning).toBe('off');
@@ -251,7 +273,7 @@ test('the composer chooses the model, its context size, its reasoning and the pe
   await expect.poll(async () => (await saved()).permission_mode).toBe('full');
 
   await page.reload();
-  await expect(chip('reasoning-chip')).toContainText('Reasoning off');
+  await expect(chip('reasoning-chip')).toContainText('Reasoning: Off');
   await expect(chip('mode-chip')).toContainText('Skip permissions');
   // a run really starts in that mode, and asks nothing
   await expect(page.getByPlaceholder('Describe the work')).toBeVisible();
@@ -283,10 +305,10 @@ test('the Model picker lists the work-ready models with what the server measured
   await page.goto('/work');
   await page.getByTestId('model-chip').click();
   const pop = page.getByRole('dialog', { name: 'Model' });
-  const pick = pop.getByRole('combobox', { name: 'Model' });
-  await expect(pick).toBeFocused();   // the popover puts focus on its first control
+  const group = pop.getByRole('radiogroup', { name: 'Model' });
+  await expect(group.getByRole('radio', { checked: true })).toBeFocused();   // the popover puts focus on the chosen model
   // the first choice keeps the profile's model; then every work-ready model, and nothing else
-  const opts = await pick.locator('option').allTextContents();
+  const opts = await group.getByRole('radio').locator('.nm').allTextContents();
   expect(opts[0]).toBe('qwen3.6-35b-a3b (from the profile)');
   expect(opts.slice(1)).toEqual(ready.filter((m) => !m.context_profile).map((m) => m.label + (m.state === 'unavailable' ? ' (unavailable now)' : '')));   // context sizes are not separate models
   expect(opts.some((o) => o.includes('notools-12b'))).toBe(false);
@@ -301,12 +323,17 @@ test('the Model picker lists the work-ready models with what the server measured
   await expect(pop.getByRole('list', { name: 'What qwen3.6-35b-a3b can do' }).getByRole('listitem')).toHaveText(caps(qwen));
 
   // choosing a model updates the chip and what the picker describes
-  await pick.selectOption({ label: 'olmo-json-7b' });
+  await group.getByRole('radio').filter({ hasText: 'olmo-json-7b' }).click();
   await expect(page.getByTestId('model-chip')).toContainText('olmo-json-7b');
-  await expect(page.getByTestId('model-chip')).toHaveAttribute('title', 'Model: olmo-json-7b');
+  // the tooltip names the model, and its full ID too when the name does not already contain it (ComposerControls): the
+  // expected text is worked out from the model's own record, the same way, so a missing ID fails the test
+  const olmoRec = models.find((m) => m.label === 'olmo-json-7b');
+  const olmoId = olmoRec.base || olmoRec.id;
+  const olmoTip = olmoId && !'olmo-json-7b'.includes(olmoId) ? `Model: olmo-json-7b (${olmoId})` : 'Model: olmo-json-7b';
+  await expect(page.getByTestId('model-chip')).toHaveAttribute('title', olmoTip);
   await expect(pop.getByRole('list', { name: 'What olmo-json-7b can do' }).getByRole('listitem')).toHaveText(caps(models.find((m) => m.label === 'olmo-json-7b')));
   // Escape closes the picker and leaves the choice
-  await pick.press('Escape');
+  await page.keyboard.press('Escape');
   await expect(pop).toHaveCount(0);
   await expect(page.getByTestId('model-chip')).toBeFocused();
   await expect(page.getByTestId('model-chip')).toContainText('olmo-json-7b');
@@ -318,16 +345,16 @@ test("a conversation's model is saved with it, and the first choice goes back to
   const olmo = await person.modelId('olmo-json-7b');
   await page.goto(`/work/c/${c.id}`);
   await page.getByTestId('model-chip').click();
-  const pick = page.getByRole('dialog', { name: 'Model' }).getByRole('combobox', { name: 'Model' });
-  await pick.selectOption({ label: 'olmo-json-7b' });
+  const group = page.getByRole('dialog', { name: 'Model' }).getByRole('radiogroup', { name: 'Model' });
+  await group.getByRole('radio').filter({ hasText: 'olmo-json-7b' }).click();
   await expect(page.getByTestId('model-chip')).toContainText('olmo-json-7b');
   await expect.poll(async () => (await person.api.get(`${W}/conversations/${c.id}`)).model_overrides?.orchestrator).toBe(olmo);
   await page.reload();
   await expect(page.getByTestId('model-chip')).toContainText('olmo-json-7b');
 
   await page.getByTestId('model-chip').click();
-  await expect(pick.locator('option:checked')).toHaveText('olmo-json-7b');
-  await pick.selectOption({ index: 0 });   // "qwen3.6-35b-a3b (from the profile)"
+  await expect(group.getByRole('radio', { checked: true })).toContainText('olmo-json-7b');
+  await group.getByRole('radio').first().click();   // "qwen3.6-35b-a3b (from the profile)"
   await expect(page.getByTestId('model-chip')).toContainText('qwen3.6-35b-a3b');
   await expect.poll(async () => (await person.api.get(`${W}/conversations/${c.id}`)).model_overrides?.orchestrator ?? null).toBe(null);
 });

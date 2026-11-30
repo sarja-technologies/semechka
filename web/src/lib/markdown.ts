@@ -1,7 +1,7 @@
-import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { citeParts, HAS_CITE } from './chat/web';
-import { lenientBold, prepareMarkdown } from './mdfix';
+import { prepareMarkdown, protectUserText } from './mdfix';
+import { makeAnswerMarked, makeTypedMarked, markdownHtml, typedHtml } from './markdown-setup';
 import hljs from 'highlight.js/lib/core';
 import js from 'highlight.js/lib/languages/javascript';
 import ts from 'highlight.js/lib/languages/typescript';
@@ -24,10 +24,7 @@ hljs.registerAliases(['py'], { languageName: 'python' });
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 // lenientBold (mdfix.ts): a bold run the built-in rule refuses, read the same way.
-const md = new Marked({
-  gfm: true, breaks: false,
-  extensions: [lenientBold],
-  renderer: {
+const renderer = {
     code({ text, lang }: { text: string; lang?: string }) {
       const l = (lang || '').split(/\s/)[0];
       const body = l && hljs.getLanguage(l) ? hljs.highlight(text, { language: l, ignoreIllegals: true }).value : esc(text);
@@ -35,15 +32,23 @@ const md = new Marked({
       return `<div class="codeblock"><div class="codehead"><span class="lang">${l ? esc(l) : 'text'}</span><button type="button" class="copy-code">Copy</button></div><pre><code class="hljs${l ? ' language-' + esc(l) : ''}">${body}</code></pre></div>`;
     },
     html({ text }: { text: string }) { return esc(text); }  // raw HTML from a model is shown as text, never rendered
-  }
-});
+};
+const md = makeAnswerMarked(renderer);
+// What a person typed: a single line break stays a line break.
+const userMd = makeTypedMarked(renderer);
 
 DOMPurify.addHook('afterSanitizeAttributes', (node: Element) => {
   if (node.tagName === 'A') { node.setAttribute('rel', 'noopener noreferrer nofollow'); node.setAttribute('target', '_blank'); }
 });
 
 export function renderMarkdown(src: string): string {
-  const html = md.parse(prepareMarkdown(src || ''), { async: false }) as string;
+  const html = markdownHtml(md, src || '');
+  return DOMPurify.sanitize(html, { USE_PROFILES: { html: true }, FORBID_TAGS: ['style', 'form', 'input', 'img', 'iframe'], FORBID_ATTR: ['style'] });
+}
+
+/** What a person typed, as Markdown: formatting they wrote shows; everything else is shown as typed (protectUserText). */
+export function renderUserMarkdown(src: string): string {
+  const html = typedHtml(userMd, src || '');
   return DOMPurify.sanitize(html, { USE_PROFILES: { html: true }, FORBID_TAGS: ['style', 'form', 'input', 'img', 'iframe'], FORBID_ATTR: ['style'] });
 }
 
@@ -58,6 +63,17 @@ export function renderCached(src: string): string {
   if (hit !== undefined) { cache.delete(src); cache.set(src, hit); return hit; }
   const html = renderMarkdown(src);
   cache.set(src, html);
+  if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value as string);
+  return html;
+}
+
+/** renderUserMarkdown, cached under its own key so a model reply with the same text is not mixed up with it. */
+export function renderUserCached(src: string): string {
+  const key = '\u0000user\u0000' + src;
+  const hit = cache.get(key);
+  if (hit !== undefined) { cache.delete(key); cache.set(key, hit); return hit; }
+  const html = renderUserMarkdown(src);
+  cache.set(key, html);
   if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value as string);
   return html;
 }

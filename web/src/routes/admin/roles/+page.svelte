@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { plainLine } from '$lib/mdfix';
   import { onMount } from 'svelte';
   import { get, post, put, del } from '$lib/api';
   import { toast } from '$lib/toast.svelte';
@@ -23,7 +24,7 @@
   {#snippet actions()}{#if canEdit}<button class="btn primary" onclick={() => edit(null)}>Create role</button>{/if}{/snippet}
   <State {loading} {error} retry={load} />
   {#if rows.length}<div class="tablewrap"><table class="t"><caption class="sr-only">Roles</caption><thead><tr><th>Role</th><th>Internal id</th><th>People</th><th>Priority</th><th>Grants</th><th>Denies</th><th></th></tr></thead><tbody>
-    {#each rows as r (r.id)}<tr><td><strong>{r.label}</strong><div class="hint wrap" style="max-width:34ch;white-space:normal">{r.description}</div></td><td class="mono">{r.id}</td><td class="num">{r.members}</td><td class="num">{r.rank}</td><td class="num" title={r.grants.join(', ')}>{r.grants.length} rules</td><td class="num">{r.denies.length}</td>
+    {#each rows as r (r.id)}<tr><td><strong>{r.label}</strong><div class="hint wrap" style="max-width:34ch;white-space:normal">{plainLine(r.description)}</div></td><td class="mono">{r.id}</td><td class="num">{r.members}</td><td class="num">{r.rank}</td><td class="num" title={r.grants.join(', ')}>{r.grants.length} rules</td><td class="num">{r.denies.length}</td>
       <td>{#if canEdit}<button class="btn sm" onclick={() => edit(r)}>Edit</button>{#if !r.system} <button class="btn sm danger" onclick={() => { delT = r; delOpen = true; }}>Delete</button>{/if}{:else}<button class="btn sm" onclick={() => edit(r)}>View</button>{/if}</td></tr>{/each}</tbody></table></div>{/if}
 </Page>
 <Modal bind:open title={cur ? `${canEdit ? 'Edit' : 'View'} ${cur.label}` : 'Create role'} wide>

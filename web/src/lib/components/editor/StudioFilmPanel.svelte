@@ -2,6 +2,7 @@
   // AI Film Orchestrator panel inside Semechka Video Studio ("Film" mode).
   // One natural-language prompt -> local LLM structured plan -> validated DAG -> dependency-aware GPU execution -> assembled MP4 & timeline sync.
   import { onDestroy } from 'svelte';
+  import { plainLine } from '$lib/mdfix';
   import Icon from '$lib/components/Icon.svelte';
   import MediaThumb from '$lib/components/media/MediaThumb.svelte';
   import { contentUrl, fmtDuration } from '$lib/media/assets';
@@ -386,7 +387,7 @@
             </div>
             <div class="tiny muted meta-line">{sh.model_alias} · {sh.camera || 'Cinematic'}{#if sh.source_ref} · from {sh.source_ref}{/if}{#if sh.chain_from_prev_last_frame} · chained last-frame{/if}</div>
             <p class="tiny">{sh.prompt}</p>
-            {#if sh.rationale}<p class="tiny muted why">Why: {sh.rationale}</p>{/if}
+            {#if sh.rationale}<p class="tiny muted why">Why: {plainLine(sh.rationale)}</p>{/if}
           </div>
         {/each}
       </div>

@@ -415,7 +415,8 @@ def test_ask_mode_approve_runs_on_the_host_deny_refuses_and_a_subagent_stays_in_
     # the subagent asked for Full but runs in Ask: its command waits for approval as well
     third = wait_until(lambda: [x for x in wi.approvals(rid) if x["id"] not in (first["id"], second["id"])], 60, 0.1,
                        what="the subagent's approval")[0]
-    kid_a = next(a for a in wi.agents(rid) if a.title == "Helper")
+    # "Helper" says only what it is, so the agent is named after its brief (journal.agent_title)
+    kid_a = next(a for a in wi.agents(rid) if a.title == "[[kid]] run the check")
     assert kid_a.mode == "ask" and third.get("agent_id", kid_a.id) == kid_a.id
     assert not wi.started("kid-command")
     wi.decide(third["id"], "approve")

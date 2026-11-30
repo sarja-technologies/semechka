@@ -277,12 +277,26 @@ def markdown_lead(turn: int, msgs: list[dict], tools: list[str]) -> dict:
     return _say("The notes are written, read back and marked reviewed in notes/research-notes.md.")
 
 
+# ---- [[livemd]]: an answer whose Markdown arrives one character at a time ------------------------------------------------------
+# The server sends live text at most every 0.1 s, so a character takes a little longer than that and each one is its own step on
+# the page. Not scaled by --speed. web/e2e_work2/look-10.spec.ts knows these two texts.
+LIVE_MD_DELAY = 0.12
+LIVE_MD_THOUGHT = "**Step 1**Check x**2 first."
+LIVE_MD_ANSWER = "\n".join(["## Key *findings*", "", "**Step 1**Do this, then **sell more**.", "",
+                            "* Keep x**2 and 2*a*b", "* Keep `**code**` too", ""])
+
+
+def live_markdown_lead(turn: int, msgs: list[dict], tools: list[str]) -> dict:
+    return {"content": LIVE_MD_ANSWER, "reasoning": LIVE_MD_THOUGHT, "chars": True, "word_delay": LIVE_MD_DELAY}
+
+
 def install(script: base.Script) -> None:
     """Make `script` answer untagged messages with the web run and route [[web:<key>]] researchers."""
     script.on("", web_lead)
     script.on("slow", web_lead)
     script.on("watch", watch_lead)
     script.on("markdown", markdown_lead)
+    script.on("livemd", live_markdown_lead)
     for k in ("page", "check"):
         script.on(f"watch:{k}", watch_sub)
     for k in ("alpha", "beta", "gamma"):

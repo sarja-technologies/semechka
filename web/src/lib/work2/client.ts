@@ -3,7 +3,7 @@
 import { get, post, patch, del, qs, sendForm, upload, ApiError } from '../api';
 import type {
   ArtifactRec, BrowserSession, Conversation, DecisionRec, Delivery, FileEntry, FindingRec, KnowledgeRec, MemoryRec, Message,
-  ModelRec, Profile, Project, RunRec, SendResult, SourceRec, Status
+  ModelLogo, ModelRec, Profile, Project, RunRec, SendResult, SourceRec, Status
 } from './types';
 
 export const BASE = '/api/work/v2';
@@ -16,7 +16,7 @@ export const status = () => get<Status>(`${BASE}/status`);
 export const models = async () => items<ModelRec>(await get(`${BASE}/models`), 'models');
 /** One resolved choice: what a run would use for the one model and its reasoning (GET /models/auto, read-only). */
 export type ResolvedChoice = {
-  model: { id: string; label: string } | null;
+  model: { id: string; label: string; base?: string; icon?: ModelLogo | null } | null;
   from: 'conversation' | 'project' | 'profile' | 'automatic';
   /** a saved choice the run cannot use: the run uses the automatic pick instead */
   unusable: { from: 'conversation' | 'project' | 'profile'; id: string } | null;

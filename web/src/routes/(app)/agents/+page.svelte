@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { plainLine } from '$lib/mdfix';
   import { onMount } from 'svelte';
   import { app, can } from '$lib/session.svelte';
   import { get, post, put, del, ApiError } from '$lib/api';
@@ -69,7 +70,7 @@
         {#each rows as a (a.id)}
           <article class="panel"><div class="panel-b">
             <h2>{a.name}</h2>
-            <p class="muted small">{a.description || 'No description.'}</p>
+            <p class="muted small">{plainLine(a.description) || 'No description.'}</p>
             <div class="row" style="gap:6px;margin-bottom:12px"><span class="chip">{where(a)}</span>{#if a.collection_ids.length}<span class="chip info">{a.collection_ids.length} collection{a.collection_ids.length > 1 ? 's' : ''}</span>{/if}{#if a.mine}<span class="chip">Yours</span>{/if}</div>
             <div class="row" style="gap:6px">
               <a class="btn primary sm" href={`/chat?assistant=${a.id}`}>Start chat</a>

@@ -5,6 +5,8 @@
   import Icon from '$lib/components/Icon.svelte';
   import Markdown from '$lib/components/Markdown.svelte';
   import StreamText from '$lib/components/StreamText.svelte';
+  import UserText from '$lib/components/UserText.svelte';
+  import { plainLine } from '$lib/mdfix';
   import Thinking from '$lib/components/chat/Thinking.svelte';
   import ToolCard from './ToolCard.svelte';
   import ApprovalCard from './ApprovalCard.svelte';
@@ -88,7 +90,7 @@
         {/if}
         {#each items as it (it.key)}
           {#if it.k === 'user'}
-            <article class="msg user" aria-label="You"><div class="bubble">{it.text}</div></article>
+            <article class="msg user" aria-label="You"><div class="bubble"><UserText text={it.text} /></div></article>
           {:else if it.k === 'assistant'}
             <article class="msg" aria-label="Agent">
               {#if it.text}<div class="who"><Icon name="work" size={16} /><span>Agent</span></div>{/if}
@@ -100,7 +102,7 @@
           {:else if it.k === 'files'}<ChangesCard c={it} cid={run.cid} />
           {:else if it.k === 'model'}
             <p class="line" data-model-phase={it.phase}>{it.phase === 'loading' ? `Loading ${it.model}…` : it.phase === 'ready' ? `${it.model} is loaded.` : `${it.model} could not be loaded.`}{#if it.message} {it.message}{/if}</p>
-          {:else if it.k === 'notice'}<p class="line"><Icon name="info" size={13} /> {it.message}</p>
+          {:else if it.k === 'notice'}<p class="line"><Icon name="info" size={13} /> {plainLine(it.message)}</p>
           {:else if it.k === 'error'}<div class="notice bad" role="alert"><div>{it.message}{#if it.retryable} Send your message again to retry.{/if}</div></div>
           {:else if it.k === 'end'}<p class="line">{it.reason === 'cancelled' ? 'Stopped.' : it.reason === 'interrupted' ? 'Interrupted by a server restart. Send a message to continue.' : it.reason === 'max_turns' ? 'Stopped: it reached its limit of steps for one task.' : it.reason === 'refusal' ? 'The model declined this request.' : `Stopped (${it.reason}).`}</p>
           {/if}

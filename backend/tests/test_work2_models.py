@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import select
 
-from semechka import chat_svc, services
+from semechka import catalog_svc, chat_svc, services
 from semechka.adapters import AdapterError
 from semechka.adapters import llamacpp as lc
 from semechka.adapters.llamacpp import LlamaCppAdapter
@@ -326,8 +326,16 @@ def test_models_payload_shape_and_no_paths_or_keys(wapp, st):
     rows = modelcaps.models_payload(infos)
     assert len(rows) == len(infos)
     keys = {"id", "label", "family", "backend", "backend_id", "state", "context", "tools", "structured", "reasoning", "vision",
-            "reasoning_levels", "base", "context_profile", "streaming", "parallel", "memory_gib", "work_ready", "limitations", "evidence"}
+            "reasoning_levels", "base", "context_profile", "streaming", "parallel", "memory_gib", "work_ready", "limitations", "evidence", "icon"}
     assert all(set(r) == keys for r in rows)
+    # the icon is the one Chat shows (catalog_svc.profile_of): only these fields, and a logo is always a bundled web address
+    icons = [r["icon"] for r in rows if r["icon"] is not None]
+    assert icons, "no model has an icon, so its contents are not checked"
+    for icon in icons:
+        assert icon and set(icon) <= {"asset", "logo", "mask", "dark", "mark", "tone"}
+        for k in ("logo", "dark"):
+            if k in icon:
+                assert icon[k].startswith(catalog_svc.LOGO_BASE) and ".." not in icon[k]
     q = next(r for r in rows if r["label"] == "qwen3.6-35b-a3b")
     assert q["backend"] == "llamacpp" and q["tools"] == "native" and q["context"] == 65536 and q["work_ready"] is True
     long = next(r for r in rows if r["label"].startswith("qwen3.6-35b-a3b--long"))     # a context size of the same model

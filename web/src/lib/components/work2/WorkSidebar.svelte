@@ -12,9 +12,11 @@
   import StatusMark from './StatusMark.svelte';
   import RunningAgents from './RunningAgents.svelte';
   import * as W from '$lib/work2/client';
-  import { loadPanel } from '$lib/work2/panel.svelte';
+  import { loadPanel, panel } from '$lib/work2/panel.svelte';
   import { activeFor, activeProfile, dropConversation, dropProject, selectProfile, toggleOpen, upsertConversation, upsertProfile, upsertProject, w2 } from '$lib/work2/store.svelte';
   import type { Conversation, Project } from '$lib/work2/types';
+  import { plainTitle, titleMatches } from '$lib/mdfix';
+  import { chatRowOpen } from '$lib/work2/sidebarOpen';
 
   let { activeId = null, onnew, oncollapse }: { activeId?: string | null; onnew: (projectId?: string | null) => void; oncollapse: () => void } = $props();
   const ui = $derived(app.me.ui);
@@ -26,12 +28,14 @@
   // ---- search: filters what is listed (titles and project names) -------------------------------------------------------
   let q = $state('');
   const match = (s: string) => !q.trim() || s.toLowerCase().includes(q.trim().toLowerCase());
-  const convsOf = (pid: string | null) => w2.conversations.filter((c) => (c.project_id ?? null) === pid && match(c.title));
+  const convsOf = (pid: string | null) => w2.conversations.filter((c) => (c.project_id ?? null) === pid && titleMatches(c.title, q));
   // archived projects are not listed here (their chats leave the sidebar with them)
   const projs = $derived(w2.projects.filter((p) => p.status !== 'archived' && (match(p.name) || convsOf(p.id).length)));
   const loose = $derived(convsOf(null));
   const runBadge = (c: Conversation) => { const r = activeFor(c.id); return r ? (r.pending_approvals ? 'waiting_approval' : r.status === 'paused' ? 'paused' : 'running') : null; };
   const otherActive = (pid: string) => w2.active.filter((r) => r.profile_id === pid).length;
+  // only one row looks open: the open agent's row under Running agents, or else the open conversation's row
+  const chatOn = (cid: string) => chatRowOpen(cid, w2.active, activeId, panel.agent);
 
   // ---- profile switcher ---------------------------------------------------------------------------------------------
   let pmenu = $state(false), pbtn: HTMLButtonElement | undefined = $state();
@@ -86,7 +90,7 @@
   }
   async function archiveProject() {
     const p = confirmArch; confirmArch = null; if (!p) return;
-    try { await W.updateProject(p.id, { status: 'archived' }); dropProject(p.id); toast(`${p.name} archived`); goto('/work'); } catch (e) { toast(W.errMsg(e), 'bad'); }
+    try { await W.updateProject(p.id, { status: 'archived' }); dropProject(p.id); toast(`${plainTitle(p.name)} archived`); goto('/work'); } catch (e) { toast(W.errMsg(e), 'bad'); }
   }
 
   // ---- keyboard: arrows move between rows ------------------------------------------------------------------------------
@@ -115,16 +119,16 @@
 
 {#snippet conv(c: Conversation)}
   {@const badge = runBadge(c)}
-  <li class="it" class:on={c.id === activeId}>
+  <li class="it" class:on={chatOn(c.id)}>
     {#if renaming?.id === c.id}
       <!-- svelte-ignore a11y_autofocus -->
       <input class="input ren" bind:value={renaming.title} maxlength="200" aria-label="Conversation name" autofocus
         onkeydown={(e) => { if (e.key === 'Enter') saveRename(); else if (e.key === 'Escape') { e.stopPropagation(); renaming = null; } }} onblur={saveRename} />
     {:else}
-      <a class="ci" href={`/work/c/${c.id}`} data-id={c.id} aria-current={c.id === activeId ? 'page' : undefined} onclick={close} title={c.title}>
-        <span class="tt">{c.title || 'Untitled'}</span>{#if badge}<StatusMark status={badge} bare label={badge === 'waiting_approval' ? 'Needs your approval' : badge === 'paused' ? 'Paused' : 'Working in the background'} />{/if}
+      <a class="ci" href={`/work/c/${c.id}`} data-id={c.id} aria-current={chatOn(c.id) ? 'page' : undefined} onclick={close} title={plainTitle(c.title)}>
+        <span class="cic"><Icon name="chat" size={14} /></span><span class="tt">{plainTitle(c.title) || 'Untitled'}</span>{#if badge}<StatusMark status={badge} bare />{/if}
       </a>
-      <button class="more" aria-label={`Actions for ${c.title}`} aria-haspopup="menu" aria-expanded={menu?.id === c.id} onclick={(e) => openMenu(e, c.id, 'conv')}><Icon name="more" size={16} /></button>
+      <button class="more" aria-label={`Actions for ${plainTitle(c.title)}`} aria-haspopup="menu" aria-expanded={menu?.id === c.id} onclick={(e) => openMenu(e, c.id, 'conv')}><Icon name="more" size={16} /></button>
     {/if}
   </li>
 {/snippet}
@@ -138,14 +142,14 @@
 
   <div class="prof">
     <button bind:this={pbtn} class="row-btn pbtn" aria-haspopup="menu" aria-expanded={pmenu} onclick={openProfiles} data-testid="profile-switcher">
-      <Icon name="work" size={16} /><span class="pn">{prof?.name ?? (w2.profiles.length ? 'Choose a profile' : 'No profile yet')}</span><Icon name="chevdown" size={14} />
+      <Icon name="work" size={16} /><span class="pn">{prof ? plainTitle(prof.name) : w2.profiles.length ? 'Choose a profile' : 'No profile yet'}</span><Icon name="chevdown" size={14} />
     </button>
     {#if pmenu}
       <div class="mscrim" role="presentation" onclick={() => (pmenu = false)}></div>
       <div class="pmenu fade" role="menu" tabindex="-1" aria-label="Profiles" onkeydown={pkey}>
         {#each w2.profiles as p (p.id)}
           <button role="menuitemradio" aria-checked={p.id === w2.profileId} onclick={() => pickProfile(p.id)}>
-            <span class="ck">{#if p.id === w2.profileId}<Icon name="check" size={14} />{/if}</span><span class="pn">{p.name}</span>
+            <span class="ck">{#if p.id === w2.profileId}<Icon name="check" size={14} />{/if}</span><span class="pn">{plainTitle(p.name)}</span>
             {#if p.id !== w2.profileId && otherActive(p.id)}<span class="tiny muted">{otherActive(p.id)} working</span>{/if}
           </button>
         {/each}
@@ -175,9 +179,9 @@
           {@const open = !!w2.open[p.id] || (!!q.trim() && convsOf(p.id).length > 0)}
           <li class="fd">
             <div class="it">
-              <button class="ci fbtn" aria-expanded={open} onclick={() => toggleOpen(p.id)} data-project={p.id}><span class="chev" class:shut={!open}><Icon name="chevdown" size={13} /></span><Icon name="folder" size={15} /><span class="tt">{p.name}</span>
-                {#if !open && w2.conversations.some((c) => c.project_id === p.id && activeFor(c.id))}<StatusMark status="running" bare label="A conversation in this project is working" />{/if}</button>
-              <button class="more" aria-label={`Actions for project ${p.name}`} aria-haspopup="menu" aria-expanded={menu?.id === p.id} onclick={(e) => openMenu(e, p.id, 'proj')}><Icon name="more" size={16} /></button>
+              <button class="ci fbtn" aria-expanded={open} onclick={() => toggleOpen(p.id)} data-project={p.id}><span class="chev" class:shut={!open}><Icon name="chevdown" size={13} /></span><span class="pic"><Icon name="folder" size={15} /></span><span class="tt">{plainTitle(p.name)}</span>
+                {#if !open && w2.conversations.some((c) => c.project_id === p.id && activeFor(c.id))}<StatusMark status="running" bare />{/if}</button>
+              <button class="more" aria-label={`Actions for project ${plainTitle(p.name)}`} aria-haspopup="menu" aria-expanded={menu?.id === p.id} onclick={(e) => openMenu(e, p.id, 'proj')}><Icon name="more" size={16} /></button>
             </div>
             {#if open}
               <ul class="sub">
@@ -240,13 +244,13 @@
 </Modal>
 
 <Modal open={!!confirmDel} title="Delete this conversation?">
-  <p>“{confirmDel?.title}”, its messages, its runs and the files in its own workspace will be deleted from this server. This cannot be undone.</p>
+  <p>“{plainTitle(confirmDel?.title)}”, its messages, its runs and the files in its own workspace will be deleted from this server. This cannot be undone.</p>
   <p class="small muted">Knowledge, memories and decisions it added to the project or profile are kept.</p>
   {#snippet footer()}<button class="btn" onclick={() => (confirmDel = null)}>Cancel</button><button class="btn danger solid" onclick={removeConv}>Delete conversation</button>{/snippet}
 </Modal>
 
 <Modal open={!!confirmArch} title="Archive this project?">
-  <p>“{confirmArch?.name}” and its conversations leave the sidebar. Nothing is deleted: its files, knowledge, decisions and findings stay on the server.</p>
+  <p>“{plainTitle(confirmArch?.name)}” and its conversations leave the sidebar. Nothing is deleted: its files, knowledge, decisions and findings stay on the server.</p>
   {#snippet footer()}<button class="btn" onclick={() => (confirmArch = null)}>Cancel</button><button class="btn primary" onclick={archiveProject}>Archive project</button>{/snippet}
 </Modal>
 
@@ -282,7 +286,9 @@
   .fh { display: flex; align-items: center; justify-content: space-between; margin: 16px 0 4px 8px; } .fh .gh { margin: 0; }
   .it { position: relative; display: flex; align-items: center; border-radius: var(--radius-sm); }
   .it:hover, .it:focus-within { background: var(--hover); }
-  .it.on { background: var(--selected); }
+  /* the open row: a tint of the accent, and a heavier title, so it reads as open in both themes */
+  .it.on { background: color-mix(in srgb, var(--accent) 8%, var(--sidebar-bg)); }
+  .it.on .tt { font-weight: 600; }
   .ci { all: unset; box-sizing: border-box; flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 0 8px; min-height: var(--side-row); color: var(--fg-2); cursor: pointer; font-size: 14px; border-radius: var(--radius-sm); }
   .ci:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .it:hover .ci, .it.on .ci { color: var(--fg); }
@@ -293,7 +299,9 @@
   .it:hover .more, .it:focus-within .more, .more[aria-expanded='true'] { opacity: 1; }
   @media (hover: none) { .more { opacity: 1; } }
   .chev { display: grid; color: var(--fg-muted); transition: transform 120ms ease-out; } .chev.shut { transform: rotate(-90deg); }
-  .fbtn :global(svg) { flex: none; }
+  .cic, .pic { display: grid; flex: none; }
+  .cic { color: var(--fg-muted); }
+  .pic { color: var(--accent); }
   .sub { padding-left: 14px; }
   .emp { padding: 2px 8px 6px; margin: 0; }
   .ren { min-height: 32px; margin: 1px 0; font-size: 14px; }

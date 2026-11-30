@@ -7,13 +7,18 @@ automatic pick instead of the next level, so that is what is reported, with the 
 from __future__ import annotations
 
 from ..work import deps2
+from .modelcaps import base_id
 from ..work import profiles as P
 from . import runs
 from .models import WorkProfile, WorkProject
 
 
 def _model(info) -> dict | None:
-    return {"id": info.id, "label": info.label} if info is not None else None
+    """The model, with its base identifier (the one the Work pages show, without a context size), so the page can name it."""
+    if info is None:
+        return None
+    return {"id": info.id, "label": info.label, "icon": info.icon,
+            "base": base_id(info.real_id) if info.backend_kind == "llamacpp" else info.real_id}
 
 
 def reasoning_default(info) -> str | None:

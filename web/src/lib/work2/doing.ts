@@ -1,8 +1,7 @@
 // What an agent says or thinks right now, in its own words: what it is saying, what it is thinking, or the newest words it
 // saved. Without any, what it waits for or the tool call it makes. Used by the live line of the conversation and of an agent's
 // chat (from the event stream). The sidebars and the panel show a state only and do not use it. Nothing here makes up activity.
-import { toolTitle } from './format.ts';
-import { plainLine } from '../mdfix.ts';
+import { plainWords, toolTitle } from './format.ts';
 
 export type Glance = {
   /** the tool call that runs now */
@@ -60,7 +59,7 @@ export function partialArgs(raw: string): { args: Record<string, string>; key: s
 
 /** The end of a text that is still growing: its last line, cut at a word. */
 export function lastWords(s: string | undefined | null, max = 110): string {
-  const line = plainLine((s ?? '').trimEnd().split('\n').pop()?.trim() ?? '');
+  const line = plainWords((s ?? '').trimEnd().split('\n').pop()?.trim() ?? '');
   if (line.length <= max) return line;
   const cut = line.slice(line.length - max + 1), sp = cut.indexOf(' ');
   return `…${sp >= 0 && sp < 30 ? cut.slice(sp + 1) : cut}`;

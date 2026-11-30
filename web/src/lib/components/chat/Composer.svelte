@@ -9,7 +9,9 @@
   import Icon from '$lib/components/Icon.svelte';
   import ContextBar from '$lib/components/ContextBar.svelte';
   import ModelChooser from './ModelChooser.svelte';
+  import ModelIcon from './ModelIcon.svelte';
   import WebSearchControl from './WebSearchControl.svelte';
+  import { plainTitle } from '$lib/mdfix';
   import { webFor } from '$lib/chat/websearch.svelte';
   import ProfileForm from './ProfileForm.svelte';
   import VideoSettings from './VideoSettings.svelte';
@@ -555,7 +557,7 @@
         </div>
       {/if}
       {#if op === 'image' && !prof && presetInfo && flags.model_chooser === false}
-        <button type="button" class="chipb" class:on={presetOn} aria-pressed={presetOn} disabled={busy} title={presetInfo.description} aria-label={`${presetInfo.label}, 9:16 phone photo look`}
+        <button type="button" class="chipb" class:on={presetOn} aria-pressed={presetOn} disabled={busy} title={plainTitle(presetInfo.description)} aria-label={`${presetInfo.label}, 9:16 phone photo look`}
           onclick={() => setPreset(!preset.on)}><Icon name="phone" size={15} /><span class="ol">{presetInfo.label}</span></button>
       {/if}
       {#if prof}
@@ -587,7 +589,7 @@
 
   {#if presetOn && presetInfo}
     <div class="presetline" role="status">
-      <span class="sum"><Icon name="phone" size={13} /> <strong>{presetInfo.label}</strong> · 9:16 · {preset.size.replace('x', ' × ')}{tier ? ` · ${tier.label}` : ''} · {alias}</span>
+      <span class="sum"><Icon name="phone" size={13} /> <strong>{presetInfo.label}</strong> · 9:16 · {preset.size.replace('x', ' × ')}{tier ? ` · ${tier.label}` : ''} · <ModelIcon icon={model?.icon} label={alias} size={13} /> {alias}</span>
       <span class="acts"><button type="button" class="linkish under" onclick={() => (setOpen = !setOpen)} aria-expanded={setOpen} aria-controls="media-settings">{setOpen ? 'Hide options' : 'Options'}</button>
         <button type="button" class="linkish under" onclick={() => setPreset(false)}>Turn off</button></span>
     </div>
@@ -641,7 +643,7 @@
 <style>
   .cwrap { width: 100%; min-width: 0; }
   .composer { width: 100%; min-width: 0; display: grid; gap: 6px; }
-  .box { min-width: 0; grid-template-columns: minmax(0, 1fr); background: var(--composer-bg); border: 1px solid var(--border); border-radius: var(--radius-composer); padding: 10px 10px 8px 14px; display: grid; gap: 6px;
+  .box { position: relative; min-width: 0; grid-template-columns: minmax(0, 1fr); background: var(--composer-bg); border: 1px solid var(--border); border-radius: var(--radius-composer); padding: 10px 10px 8px 14px; display: grid; gap: 6px;
     box-shadow: var(--shadow-sm); transition: border-color var(--fast) var(--ease); }
   /* the field has no ring of its own; the whole box carries a 2px ring (border plus spread) while it has focus */
   .box:focus-within { border-color: var(--border-strong); box-shadow: var(--shadow-sm), 0 0 0 1px var(--border-strong); }
@@ -680,7 +682,7 @@
   .capnote span { min-width: 0; } .capnote:not(.soft) :global(svg) { color: var(--warn); }
   .under { text-decoration: underline; }
   .presetline { display: flex; align-items: center; justify-content: space-between; gap: 4px 12px; flex-wrap: wrap; margin: 0; padding: 0 4px; font-size: 12.5px; color: var(--fg-muted); }
-  .presetline strong { color: var(--fg); font-weight: 600; } .presetline .sum { display: block; min-width: 0; } .presetline .sum :global(svg) { vertical-align: -2px; margin-right: 3px; } .presetline .acts { display: inline-flex; gap: 12px; }
+  .presetline strong { color: var(--fg); font-weight: 600; } .presetline .sum { display: block; min-width: 0; } .presetline .sum :global(svg) { vertical-align: -2px; margin-right: 3px; } .presetline .sum :global(.mi) { vertical-align: -3px; } .presetline .acts { display: inline-flex; gap: 12px; }
   .chipb { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px; border-radius: 999px; font-size: 13px; color: var(--fg-muted); cursor: pointer; border: 1px solid var(--border); flex: none; }
   .chipb:hover:not(:disabled) { color: var(--fg); background: var(--hover); } .chipb.on { color: var(--fg); background: var(--m-ring-soft); border-color: var(--m-ring); }
   .chipb:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; } .chipb:disabled { cursor: default; opacity: 0.6; }

@@ -25,6 +25,7 @@ const CASES: Record<string, string> = {
   'cases-bom.md': '\uFEFF## Bommed\n\n**bold**\n',
   'cases-table.md': `# Wide\n\n| ${WIDE.join(' | ')} |\n| ${WIDE.map(() => '---').join(' | ')} |\n| ${WIDE.map((_, i) => `value ${i + 1}`).join(' | ')} |\n`,
   'cases-long.md': `# Long\n\n${LONG}\n`,
+  'cases-code.txt': Array.from({ length: 120 }, (_, i) => `line ${i + 1} ${'wide '.repeat(60)}`).join('\n'),
 };
 
 async function finished(person: Person) {
@@ -48,6 +49,19 @@ async function uploadCases(panel: Locator) {
   await expect(panel.getByRole('button', { name: /cases-plain\.md/ })).toBeVisible();
 }
 
+/** Back to the file list: the panel's Back button, then the list is shown again (the upload line is only in the list). */
+async function backToFiles(panel: Locator) {
+  await panel.getByTestId('panel-back').click();
+  await expect(panel.getByText('Uploads go to data/')).toBeVisible();
+}
+/** A finished run folds to its line (data-testid="activity"); its action groups are inside it, so open it first. */
+async function openRun(page: Page) {
+  const act = page.getByTestId('activity').first();
+  await expect(act).toHaveAttribute('aria-expanded', 'false');
+  await act.click();
+  await expect(act).toHaveAttribute('aria-expanded', 'true');
+}
+
 /** Tool rows: the group's summary line opens its list, and a row opens on its own line. */
 async function openActions(group: Locator) {
   const b = group.getByRole('button').first();
@@ -61,7 +75,8 @@ async function openRow(row: Locator) {
 /** Scrolling past the end of `box` does not move the page or any pane around it: the box reaches its end, and one more
  *  gesture over it leaves every ancestor's scroll position as it was. */
 async function expectContained(page: Page, box: Locator, axis: 'x' | 'y') {
-  await box.evaluate((e) => e.setAttribute('data-chain', '1'));
+  // only this box is marked, so the boxes around it (a file's own box, for a table) are checked too
+  await box.evaluate((e) => { document.querySelectorAll('[data-chain]').forEach((x) => x.removeAttribute('data-chain')); e.setAttribute('data-chain', '1'); });
   const scrollable = await box.evaluate((e, a) => (a === 'y' ? e.scrollHeight > e.clientHeight : e.scrollWidth > e.clientWidth), axis);
   expect(scrollable, `${axis} scroll in the box`).toBe(true);
   await box.hover();
@@ -82,6 +97,19 @@ async function expectContained(page: Page, box: Locator, axis: 'x' | 'y') {
   expect(await ancestors()).toEqual(before);
 }
 
+/** How far the bottom of `box` is below the bottom of the right panel's own box (0 or less: it ends inside it). */
+const belowPanel = (box: Locator) => box.evaluate((e) => e.getBoundingClientRect().bottom - e.closest('[data-testid="panel-body"]')!.getBoundingClientRect().bottom);
+
+/** A wide table scrolls inside its own box, all the way to its last column, and nothing around it scrolls sideways. */
+async function expectTableScrolls(page: Page, md: Locator) {
+  const table = md.locator('table').first();
+  const last = () => table.evaluate((t) => { const c = t.querySelector('tr')!.lastElementChild!.getBoundingClientRect(), b = t.getBoundingClientRect(); return c.right <= b.right + 1 && c.left >= b.left - 1; });
+  expect(await last(), 'the last column starts out of view').toBe(false);
+  expect(await md.evaluate((e) => e.scrollWidth <= e.clientWidth), 'the box around the table does not scroll sideways').toBe(true);
+  await expectContained(page, table, 'x');
+  expect(await last(), 'the last column can be scrolled into view').toBe(true);
+}
+
 test('files: headings, bold and italics render; whole-file fixes apply to whole files only; a long file scrolls in its own box', async ({ page, person }) => {
   const r = await finished(person);
   await openConversation(page, r.cid);
@@ -98,47 +126,97 @@ test('files: headings, bold and italics render; whole-file fixes apply to whole 
   await expect(panel.locator('.md b')).toHaveCount(0);
   await expect(panel.locator('.md')).toContainText('<b>raw</b> tag');
   await expect(panel.locator('.md')).not.toContainText('# Title');
-  await panel.getByRole('button', { name: 'Back to the files' }).click();
+  await backToFiles(panel);
 
   // a whole file inside one markdown fence is the document, not a code block
   await panel.getByRole('button', { name: /cases-fenced\.md/ }).click();
   await expect(panel.getByRole('heading', { name: 'Wrapped', level: 1 })).toBeVisible();
   await expect(panel.locator('.md strong', { hasText: 'bold' })).toBeVisible();
   await expect(panel.locator('.md pre')).toHaveCount(0);
-  await panel.getByRole('button', { name: 'Back to the files' }).click();
+  await backToFiles(panel);
 
   // a whole file indented by four spaces
   await panel.getByRole('button', { name: /cases-indented\.md/ }).click();
   await expect(panel.getByRole('heading', { name: 'Indented', level: 1 })).toBeVisible();
   await expect(panel.locator('.md pre')).toHaveCount(0);
-  await panel.getByRole('button', { name: 'Back to the files' }).click();
+  await backToFiles(panel);
 
   // literal \n text standing for line breaks
   await panel.getByRole('button', { name: /cases-literal\.md/ }).click();
   await expect(panel.getByRole('heading', { name: 'Literal', level: 1 })).toBeVisible();
   await expect(panel.locator('.md li')).toHaveCount(2);
   await expect(panel.locator('.md')).not.toContainText('\\n');
-  await panel.getByRole('button', { name: 'Back to the files' }).click();
+  await backToFiles(panel);
 
   // a byte order mark at the start
   await panel.getByRole('button', { name: /cases-bom\.md/ }).click();
   await expect(panel.getByRole('heading', { name: 'Bommed', level: 2 })).toBeVisible();
   await expect(panel.locator('.md strong', { hasText: 'bold' })).toBeVisible();
-  await panel.getByRole('button', { name: 'Back to the files' }).click();
+  await backToFiles(panel);
 
   // a wide table scrolls inside the file's box; the page does not move sideways
   await panel.getByRole('button', { name: /cases-table\.md/ }).click();
   await expect(panel.locator('.md table')).toBeVisible();
-  expect(await panel.locator('.md').evaluate((e) => e.scrollWidth > e.clientWidth)).toBe(true);
+  await expectTableScrolls(page, panel.locator('.md').first());
   await noOverflow(page);
-  await panel.getByRole('button', { name: 'Back to the files' }).click();
+  await backToFiles(panel);
 
   // a long file: the box scrolls, and scrolling past its end does not move the page
   await panel.getByRole('button', { name: /cases-long\.md/ }).click();
   await expect(panel.getByRole('heading', { name: 'Long', level: 1 })).toBeVisible();
   await expectContained(page, panel.locator('.md').first(), 'y');
+  await expect(panel.getByRole('link', { name: 'Download cases-long.md' }), 'Download is still in view at the end of the file').toBeInViewport({ ratio: 0.9 });
   await noOverflow(page);
   await shot(page, 'markdown-files-1440');
+  await backToFiles(panel);
+
+  // a long file with wide lines: its box ends inside the panel, so its sideways scrollbar is always in view
+  await panel.getByRole('button', { name: /cases-code\.txt/ }).click();
+  const code = panel.getByRole('region', { name: /^Contents of .*cases-code\.txt$/ });
+  await expect(code).toContainText('line 120');
+  expect(await code.evaluate((e) => e.scrollWidth > e.clientWidth), 'the lines are wider than the box').toBe(true);
+  expect(await belowPanel(code), 'the box ends inside the panel').toBeLessThanOrEqual(1);
+  await expectContained(page, code, 'y');
+  expect(await belowPanel(code), 'the box still ends inside the panel').toBeLessThanOrEqual(1);
+});
+
+test('project page: a long list and a long file can be read to the end in the Files box, and Files goes back to the list', async ({ page, person }) => {
+  const p = await person.profile('Market research', { mode: 'auto' });
+  const j = await person.project(p.id, 'Heat pumps 2026');
+  await person.finishedRun({ pid: p.id, prj: j.id, text: TOPIC, mode: 'auto' });
+  await page.goto(`/work/p/${j.id}`);
+  const box = page.locator('#files .filesbox');
+  await expect(box.getByRole('tree', { name: 'Workspace files' })).toBeVisible();
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'w2-prj-'));
+  const names = [...Array.from({ length: 24 }, (_, i) => `a-${String(i + 1).padStart(2, '0')}.txt`), 'z-long.md'];
+  await box.getByLabel('Files to upload').setInputFiles(names.map((n) => {
+    const f = path.join(dir, n);
+    writeFileSync(f, n === 'z-long.md' ? CASES['cases-long.md'] : `${n}\n`);
+    return f;
+  }));
+  const last = box.getByRole('button', { name: /z-long\.md/ });
+  await expect(last).toBeVisible();
+  expect(await box.evaluate((e) => e.querySelector('.tb')!.getBoundingClientRect().width >= e.clientWidth - 1), 'the list is as wide as its box').toBe(true);
+
+  // the list: its last file can be scrolled into view
+  await expect(last, 'the last file starts out of view').not.toBeInViewport();
+  await expectContained(page, box, 'y');
+  await expect(last).toBeInViewport({ ratio: 0.9 });
+
+  // the file: it scrolls to its end, and its buttons stay in view
+  await last.click();
+  await expect(box.getByRole('heading', { name: 'Long', level: 1 })).toBeVisible();
+  await expectContained(page, box.locator('.md').first(), 'y');
+  await expect(box.getByText('bold 120')).toBeInViewport({ ratio: 0.9 });
+  await expect(box.getByRole('link', { name: 'Download z-long.md' })).toBeInViewport({ ratio: 0.9 });
+  await shot(page, 'markdown-project-file-1440');
+
+  // Files goes back to the list, at the file that was open
+  await box.getByRole('button', { name: 'Back to the files' }).click();
+  await expect(last).toBeFocused();
+  await expect(last).toBeInViewport({ ratio: 0.9 });
+  await expect(box.getByRole('button', { name: 'Back to the files' })).toHaveCount(0);
+  await noOverflow(page);
 });
 
 test('artifacts: a rendered report has real headings and no raw marks', async ({ page, person }) => {
@@ -151,14 +229,19 @@ test('artifacts: a rendered report has real headings and no raw marks', async ({
   const preview = panel.getByTestId('artifact-preview');
   await expect(preview.getByRole('heading', { name: 'Method' })).toBeVisible();
   await expect(preview).not.toContainText('## Method');
+  // an open artifact fills the panel and scrolls in its own box, so its buttons stay in view
+  expect(Math.abs(await belowPanel(preview)), 'the preview reaches the bottom of the panel').toBeLessThanOrEqual(1);
+  expect(await preview.evaluate((e) => getComputedStyle(e).overflowY), 'the preview is the box that scrolls').toBe('auto');
+  await expect(panel.getByRole('link', { name: /^Download / })).toBeInViewport({ ratio: 0.9 });
   await shot(page, 'markdown-artifacts-1440');
 });
 
 test('tool rows: a Markdown file an agent wrote renders as a document; CSV, HTML and commands stay plain text', async ({ page, person }) => {
   const r = await finished(person);
   await openConversation(page, r.cid);
-  // the lead's action group that holds the command; its write_file calls are the three files of the run
-  const group = page.locator('[data-testid="actions"]:has([data-tool="run_command"])').first();
+  await openRun(page);
+  // the orchestrator's thinking comes between its steps, so its three files and its command are in separate action groups
+  const group = page.locator('[data-testid="actions"]:has([data-tool="write_file"])').first();
   await openActions(group);
   const writes = group.locator('.tr[data-tool="write_file"]');
   await expect(writes).toHaveCount(3);
@@ -185,7 +268,9 @@ test('tool rows: a Markdown file an agent wrote renders as a document; CSV, HTML
   await expect(html.locator('dd pre')).toContainText('<!doctype html>');
 
   // the command stays terminal output
-  const cmd = group.locator('.tr[data-tool="run_command"]');
+  const cmdGroup = page.locator('[data-testid="actions"]:has([data-tool="run_command"])').first();
+  await openActions(cmdGroup);
+  const cmd = cmdGroup.locator('.tr[data-tool="run_command"]');
   await openRow(cmd);
   await expect(cmd.locator('pre.term')).toBeVisible();
   await expect(cmd.locator('.md')).toHaveCount(0);
@@ -210,24 +295,66 @@ test('agent chat: the researcher\'s notes.md write renders as a document', async
   await expect(note.locator('.md')).not.toContainText('# Competitors');
 });
 
-// The read case needs data the scripted runs do not have yet: the researcher's script (backend/tests/work2_webscript.py, web_sub,
-// the "beta" branch) must call read_file on notes/competitors.md after its write_file, and that note must contain **bold** text
-// and a raw <b>tag</b> line. Until then this test does not run and is not reported as covered.
-test.fixme('agent chat: a Markdown file an agent read renders as a document, with bold and raw HTML kept as text', async ({ page, person }) => {
-  const r = await finished(person);
+// The [[markdown]] run (backend/tests/work2_webscript.py, markdown_lead): the lead writes notes/research-notes.md, reads it back
+// with read_file and edits one line with edit_file. No scripted run shows a diff: no tool of the work engine makes one.
+const MD_GROUP = '[data-testid="actions"]:has([data-tool="read_file"])';
+async function markdownRun(person: Person) {
+  const p = await person.profile('Markdown check', { mode: 'auto' });
+  const j = await person.project(p.id, 'Notes');
+  return person.finishedRun({ pid: p.id, prj: j.id, text: '[[markdown]] Write the research notes and read them back.', mode: 'auto' });
+}
+
+test('tool rows: a file the agent reads shows its header as text and its lines as a document; the edit stays plain', async ({ page, person }) => {
+  const r = await markdownRun(person);
   await openConversation(page, r.cid);
-  const panel = page.getByTestId('right-panel');
-  await openTab(panel, 'Agents');
-  await panel.getByRole('button', { name: /Research: competitors/ }).click();
-  const detail = page.getByTestId('agent-detail');
-  const group = detail.locator('[data-testid="actions"]:has([data-tool="read_file"])').first();
+  await openRun(page);
+  const group = page.locator(MD_GROUP).first();
   await openActions(group);
   const read = group.locator('.tr[data-tool="read_file"]');
   await openRow(read);
-  await expect(read.locator('.md strong', { hasText: 'Beta Insights' })).toBeVisible();
-  await expect(read.locator('.md').getByRole('heading', { name: 'Competitors', level: 1 })).toBeVisible();
-  await expect(read.locator('.md')).toContainText('<b>raw</b>');
-  await expect(read.locator('.md b')).toHaveCount(0);
+  await expect(read.getByText(/^notes\/research-notes\.md \(lines 1-\d+ of \d+, \d+ bytes\)$/)).toBeVisible();
+  const md = read.locator('.md');
+  await expect(md.getByRole('heading', { name: 'Research notes', level: 1 })).toBeVisible();
+  await expect(md.locator('strong', { hasText: 'Key figures' })).toBeVisible();
+  await expect(md.locator('li')).toHaveCount(3);
+  await expect(md.locator('table')).toBeVisible();
+  await expect(md).toContainText('<span class="raw">Raw HTML written by a model stays text</span>');
+  await expect(md.locator('span.raw')).toHaveCount(0);
+  await expect(md).not.toContainText('# Research notes');
+  const editGroup = page.locator('[data-testid="actions"]:has([data-tool="edit_file"])').first();
+  await openActions(editGroup);
+  const edit = editGroup.locator('.tr[data-tool="edit_file"]');
+  await openRow(edit);
+  await expect(edit.locator('dd pre', { hasText: 'Review state: draft' })).toBeVisible();
+  await expect(edit.locator('.md')).toHaveCount(0);
+  await shot(page, 'markdown-toolrow-read-1440');
+});
+
+test('titles: Markdown marks are not shown in the Work sidebar or the header; the rename box keeps the saved title', async ({ page, person }) => {
+  const p = await person.profile('Title check', { mode: 'auto' });
+  const saved = '**Bold** plan for `Q3` #123';
+  const c = await person.conversation(p.id, saved);
+  await page.goto(`/work/c/${c.id}`);
+  const row = page.locator(`a.ci[data-id="${c.id}"]`);
+  await expect(row.locator('.tt')).toHaveText('Bold plan for Q3 #123');
+  await expect(row).toHaveAttribute('title', 'Bold plan for Q3 #123');
+  await expect(page.getByRole('button', { name: 'Actions for Bold plan for Q3 #123' })).toBeVisible();
+  await expect(page.getByRole('banner')).toContainText('Bold plan for Q3 #123');
+  await expect(page.getByRole('banner')).not.toContainText('**');
+  await page.getByRole('button', { name: 'Actions for Bold plan for Q3 #123' }).click();
+  await page.getByRole('menuitem', { name: 'Rename' }).click();
+  await expect(page.getByLabel('Conversation name')).toHaveValue(saved);
+  await page.keyboard.press('Escape');
+});
+
+test('titles: a Chat conversation shows its words in the Chat sidebar and the tab', async ({ page, person }) => {
+  const created = await person.api.post('/api/chat/conversations', {});
+  await person.api.patch(`/api/chat/conversations/${created.id}`, { title: '*Chat* title with `code`' });
+  await page.goto(`/chat/${created.id}`);
+  const row = page.locator(`a.ci[data-id="${created.id}"]`);
+  await expect(row.locator('.tt')).toHaveText('Chat title with code');
+  await expect(row).toHaveAttribute('title', 'Chat title with code');
+  await expect(page).toHaveTitle(/^Chat title with code/);
 });
 
 test('memory: a saved memory shows as Markdown, and its edit box keeps the plain text', async ({ page, person }) => {
@@ -266,11 +393,11 @@ test.describe('phone width', () => {
     await panel.getByRole('button', { name: /cases-plain\.md/ }).click();
     await expect(panel.getByRole('heading', { name: 'Title', level: 1 })).toBeVisible();
     await expect(panel.locator('.md strong', { hasText: 'bold' })).toBeVisible();
-    await panel.getByRole('button', { name: 'Back to the files' }).click();
+    await backToFiles(panel);
     await panel.getByRole('button', { name: /cases-table\.md/ }).click();
     await expect(panel.locator('.md table')).toBeVisible();
     await noOverflow(page);
-    await expectContained(page, panel.locator('.md').first(), 'x');
+    await expectTableScrolls(page, panel.locator('.md').first());
     await shot(page, 'markdown-files-390');
   });
 
@@ -292,6 +419,7 @@ test.describe('phone width', () => {
     const p = await person.profile('Memory phone');
     await person.api.post(`${W}/profiles/${p.id}/memories`, { text: `**Price:**12 EUR\n\n| ${WIDE.join(' | ')} |\n| ${WIDE.map(() => '---').join(' | ')} |`, kind: 'fact' });
     await page.goto('/work');
+    await page.getByRole('button', { name: 'Show conversations' }).click();
     await page.getByTestId('profile-switcher').click();
     await page.getByRole('menuitem', { name: 'Profile settings' }).click();
     const item = page.locator('#memory [data-testid="memory"]', { hasText: 'Price:' });
@@ -299,5 +427,26 @@ test.describe('phone width', () => {
     await noOverflow(page);
     await expectContained(page, item.locator('.mtext'), 'x');
     await shot(page, 'markdown-memory-390');
+  });
+});
+
+test.describe('phone width: tool rows', () => {
+  test.use(mobile);
+
+  test('a long file the agent reads scrolls inside its own box, its table inside that box, and the page does not move', async ({ page, person }) => {
+    const r = await markdownRun(person);
+    await openConversation(page, r.cid);
+    await openRun(page);
+    const group = page.locator(MD_GROUP).first();
+    await openActions(group);
+    const read = group.locator('.tr[data-tool="read_file"]');
+    await openRow(read);
+    const md = read.locator('.md');
+    await expect(md.locator('table')).toBeVisible();
+    await noOverflow(page);
+    await expectContained(page, md, 'y');
+    await expectTableScrolls(page, md);
+    await noOverflow(page);
+    await shot(page, 'markdown-toolrow-390');
   });
 });

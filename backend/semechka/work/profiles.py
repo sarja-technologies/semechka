@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from sqlalchemy import delete, func, literal_column, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
+from ..mdtext import auto_title
 from ..models import uid
 from ..models_tenancy import OrgMember
 from .gate import WorkError
@@ -848,7 +849,7 @@ def append_message(st, s, conv: WorkConversation, *, role: str, text: str, run_i
         return old
     conv.last_active_at = conv.updated_at = time.time()
     if role == "user" and not dec_org(st, conv.org_id, conv.title_enc):
-        conv.title_enc = enc_org(st, conv.org_id, " ".join((text or "").split())[:60])
+        conv.title_enc = enc_org(st, conv.org_id, auto_title(text, None, 60))
     s.flush()
     return msg
 

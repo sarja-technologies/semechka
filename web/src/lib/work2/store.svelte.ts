@@ -5,7 +5,8 @@
 import { app } from '../session.svelte';
 import { gate, loadGate } from './gate.svelte';
 import * as W from './client';
-import { MODE_ORDER, type Conversation, type Mode, type ModelRec, type Profile, type Project, type RunRec } from './types';
+import { nameMany, nameOne } from './modelname';
+import { MODE_ORDER, type Conversation, type Mode, type ModelLogo, type ModelRec, type Profile, type Project, type RunRec } from './types';
 
 export { gate };
 
@@ -35,8 +36,32 @@ function write(k: string, v: unknown) { try { localStorage.setItem(k, JSON.strin
 export async function loadModels() {
   try { w2.models = await W.models(); w2.modelsError = ''; } catch (e) { w2.modelsError = W.errMsg(e); }
 }
-export const modelOf = (id: string | null | undefined) => (id ? w2.models.find((m) => m.id === id) ?? null : null);
-export const modelLabel = (id: string | null | undefined, fallback = '') => modelOf(id)?.label ?? (id ? fallback || id : fallback);
+/** The identifier of a model (its base ID, without a context size): the one a person can tell models apart by. */
+export const idOf = (m: ModelRec) => m.base || m.label;
+/** The model an ID names: its own catalogue ID, else its base identifier (the standard preset first). An empty or unknown ID
+ * names no model. Names and logos both use this lookup, so a model's logo and name always belong together. */
+export function findModel(id: string | null | undefined): ModelRec | null {
+  if (!id) return null;
+  return w2.models.find((m) => m.id === id) ?? w2.models.find((m) => !m.context_profile && idOf(m) === id)
+    ?? w2.models.find((m) => idOf(m) === id) ?? null;
+}
+export const modelOf = (id: string | null | undefined) => findModel(id);
+/** The logo of the model an ID names, or null (no logo, unknown or empty ID). For "Automatic", pass the model a run will really
+ * use (the resolved setting's model id): the store does not know the automatic pick by itself. */
+export const modelIcon = (id: string | null | undefined): ModelLogo | null => findModel(id)?.icon ?? null;
+/** The name a model has everywhere in Work (see modelname.ts): its catalogue name when that names it, with its identifier when
+ * it does not. Context sizes of one model share the standard preset's name. Names are checked across the whole catalogue. */
+export function modelDisplay(m: ModelRec): string {
+  const std = w2.models.filter((x) => !x.context_profile);
+  const names = nameMany(std.map((x) => ({ alias: x.label, id: idOf(x) })));
+  const own = m.context_profile ? (std.find((x) => baseKey(x) === baseKey(m)) ?? m) : m;
+  const k = std.indexOf(own);
+  return k >= 0 ? names[k] : nameOne(own.label, idOf(own));
+}
+export const modelLabel = (id: string | null | undefined, fallback = '') => {
+  const m = modelOf(id);
+  return m ? modelDisplay(m) : id ? fallback || id : fallback;
+};
 
 export async function loadProfiles() {
   try {
@@ -84,7 +109,8 @@ export async function ensureWork() {
   await loadGate(app.me);
   if (!gate.enabled) return;
   const who = uid();
-  if (readyFor === who && w2.profilesLoaded) return;
+  // a failed profile load is loaded again when asked (Try again), not taken as done
+  if (readyFor === who && w2.profilesLoaded && !w2.profilesError) return;
   readyFor = who;
   await Promise.all([loadModels(), loadProfiles()]);
   await Promise.all([loadTree(), loadActive()]);
@@ -137,11 +163,14 @@ export function toggleOpen(id: string, on?: boolean) {
 
 // ---- permission modes (the most specific choice wins; only the administrator limits it) -----------------------------------------------------
 
-export const MODE_LABEL: Record<Mode, string> = { ask: 'Ask', auto: 'Automatic', full: 'Skip permissions' };
+// The permission names and hints say what policy.py really does, never more than that. "auto" asks for the delete tool, memory
+// and the calls its risk rules catch, so a plain `rm` in a command runs without asking. "full" asks only for the "external"
+// effect, which no tool has, so it never asks: its hint must not say that anything is still asked about.
+export const MODE_LABEL: Record<Mode, string> = { ask: 'Ask', auto: 'Auto, asks when risky', full: 'Skip permissions' };
 export const MODE_HINT: Record<Mode, string> = {
   ask: 'Asks before it writes files, runs commands or uses the browser.',
-  auto: 'Writes files and runs commands in the workspace on its own; asks for anything risky.',
-  full: 'Never stops to ask: writes and deletes files, runs commands, installs packages and uses the browser.'
+  auto: 'Writes files, runs commands and uses the browser on its own. Its commands can delete files without asking. Asks before using the delete tool, saving memory or doing something Semechka marks as risky.',
+  full: 'Never stops to ask, even for risky actions: writes and deletes files, runs commands, installs packages and uses the browser.'
 };
 
 /** The most permissive mode the administrator allows this person (status.modes), Ask when nothing is reported. */
@@ -178,7 +207,7 @@ export function fitReasoning(choice: string | null | undefined, levels: string[]
 /** Context sizes of one model share this key. */
 export const baseKey = (m: ModelRec) => `${m.backend_id ?? ''}:${m.base ?? m.id}`;
 /** The model's name without its context size: the standard preset's name when this person can see it. */
-export const baseLabel = (m: ModelRec) => (m.context_profile ? w2.models.find((x) => baseKey(x) === baseKey(m) && !x.context_profile)?.label ?? m.base ?? m.label : m.label);
+export const baseLabel = (m: ModelRec) => modelDisplay(m);
 
 export const ROLE_LABEL: Record<string, string> = { orchestrator: 'Orchestrator', subagent: 'Agents it starts', research: 'Research', coding: 'Coding', review: 'Review' };
 

@@ -39,7 +39,8 @@
 <svelte:window onpointerdown={outside} />
 <span class="ws">
   <button type="button" class="trig" class:off={mode === 'off'} bind:this={btn} {disabled} aria-haspopup="menu" aria-expanded={open}
-    aria-label={`Web search: ${cur.label}`} title={`Web search: ${cur.label}. ${cur.note}.`} onclick={() => (open ? hide() : show())} data-testid="web-search">
+    aria-label={`Web search: ${cur.label}`} title={`Web search: ${cur.label}. ${cur.note}.`} onclick={() => (open ? hide() : show())}
+    onkeydown={(e) => { if (open && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); hide(); } }} data-testid="web-search">
     <Icon name="globe" size={15} /><span class="pre">Web search:</span><span class="val">{cur.label}</span>
   </button>
   {#if open}
@@ -63,6 +64,9 @@
   .trig:hover:not(:disabled), .trig[aria-expanded='true'] { color: var(--fg); background: var(--hover); }
   .trig:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .trig:disabled { cursor: default; opacity: 0.6; }
+  /* on (Auto or On) is the blue of every switch that is on; off is neutral and says so in its name */
+  .trig:not(.off) { border-color: var(--info); }
+  .trig:not(.off) .val { color: var(--info); font-weight: 600; }
   .val { color: var(--fg); font-weight: 500; } .off .val { color: var(--fg-muted); font-weight: 400; }
   .pop { position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 40; width: 300px; max-width: calc(100vw - 32px); padding: 4px; display: grid;
     background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-menu); box-shadow: var(--shadow); }
@@ -71,6 +75,7 @@
   .pop button:hover, .pop button:focus-visible { background: var(--hover); } .pop button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .ck { display: grid; place-items: center; height: 20px; color: var(--fg); }
   .tx { display: grid; gap: 1px; min-width: 0; } .lb { font-size: 14px; font-weight: 500; } .nt { font-size: 12.5px; color: var(--fg-muted); line-height: 1.4; }
-  @media (max-width: 719px) { .pre { display: none; } .trig { padding: 0 8px; } }
+  /* a narrow box: the list opens above the whole message box (anchored to the box, not to the button, which sits near the right of the bar at 390 px) */
+  @media (max-width: 719px) { .pre { display: none; } .trig { padding: 0 8px; } .ws { position: static; } .pop { left: 8px; right: 8px; bottom: calc(100% + 6px); width: auto; max-width: none; } }
   @media (pointer: coarse) { .trig { height: 40px; } .pop button { min-height: 44px; } }
 </style>

@@ -30,7 +30,7 @@ for (const s of SIZES) for (const scheme of SCHEMES) {
       seeded.catch(() => { /* awaited below, where a failure fails the test */ });
       const panel = page.getByTestId('right-panel');
       const sheetOpen = async () => { if (s.phone && !(await panel.isVisible())) await page.getByTestId('panel-toggle').click(); };
-      const sheetClose = async () => { if (s.phone && (await panel.isVisible())) await panel.getByRole('button', { name: 'Close the panel' }).click(); };
+      const sheetClose = async () => { if (s.phone && (await panel.isVisible())) await panel.getByTestId('panel-to-chat').click(); };
 
       // the empty state of a new conversation in the project: its name and brief above the composer
       await page.goto(`/work?project=${j.id}`);
@@ -67,7 +67,7 @@ for (const s of SIZES) for (const scheme of SCHEMES) {
       // the finished report with its sources
       await expect(page.locator('.answer table')).toBeVisible({ timeout: 60_000 });
       await page.locator('.answer a.cite').first().click();
-      await expect(panel.getByRole('tab', { name: 'Sources' })).toHaveAttribute('aria-selected', 'true');
+      await expect(panel.getByRole('heading', { name: 'Sources', exact: true, level: 2 })).toBeVisible();
       await shot(page, `report-sources-${tag}`); await noOverflow(page);
       await sheetClose();
       if (s.phone) { await page.locator('.answer').first().scrollIntoViewIfNeeded(); await shot(page, `report-${tag}`); }
@@ -78,6 +78,7 @@ for (const s of SIZES) for (const scheme of SCHEMES) {
       await expect(page.locator('.answer table')).toBeVisible();
       await sheetOpen();
       if (!(await panel.isVisible())) await page.getByTestId('panel-toggle').click();
+      await shot(page, `list-${tag}`); await noOverflow(page);
       await openTab(panel, 'Terminal');
       await expect(panel.getByTestId('exec').first().locator('pre.term')).toContainText('python ran chart.py');
       const cmd = panel.getByLabel('Command to run in the workspace');
@@ -91,13 +92,17 @@ for (const s of SIZES) for (const scheme of SCHEMES) {
       await panel.getByRole('button', { name: /market\.csv/ }).click();
       await expect(panel.getByRole('columnheader', { name: 'segment' })).toBeVisible();
       await shot(page, `files-${tag}`); await noOverflow(page);
-      await panel.getByRole('button', { name: 'Back to the files' }).click();
+      await panel.getByTestId('panel-back').click();
+      await expect(panel.getByRole('tree', { name: 'Workspace files' })).toBeVisible();
+      await expect(panel.getByRole('button', { name: /market\.csv/ })).toBeVisible();
 
       await openTab(panel, 'Artifacts');
       await panel.getByRole('button', { name: /Market by segment, 2026/ }).click();
       await expect(page.frameLocator('iframe[title^="Preview of"]').getByRole('heading', { name: /market by segment/ })).toBeVisible();
       await shot(page, `artifact-${tag}`); await noOverflow(page);
-      await panel.getByRole('button', { name: 'Back to the artifacts' }).click();
+      await panel.getByTestId('panel-back').click();
+      await expect(panel.locator('ul.list')).toBeVisible();
+      await expect(panel.getByRole('button', { name: /Market by segment, 2026/ })).toBeVisible();
       await panel.getByRole('button', { name: /European heat pumps 2026/ }).click();
       await expect(panel.getByTestId('artifact-preview').getByRole('heading', { name: 'Method' })).toBeVisible();
       await shot(page, `artifact-report-${tag}`);

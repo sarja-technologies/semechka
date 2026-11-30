@@ -34,6 +34,7 @@ from ..adapters import AdapterError, yaob
 from ..backends_svc import adapter_for
 from ..deps import Ctx, abegin_write, current
 from ..media_models import MediaJob
+from ..mdtext import auto_title, plain_title
 from ..models import (
     Backend,
     Conversation,
@@ -181,7 +182,7 @@ def list_conversations(ctx: Ctx = Depends(current), q: str | None = None, archiv
         # Titles and message text are encrypted at rest, so search decrypts in process (bounded to 500 titles).
         hits = []
         for c, row in zip(rows, out):
-            if ql in row["title"].lower():
+            if ql in row["title"].lower() or ql in plain_title(row["title"]).lower():
                 hits.append(row)
                 continue
             for m in ctx.s.execute(select(Message).where(Message.conversation_id == c.id).limit(200)).scalars():
@@ -940,7 +941,7 @@ def _new_user_message(ctx: Ctx, c: Conversation, parent: str | None, content: st
     ctx.s.add(um)
     ctx.s.flush()
     if parent is None:
-        c.title_enc = ctx.st.vault.encrypt(" ".join(content.split()[:7])[:80] or "Conversation", "title")
+        c.title_enc = ctx.st.vault.encrypt(auto_title(content, 7, 80, "Conversation"), "title")
     return um
 
 

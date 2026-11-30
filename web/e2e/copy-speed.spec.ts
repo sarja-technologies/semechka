@@ -1,16 +1,15 @@
-// Copy buttons and tokens per second under replies, in Chat (checked here) and Work (checked after the handoff steps in
-// scratchpad/handoff/copy-speed.md are connected). NOT RUN yet: written on a machine that must not run browser tests.
-// The Chat parts use the fake-model fixtures of web/e2e (their `as` fixture), so this file needs a config whose testDir
-// reaches both folders; the Work parts need the work2 real backend (playwright.work2-real.config.ts).
+// Copy buttons and tokens per second under replies, and scrolling, in Chat. They use Chat's fixtures and fake model, so they
+// run with Chat's own config. Work's Copy and speed checks are in e2e_work2 (artifact-link, look-10, run).
 import type { Page } from '@playwright/test';
-import { test, expect } from '../e2e/support/fixtures';
-import { shot } from '../e2e/support/shots';
+import { test, expect } from './support/fixtures';
+import { shot } from './support/shots';
 
 const send = async (page: Page, text: string) => {
   await page.getByLabel('Message', { exact: true }).fill(text);
   await page.getByRole('button', { name: /^Send/ }).click();
 };
-const lastReply = (page: Page) => page.locator('article.msg.assistant').last();
+// a finished reply: one still being written has no data-role, and no speed yet
+const lastReply = (page: Page) => page.locator('article.msg.assistant[data-role="assistant"]').last();
 const copyBtn = (scope: import('@playwright/test').Locator) => scope.getByRole('button', { name: /^Copy (message|reply)$/ });
 const tps = (scope: import('@playwright/test').Locator) => scope.getByTestId('tok-per-s');
 
@@ -23,9 +22,9 @@ for (const [name, width] of [['1440', 1440], ['390', 390]] as const) {
   test.describe(`copy and speed in Chat at ${name}`, () => {
     test.use({ viewport: { width, height: name === '1440' ? 900 : 844 }, hasTouch: name === '390' });
 
-    test('a sent message and a reply each have a Copy button that copies the exact text', async ({ as, context }) => {
-      await context.grantPermissions(['clipboard-read', 'clipboard-write']);
-      const page = await as('member');
+    test('a sent message and a reply each have a Copy button that copies the exact text', async ({ as }) => {
+      const page = await as('member');   // its own browser context: the clipboard is allowed there
+      await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
       await page.goto('/chat');
       const text = 'Copy me exactly: **bold** and `code`';
       await send(page, text);
@@ -63,17 +62,44 @@ for (const [name, width] of [['1440', 1440], ['390', 390]] as const) {
       expect(await page.evaluate(() => window.scrollY)).toBe(before);
     });
 
-    test('a reply shows its speed only when the server measured one, and it stays after a reload', async ({ as }) => {
+    test('a reply shows the speed its model measured, and it stays after a reload; a sent message has none', async ({ as }) => {
       const page = await as('member');
       await page.goto('/chat');
       await send(page, 'speed check');
       await expect(lastReply(page)).toContainText('Hello from the fake model');
       const sentUser = page.locator('article.msg.user').last();
       await expect(tps(sentUser)).toHaveCount(0);       // a message the person sent has no speed
-      const shown = await tps(lastReply(page)).count();
-      if (shown) await expect(tps(lastReply(page))).toHaveText(/^\d+(\.\d)? tok\/s$/);
+      // the fake model reports 123.4 tokens per second (backend/tests/fakebackend.py)
+      await expect(tps(lastReply(page)).locator('[aria-hidden="true"]')).toHaveText('123.4 tok/s');
+      await expect(page).toHaveURL(/\/chat\/[\w-]+$/);
       await page.reload();
-      expect(await tps(page.locator('article.msg.assistant').last()).count()).toBe(shown);
+      await expect(lastReply(page)).toContainText('Hello from the fake model');
+      await expect(tps(lastReply(page)).locator('[aria-hidden="true"]')).toHaveText('123.4 tok/s');
+    });
+
+    test('a saved reply shows exactly the speed the server sent, and none when it sent none', async ({ as }) => {
+      const page = await as('member');
+      await page.goto('/chat');
+      await send(page, 'exact speed check');
+      await expect(lastReply(page)).toContainText('Hello from the fake model');
+      await expect(page).toHaveURL(/\/chat\/[\w-]+$/);
+      // the real response, with only the speed changed
+      let speed: number | null = 42.5, changed = 0;
+      await page.route(/\/api\/chat\/conversations\/[^/]+\/thread(\?.*)?$/, async (route) => {
+        const res = await route.fetch();
+        const j = await res.json();
+        for (const m of j.messages) if (m.role === 'assistant') { m.tps = speed; changed++; }
+        await route.fulfill({ response: res, json: j });
+      });
+      await page.reload();
+      await expect(tps(lastReply(page)).locator('[aria-hidden="true"]')).toHaveText('42.5 tok/s');
+      const withSpeed = changed;
+      expect(withSpeed, 'the speed was put into the response').toBeGreaterThan(0);
+      speed = null;
+      await page.reload();
+      await expect(lastReply(page)).toContainText('Hello from the fake model');
+      await expect(tps(lastReply(page))).toHaveCount(0);
+      expect(changed, 'the speed was taken out of the response').toBeGreaterThan(withSpeed);
     });
   });
 }
@@ -94,9 +120,4 @@ test.describe('chat scrolling', () => {
     await expect(page.getByRole('button', { name: 'Jump to the latest message' })).toHaveCount(0);
     expect(await gap()).toBeLessThanOrEqual(4);
   });
-});
-
-// Work checks: enabled once the handoff steps are connected and the work2 real backend runs.
-test.describe('copy and speed in Work', () => {
-  test.skip('Work Copy buttons and speeds are checked after the handoff steps are connected', () => {});
 });

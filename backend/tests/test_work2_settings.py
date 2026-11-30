@@ -1,7 +1,9 @@
 """The model and reasoning shown on the Work composer (GET /models/auto) match what a run really chooses: the same
 runs.choose_model a run calls, on the fake llama.cpp router with models that can be used (the wapp fixture). Reading changes
 nothing: no model is loaded, no choice is saved."""
-from semechka.work import deps2, runs
+from semechka import catalog_svc
+from semechka.models import Model
+from semechka.work import deps2, modelcaps, runs
 from semechka.work import settings as wsettings
 from semechka.work.models import WorkConversation
 
@@ -97,3 +99,48 @@ def test_reasoning_is_the_run_chain_fitted_to_the_model_and_its_measured_default
     # the conversation's own "model's own setting" stops the chain at the conversation
     r = setting(wapp, prof["id"], reasoning="default")
     assert r["setting"]["reasoning"] == {"value": None, "from": "conversation", "levels": levels, "default": r["setting"]["reasoning"]["default"]}
+
+
+def chat_icon(st, m) -> dict | None:
+    """The icon Chat sends for a model (routers/catalog.py: profile_of's icon), with empty fields left out; None when none."""
+    with st.db.session() as s:
+        icons, logos = modelcaps._icon_settings(st, s)
+        raw = catalog_svc.profile_of(s.get(Model, m), icons, logos).get("icon") or {}
+    out = {k: v for k, v in raw.items() if v not in (None, "", False)}
+    return out or None
+
+
+def test_work_shows_the_same_logo_as_chat_and_null_when_there_is_none(wapp, st):
+    enable_work(wapp)
+    body = wapp.get(f"{BASE}/models").json()
+    items = body if isinstance(body, list) else body["models"]
+    assert items
+    for item in items:
+        assert "icon" in item
+        assert item["icon"] == chat_icon(st, item["id"]), item["id"]
+        assert item["icon"] is None or set(item["icon"]) <= {"asset", "logo", "mask", "dark", "mark", "tone"}, item["id"]
+
+
+def test_automatic_and_unknown_models_resolve_a_logo_the_same_way(wapp, st):
+    enable_work(wapp)
+    prof = wapp.post(f"{BASE}/profiles", json={"name": "Logo check"}).json()["id"]
+    auto = setting(wapp, prof)["setting"]["model"]
+    assert auto is not None and "icon" in auto
+    assert auto["icon"] == chat_icon(st, auto["id"])
+    r = wapp.get(f"{BASE}/models/auto", params={"profile_id": prof, "model": "m_no_such_model"})
+    assert r.status_code == 200, r.text
+    assert r.json()["setting"]["model"]["icon"] == auto["icon"]
+
+
+def test_an_unreadable_catalogue_still_lists_the_models_with_no_logo(wapp, monkeypatch):
+    enable_work(wapp)
+
+    def boom(*_a, **_k):
+        raise ValueError("unreadable catalogue row")
+
+    monkeypatch.setattr(catalog_svc, "profile_of", boom)
+    r = wapp.get(f"{BASE}/models")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    items = body if isinstance(body, list) else body["models"]
+    assert items and all(m.get("icon") is None for m in items)

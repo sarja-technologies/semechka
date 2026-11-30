@@ -162,6 +162,13 @@
   .tab:hover { background: var(--hover); color: var(--fg); }
   .tab.on { background: var(--selected); color: var(--fg); }
   .tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  /* 900px and up: the name, the tabs and the account buttons keep their width; the title takes what is left and a long name ends in an ellipsis past 260px. */
+  @media (min-width: 900px) {
+    .brand { flex: none; max-width: 260px; } .brand img { flex: none; }
+    .brand .bn { min-width: 0; }
+    .sbt, .tabs, .tab { flex: none; } .tab { white-space: nowrap; }
+    .ttl { flex: 0 100 auto; min-width: 0; }
+  }
   @media (max-width: 899px) {
     .sbt { display: inline-flex !important; } .desk-only { display: none; }
     .ttl, .ret { display: none; }

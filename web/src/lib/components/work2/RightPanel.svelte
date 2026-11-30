@@ -1,17 +1,16 @@
 <script lang="ts">
-  // The panel beside a Work conversation. Tabs that have something to show for this conversation are listed; the others stay
-  // one click away under "More". Drag its left edge (or use the arrow keys on it) to resize; the width, open state and tab are
-  // remembered per person in this browser. Below 900 px it is a full-screen sheet. Closing it only hides it.
-  import { untrack } from 'svelte';
+  // The panel beside a Work conversation: one list (Agents, Artifacts, Files, Terminal, Browser, Sources) and one full view at a
+  // time, with a single Back. Drag its left edge (or use the arrow keys on it) to resize; the width and open state are remembered
+  // per person in this browser. Below 900 px it is a full-screen sheet. Closing it only hides it.
+  import { onMount, tick, untrack } from 'svelte';
   import Icon from '$lib/components/Icon.svelte';
-  import AgentsPanel from './AgentsPanel.svelte';
+  import SidebarList from './SidebarList.svelte';
   import FilesPanel from './FilesPanel.svelte';
   import TerminalPanel from './TerminalPanel.svelte';
   import BrowserPanel from './BrowserPanel.svelte';
   import ArtifactsPanel from './ArtifactsPanel.svelte';
   import SourcesPanel from './SourcesPanel.svelte';
-  import { PANEL_MAX, PANEL_MIN, TABS, clampWidth, closePanel, panel, savePanel, showTab, type Tab } from '$lib/work2/panel.svelte';
-  import { execsFor } from '$lib/work2/term.svelte';
+  import { PANEL_MAX, PANEL_MIN, VIEW_TITLE, backOne, clampWidth, closePanel, panel, resetView, savePanel } from '$lib/work2/panel.svelte';
   import type { RunFold } from '$lib/work2/fold';
   import type { ConvView } from '$lib/work2/conv.svelte';
   import type { WsOwner } from '$lib/work2/client';
@@ -20,11 +19,21 @@
   let { view, f, runs, owner, ownerLabel, projectId, now, filesKey = 0 }:
     { view: ConvView; f: RunFold | null; runs: RunFold[]; owner: WsOwner; ownerLabel: string; projectId: string | null; now: number; filesKey?: number } = $props();
 
+  // every artifact of the chat, newest first: the list and any opened artifact always find it
   const artifacts = $derived.by<ArtifactRec[]>(() => {
     const seen = new Set<string>(), out: ArtifactRec[] = [];
     for (const r of runs) for (const a of r.artifacts) if (!seen.has(a.id)) { seen.add(a.id); out.push(a); }
     return out.reverse();
   });
+  // the Artifacts view can be limited to one run (an answer's Files link). A limit counts only while that run is one of this
+  // chat's runs: a limit left from another chat is ignored, so it can never hide this chat's artifacts
+  const limitRun = $derived(panel.artifactRun && runs.some((r) => r.run.id === panel.artifactRun) ? panel.artifactRun : null);
+  const shownArtifacts = $derived.by<ArtifactRec[]>(() => {
+    const r = limitRun ? runs.find((x) => x.run.id === limitRun) : undefined;
+    return r ? r.artifacts.slice().reverse() : artifacts;
+  });
+  // the chat's run whose agent chat is open in the main column (the same run and agent WorkConversation shows)
+  const chatRun = $derived<RunFold | null>(panel.agent ? ((panel.run ? view.runs[panel.run] : view.current ? view.runs[view.current] : undefined) ?? null) : null);
   // the sources of the run in view; a finished run that was not replayed falls back to its answer's citations
   const sources = $derived.by<SourceRec[]>(() => {
     if (!f) return [];
@@ -32,46 +41,54 @@
     const msg = f.final ?? view.messages.find((m) => m.run_id === f.run.id && m.role === 'assistant');
     return (msg?.citations ?? []).filter((c) => c.url).map((c) => ({ id: c.source_id ?? `c${c.n}`, n: c.n, url: c.url!, title: c.title }));
   });
-  const EXEC = /^(exec|shell|bash|run|run_command|run_python|terminal|command)$/i;
-  const has: Record<Tab, boolean> = $derived({
-    agents: !!f?.order.length,
-    files: true,
-    terminal: runs.some((r) => Object.values(r.tools).some((t) => EXEC.test(t.tool))) || execsFor(owner).length > 0,
-    browser: runs.some((r) => Object.keys(r.browser).length > 0),
-    artifacts: artifacts.length > 0,
-    sources: sources.length > 0
-  });
-  // Tabs with something to show, as many as fit the header at their real measured width; the open tab always stays in the
-  // row, and everything else (empty tabs, and relevant ones that do not fit) is one click away under More.
-  const relevant = $derived(TABS.filter((t) => has[t.id] || t.id === panel.tab));
-  const PRIORITY: Tab[] = ['agents', 'sources', 'artifacts', 'files', 'terminal', 'browser'];
-  let hdW = $state(0), moreW = $state(0);
-  let tabW = $state<Record<string, number>>({});
-  const shown = $derived.by(() => {
-    if (!hdW) return relevant;
-    const w = (id: Tab) => (tabW[id] || 90) + 1;
-    const room = hdW - 12 - 32 - 4; // padding, close button, gap
-    const all = relevant.reduce((n, t) => n + w(t.id), 0);
-    if (all + (relevant.length < TABS.length ? moreW + 10 : 0) <= room) return relevant;
-    const keep = new Set<Tab>([panel.tab]);
-    let used = w(panel.tab);
-    for (const id of PRIORITY) {
-      if (keep.has(id) || !relevant.some((t) => t.id === id)) continue;
-      if (used + w(id) > room - moreW - 10) break;
-      keep.add(id); used += w(id);
-    }
-    return relevant.filter((t) => keep.has(t.id));
-  });
-  const more = $derived(TABS.filter((t) => !shown.includes(t)));
-  let moreOpen = $state(false);
 
-  // replay a finished run the first time a tab needs its events (steps, sources, artifacts, browser)
+  // the list shows what the runs did, so a finished run's events are loaded once, when the panel is open
   $effect(() => {
-    const run = f, t = panel.tab;
-    if (run && panel.open && !run.lastId && run.run.status && ['sources', 'artifacts', 'browser', 'terminal', 'agents'].includes(t)) untrack(() => view.replay(run.run.id));
+    const run = f;
+    if (run && panel.open && !run.lastId && run.run.status) untrack(() => view.replay(run.run.id));
   });
 
-  // ---- resize --------------------------------------------------------------------------------------------------------
+  // a freshly opened panel shows its list, unless a link (a citation, a file, "N agents") chose a view on purpose
+  if (!panel.fromLink) resetView();
+  panel.fromLink = false;
+  // a chat switch leaves no item of the previous chat open
+  const ownerKey = $derived(JSON.stringify(owner));
+  let seenOwner = untrack(() => ownerKey);
+  $effect(() => {
+    const k = ownerKey;
+    if (k !== seenOwner) { seenOwner = k; memo.clear(); untrack(resetView); }
+  });
+
+  // ---- the one scrolling box, and where each view left it ------------------------------------------------------------------
+  const full = $derived(panel.tab && panel.tab !== 'agents' ? panel.tab : null);
+  const item = $derived(full === 'files' ? panel.file : full === 'artifacts' ? panel.artifact : null);
+  const viewKey = $derived(full ? `${full}|${item ?? ''}` : 'list');
+  const title = $derived(full ? VIEW_TITLE[full] : '');
+  let body: HTMLDivElement | undefined = $state();
+  const memo = new Map<string, number>();
+  // a view is restored at the position it was left at; the Agents section is brought into view
+  function restore(el: HTMLElement, k: string) {
+    void tick().then(() => {
+      const agents = k === 'list' && panel.tab === 'agents' ? el.querySelector<HTMLElement>('[data-section="agents"]') : null;
+      el.scrollTop = agents ? agents.offsetTop : (memo.get(k) ?? 0);
+    });
+  }
+  $effect(() => {
+    if (panel.tab !== 'agents') return;
+    untrack(() => { void tick().then(() => { const a = body?.querySelector<HTMLElement>('[data-section="agents"]'); if (body && a) body.scrollTop = a.offsetTop; }); });
+  });
+  // Back returns the focus to the row the view was opened from
+  function focusRow(row: string | null) {
+    const el = row ? [...(body?.querySelectorAll<HTMLElement>('[data-row]') ?? [])].find((x) => x.dataset.row === row) : undefined;
+    (el ?? body?.querySelector<HTMLElement>('button'))?.focus();
+  }
+  function back() {
+    const row = panel.row;
+    backOne();
+    void tick().then(() => focusRow(row));
+  }
+
+  // ---- resize --------------------------------------------------------------------------------------------------------------
   const maxNow = () => Math.max(PANEL_MIN, Math.min(PANEL_MAX, (typeof innerWidth === 'number' ? innerWidth : 1440) - 580));
   function setW(w: number) { panel.width = Math.min(clampWidth(w), maxNow()); }
   function startResize(e: PointerEvent) {
@@ -87,51 +104,45 @@
     else if (e.key === 'Home') setW(PANEL_MAX); else if (e.key === 'End') setW(PANEL_MIN); else return;
     e.preventDefault(); savePanel();
   }
-  function tabKey(e: KeyboardEvent) {
-    const i = shown.findIndex((t) => t.id === panel.tab);
-    const go = (j: number) => { e.preventDefault(); const t = shown[(j + shown.length) % shown.length]; showTab(t.id); document.getElementById(`wk-tab-${t.id}`)?.focus(); };
-    if (e.key === 'ArrowRight') go(i + 1); else if (e.key === 'ArrowLeft') go(i - 1); else if (e.key === 'Home') go(0); else if (e.key === 'End') go(shown.length - 1);
-  }
+  // below 900 px the panel covers the page: it takes the focus when it opens, so Escape and Tab work in it, and gives it back
+  // when it closes (unless something else has the focus by then)
+  let aside: HTMLElement | undefined = $state(), toChat: HTMLButtonElement | undefined = $state();
+  onMount(() => {
+    if (!matchMedia('(max-width: 899px)').matches) return;
+    const from = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+    if (!from || !aside?.contains(from)) toChat?.focus({ preventScroll: true });
+    return () => void tick().then(() => {
+      if (document.activeElement && document.activeElement !== document.body) return;
+      (from?.isConnected ? from : document.querySelector<HTMLElement>('[data-testid="panel-toggle"]'))?.focus({ preventScroll: true });
+    });
+  });
   function key(e: KeyboardEvent) { if (e.key === 'Escape' && matchMedia('(max-width: 899px)').matches) { e.stopPropagation(); closePanel(); } }
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<aside class="rp" style:--pw="{panel.width}px" aria-label="Work details" data-testid="right-panel" onkeydown={key}>
+<aside class="rp" bind:this={aside} style:--pw="{panel.width}px" aria-label="Work details" data-testid="right-panel" onkeydown={key}>
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div class="grip" role="separator" aria-orientation="vertical" aria-label="Resize the panel" aria-valuemin={PANEL_MIN} aria-valuemax={PANEL_MAX} aria-valuenow={panel.width}
     aria-valuetext={`${panel.width} pixels wide`} tabindex="0" onpointerdown={startResize} onkeydown={resizeKey} data-testid="panel-grip"></div>
-  <div class="measure" aria-hidden="true">
-    {#each TABS as t (t.id)}<span class="tabm" bind:clientWidth={tabW[t.id]}><Icon name={t.icon} size={14} /><span>{t.label}</span></span>{/each}
-    <span class="tabm" bind:clientWidth={moreW}>More<Icon name="chevdown" size={13} /></span>
-  </div>
-  <div class="hd" bind:clientWidth={hdW}>
-    <div class="tabs" role="tablist" aria-label="Panels" tabindex="-1" onkeydown={tabKey}>
-      {#each shown as t (t.id)}
-        <button role="tab" id={`wk-tab-${t.id}`} aria-selected={panel.tab === t.id} aria-controls="wk-tabpanel" tabindex={panel.tab === t.id ? 0 : -1} onclick={() => showTab(t.id)}>
-          <Icon name={t.icon} size={14} /><span>{t.label}</span></button>
-      {/each}
-    </div>
-    {#if more.length}
-      <span class="mw">
-        <button class="btn ghost sm" aria-haspopup="menu" aria-expanded={moreOpen} onclick={() => (moreOpen = !moreOpen)}>More<Icon name="chevdown" size={13} /></button>
-        {#if moreOpen}
-          <div class="mscrim" role="presentation" onclick={() => (moreOpen = false)}></div>
-          <div class="menu" role="menu" tabindex="-1" onkeydown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); moreOpen = false; } }}>
-            {#each more as t (t.id)}<button role="menuitem" onclick={() => { moreOpen = false; showTab(t.id); }}><Icon name={t.icon} size={14} />{t.label}</button>{/each}
-          </div>
-        {/if}
-      </span>
+  <div class="hd">
+    {#if full}
+      <button class="btn ghost sm back" onclick={back} data-testid="panel-back"><Icon name="chevleft" size={14} /> Back</button>
+      <h2 class="ttl">{title}</h2>
     {/if}
-    <button class="btn ghost icon sm" onclick={closePanel} aria-label="Close the panel" title="Close the panel (the work goes on)"><Icon name="x" size={16} /></button>
+    <span class="gap"></span>
+    <button class="btn ghost sm to-chat" bind:this={toChat} onclick={closePanel} data-testid="panel-to-chat">Back to chat</button>
+    <button class="btn ghost icon sm close-x" onclick={closePanel} aria-label="Close the panel" title="Close the panel (the work goes on)"><Icon name="x" size={16} /></button>
   </div>
-  <div class="body" id="wk-tabpanel" role="tabpanel" aria-labelledby={`wk-tab-${panel.tab}`}>
-    {#if panel.tab === 'agents'}<AgentsPanel {f} />
-    {:else if panel.tab === 'files'}<FilesPanel {owner} label={ownerLabel} refreshKey={filesKey} />
-    {:else if panel.tab === 'terminal'}<TerminalPanel {owner} {runs} />
-    {:else if panel.tab === 'browser'}<BrowserPanel {f} />
-    {:else if panel.tab === 'artifacts'}<ArtifactsPanel {artifacts} />
-    {:else}<SourcesPanel {sources} {projectId} runIds={runs.map((r) => r.run.id)} loading={!!f && !f.lastId && !sources.length && !!f.run.status} />{/if}
-  </div>
+  {#key viewKey}
+    <div class="body" bind:this={body} use:restore={viewKey} onscroll={(e) => memo.set(viewKey, e.currentTarget.scrollTop)} data-testid="panel-body">
+      {#if !full}<SidebarList {f} {runs} {owner} {artifacts} {sources} {filesKey} {chatRun} />
+      {:else if full === 'files'}<FilesPanel {owner} label={ownerLabel} refreshKey={filesKey} />
+      {:else if full === 'terminal'}<TerminalPanel {owner} {runs} />
+      {:else if full === 'browser'}<BrowserPanel {f} />
+      {:else if full === 'artifacts'}<ArtifactsPanel {artifacts} shown={shownArtifacts} limited={limitRun !== null} />
+      {:else}<SourcesPanel {sources} {projectId} runIds={runs.map((r) => r.run.id)} loading={!!f && !f.lastId && !sources.length && !!f.run.status} />{/if}
+    </div>
+  {/key}
 </aside>
 
 <style>
@@ -139,24 +150,17 @@
   .grip { position: absolute; left: -3px; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 3; touch-action: none; }
   .grip:hover { background: var(--border-strong); }
   .grip:focus-visible { background: var(--accent); outline: none; }
-  .hd { display: flex; align-items: center; gap: 2px; height: 40px; padding: 0 6px; border-bottom: 1px solid var(--border); box-sizing: border-box; flex: none; }
-  .tabs { display: flex; gap: 1px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
-  .tabs::-webkit-scrollbar { display: none; }
-  .tabs button { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 8px; border-radius: var(--radius-sm); font-size: 13px; color: var(--fg-muted); cursor: pointer; white-space: nowrap; flex: none; }
-  .measure { position: absolute; left: 0; top: 0; height: 0; overflow: hidden; visibility: hidden; pointer-events: none; display: flex; }
-  .tabm { display: inline-flex; align-items: center; gap: 5px; padding: 0 8px; font-size: 13px; font-weight: 500; white-space: nowrap; flex: none; }
-  .tabs button:hover { color: var(--fg); background: var(--hover); }
-  .tabs button[aria-selected='true'] { color: var(--fg); background: var(--selected); font-weight: 500; }
-  .tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-  .mw { position: relative; display: inline-flex; flex: none; }
-  .mscrim { position: fixed; inset: 0; z-index: 70; }
-  .menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 71; min-width: 180px; padding: 4px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-menu); box-shadow: var(--shadow); display: grid; }
-  .menu button { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 10px; border-radius: var(--radius-sm); font-size: 14px; cursor: pointer; }
-  .menu button:hover, .menu button:focus-visible { background: var(--hover); outline: none; }
-  .body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .hd { display: flex; align-items: center; gap: 4px; height: 40px; padding: 0 6px; border-bottom: 1px solid var(--border); box-sizing: border-box; flex: none; }
+  .gap { flex: 1; min-width: 0; }
+  .ttl { margin: 0 4px; min-width: 0; max-width: 100%; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .to-chat { display: none; }
+  .body { position: relative; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; display: flex; flex-direction: column; }
+  .body > :global(*) { flex: none; min-width: 0; }
   @media (max-width: 899px) {
     .rp { position: fixed; inset: 0; z-index: 65; width: auto; border-left: 0; min-width: 0; }
     .grip { display: none; }
     .hd { height: 48px; padding-top: env(safe-area-inset-top); }
+    .to-chat { display: inline-flex; }
+    .close-x { display: none; }
   }
 </style>

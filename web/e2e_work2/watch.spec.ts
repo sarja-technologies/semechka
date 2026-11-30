@@ -79,10 +79,18 @@ test('thoughts stream in full, survive a reload, and the sidebar opens any runni
   const axe = await new AxeBuilder({ page }).include('.side').include('[data-testid="right-panel"]').analyze();
   expect(axe.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target).join(' ')}`)).toEqual([]);
 
-  // it ends: nothing is listed any more, and the thoughts are still read
-  await expect(page.locator('.answer')).toContainText('its numbers are checked', { timeout: 90_000 });
-  await expect(side).toHaveCount(0, { timeout: 20_000 });
+  // it ends: nothing is listed any more, the thoughts are still read, and the agent's result comes after them, on screen
+  await expect(side).toHaveCount(0, { timeout: 90_000 });
   await expect(detail.getByTestId('thinking').first()).toContainText('The segments should add up to the total.');
+  const result = detail.getByTestId('agent-answer');
+  await expect(result).toContainText('The numbers are consistent.');
+  await expect(result).toBeInViewport({ ratio: 1 });
+  expect(await result.evaluate((el) => Array.from(el.closest('[data-testid="agent-detail"]')!.querySelectorAll('[data-testid="thinking"]'))
+    .every((t) => !!(t.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)))).toBe(true);
+
+  // the agent's chat is open in the main column: the whole answer is back in the conversation
+  await page.getByTestId('back-to-conversation').click();
+  await expect(page.locator('.answer')).toContainText('its numbers are checked', { timeout: 20_000 });
 });
 
 test('from another page, and on a phone: pick a running agent in the sidebar and watch it', async ({ page, person }) => {
@@ -293,7 +301,17 @@ test('the panel gives way and the message stays whole: beside the panel at 900 a
     await noOverflow(page);
   };
   const labels = async (tag: string) => {
-    const ls = await page.locator('.wc .ctl .chipb .lb').evaluateAll((els) => els.map((el) => ({ t: el.textContent?.trim(), c: el.clientWidth, s: el.scrollWidth })));
+    const all = await page.locator('.wc .ctl .chipb .lb').evaluateAll((els) => els.map((el) => ({
+      id: el.closest('.chipb')?.getAttribute('data-testid'), t: el.textContent?.trim() ?? '', c: el.clientWidth, s: el.scrollWidth,
+      hidden: getComputedStyle(el).position === 'absolute' })));
+    // only the model may hide its name (in a narrow box with Skip permissions on): its logo is on screen and its name is still read out
+    for (const l of all.filter((x) => x.hidden)) {
+      expect(l.id).toBe('model-chip');
+      const chip = page.getByTestId('model-chip');
+      await expect(chip).toHaveAccessibleName(/qwen3\.6-35b-a3b/);
+      await expect(chip.locator('img.lg:visible, .mask:visible').first()).toBeVisible();
+    }
+    const ls = all.filter((x) => !x.hidden);
     const scrolls = await page.locator('.wc .ctl').evaluate((el) => getComputedStyle(el).overflowX === 'auto');
     console.log(`${tag} labels (scrolling row ${scrolls}): ${ls.map((l) => `${l.t} client ${l.c} scroll ${l.s}`).join(' | ')}`);
     if (scrolls) for (const l of ls) expect(l.c).toBeGreaterThanOrEqual(l.s - 1);
@@ -446,12 +464,10 @@ test('the page never scrolls: wheeling past either end of the chat, the message 
     const url = page.url();
     await wheel(at, 3000);
     const down = await measure();
-    console.log(`${label} down`, JSON.stringify(down));
     expect.soft(down.docTop, `${label}: document scrolled down`).toBe(0);
     expect.soft(down.mainTop, `${label}: main scrolled down`).toBe(0);
     await wheel(at, -3000);
     const up = await measure();
-    console.log(`${label} up`, JSON.stringify(up));
     expect.soft(up.docTop, `${label}: document scrolled up`).toBe(0);
     expect.soft(up.mainTop, `${label}: main scrolled up`).toBe(0);
     expect(page.url(), `${label}: URL changed`).toBe(url);
@@ -464,13 +480,12 @@ test('the page never scrolls: wheeling past either end of the chat, the message 
     await page.goto(`/work/c/${first.cid}`);
     await expect(page.locator('.answer').first()).toBeVisible();
     // the panel is saved as open, and at 390 it would cover the chat: it is closed first, for each size
-    if (await page.getByTestId('right-panel').isVisible()) await page.getByRole('button', { name: 'Close the panel', exact: true }).click();
+    if (await page.getByTestId('right-panel').isVisible()) await page.getByTestId('panel-to-chat').click();
     const chat = page.locator('.scroll').first();
     const message = page.getByLabel('Message', { exact: true });
     await expect(page.getByTestId('running-agents').locator('li')).toHaveCount(3, { timeout: 30_000 });
     await expect.poll(async () => (await measure()).chatMax, { message: 'the chat is long enough to scroll' }).toBeGreaterThan(0);
     const base = await measure();
-    console.log(`${vp.width} start`, JSON.stringify(base));
     expect.soft(base.docExtra, `${vp.width}: document has extra height`).toBe(0);
     expect.soft(base.mainExtra, `${vp.width}: main has extra height`).toBe(0);
 
@@ -497,7 +512,6 @@ test('the page never scrolls: wheeling past either end of the chat, the message 
       await expect(panel).toBeVisible();
       await pastEnds('1440 panel', panel);
       const pm = await measure();
-      console.log('1440 panel after', JSON.stringify(pm));
       expect.soft(pm.docExtra, '1440 with the panel: document has extra height').toBe(0);
       expect.soft(pm.mainExtra, '1440 with the panel: main has extra height').toBe(0);
     }
@@ -562,9 +576,12 @@ test('an agent chat shows its thinking in full, live and after a reload; the hea
   await shot(page, 'agent-thinking-live-1440-light');
   await expectNoThoughts(side);
 
-  // the run ends; the agent's chat still has its thinking, from its saved steps and transcript
-  await expect(page.locator('.answer').first()).toContainText('its numbers are checked', { timeout: 120_000 });
+  // the run ends with the agent's chat open: its thinking is still there, and the whole answer is back in the conversation
+  await expect(side).toHaveCount(0, { timeout: 120_000 });
+  await expect(detail.getByTestId('thinking').first()).toContainText(THOUGHT_FULL);
   await page.getByTestId('back-to-conversation').click();
+  await expect(page.locator('.answer').first()).toContainText('its numbers are checked', { timeout: 20_000 });
+  // the agent's chat opened again has its thinking from its saved steps and transcript
   await openAgents(page);
   await page.getByTestId('right-panel').getByRole('button', { name: /Write the page/ }).click();
   await expect(detail.getByTestId('thinking').first()).toContainText(THOUGHT_FULL, { timeout: 30_000 });

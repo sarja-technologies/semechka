@@ -1,3 +1,5 @@
+import { plainLine, plainTitle } from '../mdfix.ts';
+import { stateLook, stateWord, type Shape, type Tone } from './status.ts';
 // Small formatting helpers for Work screens. Every number shown comes from a server counter; these only make it readable.
 
 export function tokensText(n: number | undefined | null): string {
@@ -84,39 +86,30 @@ export function parseCsv(text: string, maxRows = 500): { rows: string[][]; more:
 }
 
 // ---- status vocabulary: a shape and a word for every state, never colour alone (DESIGN.md) ---------------------------------
-export type Tone = 'run' | 'ok' | 'warn' | 'bad' | 'idle';
-export type StatusLook = { label: string; tone: Tone; icon: 'dot' | 'check' | 'warn' | 'stop' | 'pause' | 'ring' | 'x' | 'refresh' };
-const LOOK: Record<string, StatusLook> = {
-  running: { label: 'Running', tone: 'run', icon: 'dot' },
-  planning: { label: 'Planning', tone: 'run', icon: 'dot' },
-  planned: { label: 'Plan ready', tone: 'warn', icon: 'ring' },
-  wrapping_up: { label: 'Finishing', tone: 'run', icon: 'dot' },
-  queued: { label: 'Queued', tone: 'idle', icon: 'ring' },
-  pending: { label: 'Pending', tone: 'idle', icon: 'ring' },
-  ready: { label: 'Ready', tone: 'idle', icon: 'ring' },
-  requested: { label: 'Starting', tone: 'idle', icon: 'ring' },
-  approved: { label: 'Approved', tone: 'run', icon: 'dot' },
-  retry_wait: { label: 'Retrying soon', tone: 'warn', icon: 'ring' },
-  waiting_approval: { label: 'Needs approval', tone: 'warn', icon: 'warn' },
-  awaiting_approval: { label: 'Needs approval', tone: 'warn', icon: 'warn' },
-  waiting_children: { label: 'Waiting for its agents', tone: 'idle', icon: 'ring' },
-  waiting_input: { label: 'Waiting for you', tone: 'warn', icon: 'ring' },
-  paused: { label: 'Paused', tone: 'idle', icon: 'pause' },
-  interrupted: { label: 'Interrupted, resuming', tone: 'warn', icon: 'refresh' },
-  cancelling: { label: 'Stopping', tone: 'idle', icon: 'stop' },
-  succeeded: { label: 'Done', tone: 'ok', icon: 'check' },
-  partial_success: { label: 'Partly done', tone: 'warn', icon: 'check' },
-  failed: { label: 'Failed', tone: 'bad', icon: 'x' },
-  denied: { label: 'Denied', tone: 'bad', icon: 'stop' },
-  blocked: { label: 'Blocked', tone: 'warn', icon: 'stop' },
-  skipped: { label: 'Skipped', tone: 'idle', icon: 'stop' },
-  cancelled: { label: 'Stopped', tone: 'idle', icon: 'stop' }
-};
-export const look = (s: string | undefined | null): StatusLook => LOOK[s ?? ''] ?? { label: s ? s.replace(/_/g, ' ') : 'Unknown', tone: 'idle', icon: 'ring' };
+export type { Tone };
+/** A state as a word, a tone and a shape: all from work2/status.ts (one table for the whole app). */
+export type StatusLook = { label: string; tone: Tone; icon: Shape };
+export const look = (s: string | undefined | null): StatusLook => ({ label: stateWord(s), ...stateLook(s) });
 
-/** A title from the first line of a request: whole words up to `max` characters, with an ellipsis when cut. */
+/** A token that names something (a path, a file name, a command, a web address, code, C#, #123, my_name, __init__): these are kept
+ *  exactly as they are, so no symbol in them is removed. Only a bare `#` heading mark or emphasis marks are cleaned. */
+const NAMES = /[\/\\`@]|\w\.\w|\*\.\w|\w#|#\w|\w_|_\w/;
+/** One line of words written by the agents or the model, with Markdown marks removed (plainLine) but never the parts that name
+ *  something: "Reading src/__init__.py" keeps the path, "**Done** with *notes*" becomes "Done with notes". Symbols are removed
+ *  before any cut, so the caller can shorten the result safely. */
+export function plainWords(s: string | null | undefined): string {
+  const keep: string[] = [];
+  const masked = (s ?? '').replace(/\S+/g, (tok) => (NAMES.test(tok) ? `\u0000${keep.push(tok) - 1}\u0000` : tok));
+  return plainLine(masked).replace(/\u0000(\d+)\u0000/g, (_, i) => keep[Number(i)]);
+}
+
+/** A new chat's title from the request's words (the message itself is sent unchanged): the first line that has words once its
+ *  Markdown marks are removed (plainTitle), else the first line as it was. Then whole words up to `max` characters, with an
+ *  ellipsis when cut. Only derived titles come here; a title a person typed is never passed through this. */
 export function titleFrom(text: string, max = 80): string {
-  const line = text.trim().split('\n')[0].trim().replace(/\s+/g, ' ');
+  const lines = text.trim().split('\n');
+  const words = lines.map((l) => plainWords(l.trim()).replace(/\s+/g, ' ').trim()).find((l) => /[\p{L}\p{N}]/u.test(l));
+  const line = words ?? lines[0].trim().replace(/\s+/g, ' ');
   if (line.length <= max) return line;
   const cut = line.slice(0, max - 1);
   const sp = cut.lastIndexOf(' ');
@@ -134,6 +127,8 @@ export const MAIN_ARG: Record<string, string> = {
   read_file: 'path', write_file: 'path', edit_file: 'path', delete_file: 'path', list_files: 'path', run_command: 'command',
   record_finding: 'claim', remember: 'text', compile_report: 'title', publish_artifact: 'title', spawn_agent: 'title', propose_decision: 'title'
 };
+// A title or text an agent wrote: its name without Markdown marks, cleaned before it is shortened (a cut could split a pair).
+const named = (v: unknown, max = 80) => clipArg(plainTitle(typeof v === 'string' ? v : ''), max);
 export function toolTitle(tool: string, args?: Record<string, unknown> | null): string {
   const a = args ?? {}, q = clipArg(a.q ?? a.query), p = clipArg(a.path, 120);
   switch (tool) {
@@ -149,10 +144,10 @@ export function toolTitle(tool: string, args?: Record<string, unknown> | null): 
     case 'browser_screenshot': return 'Take a screenshot';
     case 'browser_extract': return 'Read the page in the browser';
     case 'browser_close': return 'Close the browser';
-    case 'record_finding': return a.claim ? `Record a finding: ${clipArg(a.claim, 80)}` : 'Record a finding';
+    case 'record_finding': return a.claim ? `Record a finding: ${named(a.claim)}` : 'Record a finding';
     case 'list_sources': return 'List the sources';
     case 'cross_reference': return 'Cross-check the sources';
-    case 'compile_report': return a.title ? `Compile the report "${clipArg(a.title, 80)}"` : 'Compile the report';
+    case 'compile_report': return a.title ? `Compile the report "${named(a.title)}"` : 'Compile the report';
     case 'list_files': return p ? `List the files in ${p}` : 'List the workspace files';
     case 'read_file': return p ? `Read ${p}` : 'Read a file';
     case 'write_file': return p ? `Write ${p}` : 'Write a file';
@@ -160,12 +155,12 @@ export function toolTitle(tool: string, args?: Record<string, unknown> | null): 
     case 'delete_file': return p ? `Delete ${p}` : 'Delete a file';
     case 'run_command': return a.command ? `$ ${clipArg(a.command, 120)}` : 'Run a command';
     case 'run_python': return 'Run Python code';
-    case 'publish_artifact': return a.title ? `Publish "${clipArg(a.title, 80)}"` : 'Publish an artifact';
-    case 'remember': return a.text ? `Remember: ${clipArg(a.text, 80)}` : 'Save to memory';
-    case 'propose_decision': return a.title ? `Propose a decision: ${clipArg(a.title, 80)}` : 'Propose a decision';
+    case 'publish_artifact': return a.title ? `Publish "${p && (a.title === a.path || a.title === p.split('/').pop()) ? clipArg(a.title, 80) : named(a.title)}"` : 'Publish an artifact';
+    case 'remember': return a.text ? `Remember: ${named(a.text)}` : 'Save to memory';
+    case 'propose_decision': return a.title ? `Propose a decision: ${named(a.title)}` : 'Propose a decision';
     case 'plan_get': return 'Read the plan';
     case 'plan_revise': { const n = Array.isArray(a.tasks) ? a.tasks.length : 0; return n ? `Plan ${n} task${n === 1 ? '' : 's'}` : 'Revise the plan'; }
-    case 'spawn_agent': return a.title ? `Start an agent: ${clipArg(a.title, 80)}` : 'Start an agent';
+    case 'spawn_agent': return a.title ? `Start an agent: ${named(a.title)}` : 'Start an agent';
     case 'wait_for': return 'Wait for the agents';
     case 'get_result': return "Read an agent's result";
     case 'message_agent': return 'Message an agent';

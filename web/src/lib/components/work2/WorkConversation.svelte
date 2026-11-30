@@ -5,6 +5,9 @@
   import { onDestroy, untrack } from 'svelte';
   import Icon from '$lib/components/Icon.svelte';
   import Markdown from '$lib/components/Markdown.svelte';
+  import UserText from '$lib/components/UserText.svelte';
+  import { plainTitle } from '$lib/mdfix';
+  import { artifactName } from '$lib/work2/sidebar.ts';
   import CopyAndSpeed from '$lib/components/CopyAndSpeed.svelte';
   import RunBlock from './RunBlock.svelte';
   import WorkComposer from './WorkComposer.svelte';
@@ -13,10 +16,12 @@
   import RightPanel from './RightPanel.svelte';
   import AgentChat from './AgentChat.svelte';
   import { ConvView } from '$lib/work2/conv.svelte';
-  import { emptyRun, isDone, leadId, type RunFold } from '$lib/work2/fold';
-  import { backToConversation, loadPanel, openAgent, panel, savePanel, showTab, takeAsked } from '$lib/work2/panel.svelte';
+  import { answerSpeed, emptyRun, isDone, leadId, savedArtifacts, type RunFold } from '$lib/work2/fold';
+  import { backToConversation, loadPanel, openAgent, panel, resetView, savePanel, showTab, takeAsked } from '$lib/work2/panel.svelte';
   import { take } from '$lib/work2/handoff';
   import { w2 } from '$lib/work2/store.svelte';
+  import { gate } from '$lib/work2/gate.svelte';
+  import { permissionState } from '$lib/work2/setting';
   import { site } from '$lib/work2/format';
   import { toast } from '$lib/toast.svelte';
   import type { Delivery, Message } from '$lib/work2/types';
@@ -28,7 +33,7 @@
   $effect(() => {
     const id = cid;
     untrack(async () => {
-      loadPanel(); panel.run = null; panel.agent = null; panel.file = null; panel.artifact = null; panel.source = null;
+      loadPanel(); panel.run = null; panel.agent = null; panel.file = null; panel.artifact = null; panel.source = null; panel.artifactRun = null;
       fol?.stick();   // a conversation opens at its bottom, and stays there while it loads
       const asked = takeAsked(id);
       await view.open(id);
@@ -42,7 +47,9 @@
   const profile = $derived(w2.profiles.find((p) => p.id === conv?.profile_id) ?? null);
   const project = $derived(conv?.project_id ? w2.projects.find((p) => p.id === conv.project_id) ?? null : null);
   const owner = $derived(conv?.project_id ? { project: conv.project_id } : { conversation: cid });
-  const ownerLabel = $derived(project ? `Project workspace: ${project.name}` : 'Workspace of this conversation');
+  const permission = $derived(permissionState({ limit: !!gate.status, conversation: !!conv, own: conv?.permission_mode, profile: !!profile, projectId: conv?.project_id, project: !!project,
+    loading: !w2.profilesLoaded || w2.treeLoading || view.phase === 'idle' || view.phase === 'loading' }));
+  const ownerLabel = $derived(project ? `Project workspace: ${plainTitle(project.name)}` : 'Workspace of this conversation');
 
   // ---- the column: user message, its run, its answer; messages sent while a run worked go inside that run --------------
   // a queued message stays with the run it was sent to (the server files it there) until the next run starts with it; the
@@ -87,6 +94,14 @@
   // older runs: their snapshot (status, tree, counters) is loaded when they first appear
   $effect(() => { for (const r of rows) if (r.kind === 'run' && !view.runs[r.rid]) untrack(() => view.loadRun(r.rid)); });
   const runOf = (rid: string): RunFold => view.runs[rid] ?? emptyRun(rid);
+  // the saved artifacts a run shows: the count its snapshot carries (one query per list, no replay), or the ones its live events brought
+  const artifactsOf = (rid: string | null): number => (rid ? savedArtifacts(view.runs[rid]) : 0);
+  // the panel lists that run's artifacts: its snapshot is loaded first if the chat has not loaded it yet (no event stream is opened)
+  async function openArtifacts(rid: string | null) {
+    if (!rid) return;
+    if (!view.runs[rid]) await view.loadRun(rid);
+    showTab('artifacts', { run: rid, artifact: null });
+  }
   const allRuns = $derived(Object.values(view.runs));
   // ---- an agent's chat in the main column: panel.agent is an agent of the run (the orchestrator stands for the conversation) ----
   const chatRun = $derived<RunFold | null>(panel.agent ? ((panel.run ? view.runs[panel.run] : view.current ? view.runs[view.current] : undefined) ?? null) : null);
@@ -129,12 +144,6 @@
     showTab('sources', { source: n, run: host.dataset.answerRun || null });
   }
   const cites = (m: Message) => (m.citations ?? []).filter((c) => c.url).map((c) => ({ n: c.n, url: c.url!, title: c.title, site: site(c.url!) }));
-  // The answer's speed, shown only when the run's own final answer is this very text: never another reply's speed
-  function answerTps(rid: string | null, text: string): number | null {
-    const f = rid ? view.runs[rid] : undefined;
-    if (!f?.final || f.final.content.trim() !== text.trim()) return null;
-    return f.run.answer_speed?.tokens_per_s ?? null;
-  }
 
   // ---- composer -----------------------------------------------------------------------------------------------------
   let composer: WorkComposer | undefined = $state();
@@ -150,20 +159,21 @@
   $effect(() => { if (!view.busy) stopping = false; });
   const liveModel = $derived.by(() => { const f = view.live; const l = f ? leadId(f) : null; return l ? f!.agents[l].model_label ?? '' : ''; });
   const filesKey = $derived(allRuns.reduce((n, r) => n + Object.keys(r.tools).length + r.artifacts.length, 0));
-  function togglePanel() { panel.open = !panel.open; savePanel(); }
+  // opening the panel shows its list, whatever view it was last on
+  function togglePanel() { if (!panel.open) resetView(); panel.open = !panel.open; savePanel(); }
 </script>
 
 <div class="wk">
   <div class="main">
     <div class="bar">
-      {#if project}<a class="proj" href={`/work/p/${project.id}`} title="Project settings"><Icon name="folder" size={14} /><span>{project.name}</span></a>{/if}
+      {#if project}<a class="proj" href={`/work/p/${project.id}`} title="Project settings"><Icon name="folder" size={14} /><span>{plainTitle(project.name)}</span></a>{/if}
       <span class="grow"></span>
       {#if view.conn === 'retrying'}<span class="tiny muted" role="status">Reconnecting to the run…</span>{/if}
       {#if allRuns.length}<button class="btn ghost sm" onclick={() => { panel.thinking = !panel.thinking; savePanel(); }} title={panel.thinking ? 'Hide the agents\' thinking in the conversation and in their chats' : 'Show the agents\' thinking in the conversation and in their chats'} data-testid="thinking-toggle">{panel.thinking ? 'Hide thinking' : 'Show thinking'}</button>{/if}
       <button class="btn ghost icon sm" aria-pressed={panel.open} onclick={togglePanel} aria-label={panel.open ? 'Close the panel' : 'Open the panel'} title={panel.open ? 'Close the panel' : 'Agents, files, terminal, browser, artifacts and sources'} data-testid="panel-toggle"><Icon name="panel" size={16} /></button>
     </div>
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div class="scroll" bind:this={scroller} onclick={onClick}>
+    <div class="scroll" class:agent={!!(chatAgent && chatRun)} bind:this={scroller} onclick={onClick}>
       <div class="column" bind:this={column}>
         {#if view.phase === 'loading'}<p class="small muted st" role="status">Opening the conversation…</p>
         {:else if view.phase === 'missing'}<div class="st"><h2>This conversation does not exist</h2><p class="muted">It may have been deleted. <a href="/work">Start a new one</a>.</p></div>
@@ -173,7 +183,7 @@
           {#each rows as r (r.kind === 'run' ? `r${r.rid}` : `${r.kind}${r.m.id}`)}
             {#if r.kind === 'user'}
               <div class="you">
-                <div class="bubble">{r.m.content}</div>
+                <div class="bubble"><UserText text={r.m.content} /></div>
                 <CopyAndSpeed text={r.m.content} label="Copy message" />
                 {#if r.m.attachments?.length}<ul class="att">{#each r.m.attachments as a, i (i)}<li><Icon name="file" size={13} />{a.title}</li>{/each}</ul>{/if}
                 {#if r.dropped}<span class="tiny muted">Not started: the run it was queued behind was stopped</span>
@@ -184,17 +194,18 @@
             {:else}
               <div class="answer" data-answer-run={r.rid ?? ''}>
                 <Markdown text={r.m.content} cites={cites(r.m)} />
-                {#if r.m.attachments?.length}<ul class="att">{#each r.m.attachments as a, i (i)}<li><Icon name="file" size={13} />{#if a.artifact_id}<button class="linkish" onclick={() => showTab('artifacts', { artifact: a.artifact_id, run: r.rid })}>{a.title}</button>{:else}{a.title}{/if}</li>{/each}</ul>{/if}
+                {#if r.m.attachments?.length}<ul class="att">{#each r.m.attachments as a, i (i)}<li><Icon name="file" size={13} />{#if a.artifact_id}<button class="linkish" onclick={() => showTab('artifacts', { artifact: a.artifact_id, run: r.rid })}>{artifactName(a.title, a.workspace_path)}</button>{:else}{artifactName(a.title, a.workspace_path)}{/if}</li>{/each}</ul>{/if}
                 <div class="acts">
-                  <CopyAndSpeed text={r.m.content} tps={answerTps(r.rid, r.m.content)} label="Copy answer" />
+                  <CopyAndSpeed text={r.m.content} tps={r.rid ? answerSpeed(view.runs[r.rid], r.m) : null} label="Copy answer" />
                   {#if cites(r.m).length}<button class="btn ghost sm" onclick={() => showTab('sources', { run: r.rid, source: null })}><Icon name="link" size={13} /> Sources</button>{/if}
+                  {#if artifactsOf(r.rid) > 0}<button class="btn ghost sm" onclick={() => openArtifacts(r.rid)} data-testid="run-artifacts"><Icon name="file" size={13} /> Artifacts</button>{/if}
                 </div>
               </div>
             {/if}
           {/each}
           {#each view.pending as p (p.client_msg_id)}
             <div class="you pending">
-              <div class="bubble">{p.text}</div>
+              <div class="bubble"><UserText text={p.text} /></div>
               <CopyAndSpeed text={p.text} label="Copy message" />
               <span class="tiny muted" role="status">{p.state === 'sending' ? (p.files ? 'Uploading and sending…' : 'Sending…') : p.error}</span>
             </div>
@@ -207,10 +218,10 @@
     </div>
     <div class="dock">
       <WorkComposer bind:this={composer} busy={view.busy} {stopping} disabled={view.phase !== 'ready'} why={view.phase === 'ready' ? '' : 'Loading the conversation'}
-        knowledgeLabel={project ? `${project.name} knowledge` : 'profile knowledge'} onsend={send} onstop={stop}>
+        knowledgeLabel={project ? `${plainTitle(project.name)} knowledge` : 'profile knowledge'} onsend={send} onstop={stop}>
         {#snippet controls()}
-          <ComposerControls {profile} {project} mode={conv?.permission_mode ?? null} overrides={conv?.model_overrides ?? null} {liveModel}
-            workspace={project ? project.name : 'this conversation'} onmode={(m) => view.update({ permission_mode: m })} onmodels={(next) => view.update({ model_overrides: next })} />
+          <ComposerControls {profile} {project} mode={conv?.permission_mode ?? null} overrides={conv?.model_overrides ?? null} {liveModel} {permission}
+            workspace={project ? plainTitle(project.name) : 'this conversation'} onmode={(m) => view.update({ permission_mode: m })} onmodels={(next) => view.update({ model_overrides: next })} />
         {/snippet}
       </WorkComposer>
     </div>
@@ -233,14 +244,21 @@
   .proj:hover { background: var(--hover); color: var(--fg); }
   /* position: the sr-only text of the status marks is positioned to this box, so it cannot grow the page; contain: a wheel at either end stops here */
   .scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; position: relative; overscroll-behavior: contain; }
-  .column { max-width: var(--msg-w); margin: 0 auto; padding: 8px 20px 24px; display: grid; gap: 4px; min-width: 0; }
+  /* what the keyboard reaches in an agent's chat is not left under its top bar */
+  .scroll.agent { scroll-padding-top: 84px; }
+  /* one column exactly as wide as the box: an unbreakable child must wrap or scroll inside itself, not widen the column */
+  .column { max-width: var(--msg-w); margin: 0 auto; padding: 8px 20px 24px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; box-sizing: border-box; width: 100%; }
+  .column > * { min-width: 0; }
   .st { margin: 48px 0; text-align: center; }
   .you { display: grid; justify-items: end; gap: 4px; margin: 12px 0 10px; }
   .bubble { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--user-msg-bg); border-radius: calc(var(--radius) * 1.6); padding: 8px 14px; max-width: min(85%, 62ch); font-size: 15px; line-height: 1.5; }
   .pending .bubble { opacity: 0.7; }
   .att { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 13px; color: var(--fg-2); }
   .att li { display: inline-flex; align-items: center; gap: 4px; }
-  .answer { margin: 2px 0 12px; font-size: 15px; min-width: 0; }
+  .answer { margin: 2px 0 12px; font-size: 15px; min-width: 0; overflow-wrap: anywhere; }
+  /* long code scrolls inside its own box; text and tables never widen the column */
+  .wk :global(.prose pre) { max-width: 100%; overflow-x: auto; }
+  .wk :global(.prose code) { overflow-wrap: anywhere; }
   .answer :global(a.cite) { cursor: pointer; }
   .acts { display: flex; gap: 2px; margin-top: 4px; opacity: 0.85; }
   .dock { flex: none; padding: 0 20px 14px; }

@@ -6,7 +6,7 @@
 import path from 'node:path';
 import os from 'node:os';
 import { mkdtempSync, writeFileSync } from 'node:fs';
-import { expect, openConversation, openTab, test, TOPIC, type Person } from './support';
+import { expect, mobile, openConversation, openTab, test, TOPIC, type Person } from './support';
 
 async function finished(person: Person, mode: 'auto' | 'ask' = 'auto') {
   const p = await person.profile('Market research', { mode: 'auto' });
@@ -75,16 +75,27 @@ test('agents, files, terminal, browser, artifacts and sources tabs', async ({ pa
   await expect(dl).toHaveAttribute('href', /\/workspace\/file\?path=data%2Fmarket\.csv$/);
   const [csv] = await Promise.all([page.waitForEvent('download'), dl.click()]);
   expect(csv.suggestedFilename()).toBe('market.csv');
-  await panel.getByRole('button', { name: 'Back to the files' }).click();
+  await panel.getByTestId('panel-back').click();
+  await expect(panel.getByRole('tree', { name: 'Workspace files' })).toBeVisible();
+  await expect(panel.getByRole('button', { name: /market\.csv/ })).toBeVisible();
+  // Back to the list and into Files again: the folder that was left open still shows its files
+  await panel.getByTestId('panel-back').click();
+  await expect(panel.getByTestId('panel-back')).toHaveCount(0);
+  await openTab(panel, 'Files');
+  await expect(panel.getByRole('button', { name: /market\.csv/ })).toBeVisible();
   await panel.getByRole('button', { name: /README\.md/ }).click();
   await expect(panel.getByRole('heading', { name: 'Heat pump market 2026' })).toBeVisible();
-  await panel.getByRole('button', { name: 'Back to the files' }).click();
+  await panel.getByTestId('panel-back').click();
+  await expect(panel.getByRole('tree', { name: 'Workspace files' })).toBeVisible();
+  await expect(panel.getByRole('button', { name: /README\.md/ })).toBeVisible();
   await panel.getByRole('button', { name: /chart\.html/ }).click();
   await expect(panel.getByRole('region', { name: 'Contents of chart.html' })).toContainText('<!doctype html>');
   await panel.getByRole('button', { name: 'Preview', exact: true }).click();
   await expect(panel.locator('iframe[title="Preview of chart.html"]')).toHaveAttribute('sandbox', '');
   await expect(page.frameLocator('iframe[title="Preview of chart.html"]').getByRole('heading', { name: /market by segment/ })).toBeVisible();
-  await panel.getByRole('button', { name: 'Back to the files' }).click();
+  await panel.getByTestId('panel-back').click();
+  await expect(panel.getByRole('tree', { name: 'Workspace files' })).toBeVisible();
+  await expect(panel.getByRole('button', { name: /chart\.html/ })).toBeVisible();
 
   const dir = mkdtempSync(path.join(os.tmpdir(), 'w2-'));
   const file = path.join(dir, 'upload-check.txt'); writeFileSync(file, 'uploaded from the browser test\n');
@@ -132,7 +143,9 @@ test('agents, files, terminal, browser, artifacts and sources tabs', async ({ pa
   const frame = panel.locator('iframe[title^="Preview of"]');
   await expect(frame).toHaveAttribute('sandbox', '');
   await expect(page.frameLocator('iframe[title^="Preview of"]').getByRole('heading', { name: /market by segment, 2026/ })).toBeVisible();
-  await panel.getByRole('button', { name: 'Back to the artifacts' }).click();
+  await panel.getByTestId('panel-back').click();
+  await expect(panel.locator('ul.list')).toBeVisible();
+  await expect(panel.getByRole('button', { name: /Market by segment, 2026/ })).toBeVisible();
   await panel.getByRole('button', { name: /European heat pumps 2026/ }).click();
   await expect(panel.getByTestId('artifact-preview').getByRole('heading', { name: 'Method' })).toBeVisible();
   const adl = panel.getByRole('link', { name: /Download European heat pumps 2026/ });
@@ -148,14 +161,81 @@ test('agents, files, terminal, browser, artifacts and sources tabs', async ({ pa
   for (const h of ['Verified', 'Conflicting', 'Assumptions', 'Open questions']) await expect(panel.getByRole('heading', { name: h })).toBeVisible();
 });
 
-test('tabs with nothing to show stay reachable under More', async ({ page, person }) => {
+test('the list shows its sections in order; a full view opens from its section and Back returns with the focus on it', async ({ page, person }) => {
   // in Ask mode the researcher reads the subsidy page instead of browsing it: this run has no browser session
   const r = await finished(person, 'ask');
   await openConversation(page, r.cid);
   const panel = page.getByTestId('right-panel');
   if (!(await panel.isVisible())) await page.getByTestId('panel-toggle').click();
-  await panel.getByRole('button', { name: 'More' }).click();
-  await page.getByRole('menuitem', { name: 'Browser' }).click();
-  await expect(panel.getByRole('tab', { name: 'Browser' })).toHaveAttribute('aria-selected', 'true');
-  await expect(panel.getByText('When an agent opens a web page', { exact: false })).toBeVisible();
+  // Browser has nothing to show here, so it is not listed; Files and Terminal always are
+  await expect(panel.locator('section[data-section="browser"]')).toHaveCount(0);
+  await expect(panel.locator('section[data-section="files"]')).toBeVisible();
+  await expect(panel.locator('section[data-section="terminal"]')).toBeVisible();
+  const order = await panel.locator('section[data-section]').evaluateAll((els) => els.map((e) => e.getAttribute('data-section')));
+  expect(order).toEqual(['agents', 'artifacts', 'files', 'terminal', 'sources'].filter((s) => order.includes(s)));
+  // a heading opens its full view; Back returns to the list, and the focus is on that heading's button
+  await panel.getByRole('heading', { name: 'Files', exact: true, level: 2 }).getByRole('button', { name: 'Files', exact: true }).click();
+  await expect(panel.getByRole('heading', { name: 'Files', exact: true, level: 2 })).toBeVisible();
+  await expect(panel.getByTestId('panel-back')).toBeVisible();
+  await panel.getByTestId('panel-back').click();
+  await expect(panel.locator('section[data-section="files"]')).toBeVisible();
+  await expect(panel.getByRole('heading', { name: 'Files', exact: true, level: 2 }).getByRole('button', { name: 'Files', exact: true })).toBeFocused();
+});
+
+test('an old saved view does not reopen: the panel opens on its list', async ({ page, person }) => {
+  const r = await finished(person);
+  await openConversation(page, r.cid);
+  const panel = page.getByTestId('right-panel');
+  if (!(await panel.isVisible())) await page.getByTestId('panel-toggle').click();
+  // the panel has saved its key by now; put in the `tab` a version before this one stored
+  await page.evaluate(() => {
+    for (const k of Object.keys(localStorage)) if (k.startsWith('sem.work2.panel.')) {
+      localStorage.setItem(k, JSON.stringify({ ...JSON.parse(localStorage.getItem(k) ?? '{}'), open: true, tab: 'terminal' }));
+    }
+  });
+  await page.reload();
+  await expect(page.locator('.answer table')).toBeVisible();
+  await expect(panel).toBeVisible();
+  await expect(panel.getByTestId('panel-back')).toHaveCount(0);
+  await expect(panel.locator('section[data-section="files"]')).toBeVisible();
+  await expect(panel.getByText('This is not an interactive terminal', { exact: false })).toHaveCount(0);
+});
+
+test('a citation opens Sources at its source; a row of the Sources section opens its own source', async ({ page, person }) => {
+  const r = await finished(person);
+  await openConversation(page, r.cid);
+  const panel = page.getByTestId('right-panel');
+  if (!(await panel.isVisible())) await page.getByTestId('panel-toggle').click();
+  const cite = page.locator('.answer a.cite').first();
+  const n = (await cite.textContent())?.trim();
+  await cite.click();
+  await expect(panel.getByRole('heading', { name: 'Sources', exact: true, level: 2 })).toBeVisible();
+  await expect(panel.locator(`ol[aria-label="Sources"] > li.on[data-n="${n}"]`)).toBeVisible();
+  await panel.getByTestId('panel-back').click();
+  const row = panel.locator('section[data-section="sources"] button.row').nth(1);
+  const other = (await row.getAttribute('data-row'))!.split(':')[1];
+  await row.click();
+  await expect(panel.locator(`ol[aria-label="Sources"] > li.on[data-n="${other}"]`)).toBeVisible();
+});
+
+test.describe('phone', () => {
+  test.use(mobile);
+  test('on a phone the sidebar is a sheet: Back to chat closes it, Escape closes it, and there is no second close button', async ({ page, person }) => {
+    const r = await finished(person);
+    await openConversation(page, r.cid);
+    const panel = page.getByTestId('right-panel');
+    if (await panel.isVisible()) await page.getByTestId('panel-to-chat').click();
+    await page.getByTestId('panel-toggle').click();
+    await expect(panel).toBeVisible();
+    await expect(panel.getByRole('button', { name: 'Close the panel' })).toBeHidden();
+    await panel.getByTestId('panel-to-chat').click();
+    await expect(panel).toBeHidden();
+    await page.getByTestId('panel-toggle').click();
+    await expect(panel).toBeVisible();
+    // it covers the page, so it has the focus while it is open, and the button that opened it has it again afterwards
+    await expect(panel.getByTestId('panel-to-chat')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(panel).toBeHidden();
+    await expect(page.getByTestId('panel-toggle')).toBeFocused();
+  });
 });

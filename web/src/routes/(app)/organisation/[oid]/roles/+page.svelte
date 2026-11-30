@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { plainLine } from '$lib/mdfix';
   import { scrollable } from '$lib/ws/scrollable';
   // Roles are named sets of permissions. Edit the shipped ones or make your own. "Content" permissions (reading and
   // changing files, contexts, memory) can only be granted by name: no catch-all ever includes them.
@@ -39,7 +40,7 @@
 {#each [['org', 'Organisation roles', 'What someone can do for the organisation itself: people, groups, policy.'], ['workspace', 'Workspace roles', 'What someone can do inside a workspace they belong to: files, contexts, agents.']] as [sc, title, lead]}
   <section style="margin-bottom:24px"><h3>{title}</h3><p class="small muted" style="margin:2px 0 8px">{lead}</p>
     <div class="tablewrap" use:scrollable><table class="t"><caption class="sr-only">{title}</caption><thead><tr><th>Role</th><th>What it is for</th><th>Permissions</th><th></th></tr></thead>
-      <tbody>{#each org.roles.filter((r) => r.scope === sc) as r (r.id)}<tr><td><strong>{r.label}</strong> {#if r.system}<span class="chip">Shipped</span>{/if}</td><td class="wrap small muted">{r.description}</td>
+      <tbody>{#each org.roles.filter((r) => r.scope === sc) as r (r.id)}<tr><td><strong>{r.label}</strong> {#if r.system}<span class="chip">Shipped</span>{/if}</td><td class="wrap small muted">{plainLine(r.description)}</td>
         <td class="num">{count(r)}{#if r.denies.length} <span class="chip bad">{r.denies.length} denied</span>{/if}</td>
         <td style="text-align:right"><button class="btn sm ghost" onclick={() => open(r)}>{manage ? 'Edit' : 'View'}</button>{#if manage && !r.system}<button class="btn sm ghost" onclick={() => remove(r)}>Delete</button>{/if}</td></tr>{/each}</tbody></table></div></section>
 {/each}

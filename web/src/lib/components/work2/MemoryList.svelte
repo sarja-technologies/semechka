@@ -91,7 +91,7 @@
   {#snippet footer()}<button class="btn" onclick={() => (add = false)}>Cancel</button><button class="btn primary" type="submit" form="mem-add" disabled={!aText.trim()}>Add memory</button>{/snippet}
 </Modal>
 <Modal open={!!confirm} title="Delete this memory?">
-  <p>“{confirm?.text}”</p><p class="small muted">The agents stop using it. This cannot be undone.</p>
+  <div class="mtext"><Markdown text={confirm?.text ?? ''} /></div><p class="small muted">The agents stop using it. This cannot be undone.</p>
   {#snippet footer()}<button class="btn" onclick={() => (confirm = null)}>Cancel</button><button class="btn danger solid" onclick={remove}>Delete memory</button>{/snippet}
 </Modal>
 

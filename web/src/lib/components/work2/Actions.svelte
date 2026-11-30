@@ -15,7 +15,7 @@
   <button type="button" class="line" aria-expanded={open} onclick={() => (open = !open)}>
     <span class="chev" class:shut={!open} aria-hidden="true"><Icon name="chevdown" size={12} /></span>
     <span>{tools.length} action{tools.length === 1 ? '' : 's'}{failed ? `, ${failed} failed` : ''}</span>
-    {#if running}<StatusMark status="running" bare />{/if}
+    {#if running}<StatusMark status="running" />{/if}
   </button>
   <div class="list" hidden={!open}>
     {#each tools as t (t.id)}<ToolRow {t} who={who?.(t.agent_id) ?? ''} {onterminal} />{/each}

@@ -2,6 +2,8 @@
   // The options of the iPhone Photo preset, shown in the composer's settings only while the preset is on: which quality (each one is a model the routing
   // table recommends), the 9:16 size, and the scene hints the shared prompt builder turns into sentences. Facts come from the server; nothing is guessed here.
   import type { PresetInfo, PortraitSize } from '$lib/media/preset';
+  import Markdown from '$lib/components/Markdown.svelte';
+  import { plainLine } from '$lib/mdfix';
 
   let { info, modelId, sizes, size = $bindable(''), scenes = $bindable([]), onpick, disabled = false }:
     { info: PresetInfo; modelId: string; sizes: PortraitSize[]; size: string; scenes: string[]; onpick: (modelId: string) => void; disabled?: boolean } = $props();
@@ -15,7 +17,7 @@
       {#each info.tiers as t (t.id)}
         {@const ok = t.status === 'ready' && !!t.model_id}
         <button type="button" role="radio" aria-checked={ok && t.model_id === modelId} class="s" class:on={ok && t.model_id === modelId} disabled={!ok || disabled}
-          title={ok ? [t.alias, t.seconds_hint].filter(Boolean).join(': ') : t.reason || 'Not available'} onclick={() => t.model_id && onpick(t.model_id)}>{t.label}</button>
+          title={ok ? [t.alias, t.seconds_hint].filter(Boolean).join(': ') : plainLine(t.reason ?? '') || 'Not available'} onclick={() => t.model_id && onpick(t.model_id)}>{t.label}</button>
       {/each}
     </div>
   </div>
@@ -35,7 +37,7 @@
       </div>
     </div>
   {/if}
-  <p class="tiny muted">{info.description}</p>
+  <div class="tiny muted"><Markdown text={info.description} /></div>
 </div>
 
 <style>

@@ -5,6 +5,7 @@
   import { browserSessions, screenshotUrl, errMsg } from '$lib/work2/client';
   import { agentName, isDone, leadId, type RunFold, type BrowserView } from '$lib/work2/fold';
   import { safeUrl, when } from '$lib/work2/format';
+  import { pageTitle } from '$lib/work2/sidebar.ts';
 
   let { f }: { f: RunFold | null } = $props();
   // the run's sessions as the server lists them (with their state: open or closed), read when the run is opened here and
@@ -39,8 +40,8 @@
   {:else if !cur}<p class="small muted pad">When an agent opens a web page in its browser, you can follow along here: the page, a screenshot, and every action it took.</p>
   {:else}
     {#if sessions.length > 1}
-      <div class="tabs" role="tablist" aria-label="Browser sessions">
-        {#each sessions as s, i (s.id)}<button role="tab" aria-selected={s.id === cur.id} onclick={() => (pick = s.id)}>{who(s) || `Session ${i + 1}`}</button>{/each}
+      <div class="tabs" role="group" aria-label="Browser sessions">
+        {#each sessions as s, i (s.id)}<button aria-pressed={s.id === cur.id} onclick={() => (pick = s.id)}>{who(s) || `Session ${i + 1}`}</button>{/each}
       </div>
     {/if}
     <div class="addr">
@@ -48,11 +49,11 @@
       <span class="url" title={cur.url}>{cur.url || 'No page yet'}</span>
       {#if safeUrl(cur.url)}<a class="btn ghost icon sm" href={cur.url} target="_blank" rel="noopener noreferrer nofollow" aria-label="Open this page in a new tab" title="Open in a new tab"><Icon name="external" size={14} /></a>{/if}
     </div>
-    {#if cur.title}<p class="ttl">{cur.title}</p>{/if}
+    {#if cur.title}<p class="ttl">{pageTitle(cur.title)}</p>{/if}
     {#if cur.state === 'closed'}<p class="tiny muted pad0">The agent has closed this browser; this is the last screenshot it took.</p>{/if}
     <div class="shot">
       {#if shotErr}<p class="small muted">{shotErr}</p>
-      {:else}<img src={screenshotUrl(cur.id, cur.shot || cur.updated_at)} alt={`Screenshot of ${cur.title || cur.url}`} onerror={() => (shotErr = cur.state === 'closed' ? 'The agent closed the browser without taking a screenshot.' : 'No screenshot yet.')} />{/if}
+      {:else}<img src={screenshotUrl(cur.id, cur.shot || cur.updated_at)} alt={`Screenshot of ${pageTitle(cur.title) || cur.url}`} onerror={() => (shotErr = cur.state === 'closed' ? 'The agent closed the browser without taking a screenshot.' : 'No screenshot yet.')} />{/if}
     </div>
     {#if cur.updated_at}<p class="tiny muted pad0">Updated {when(cur.updated_at)}</p>{/if}
     <h3 class="lh">What it did</h3>
@@ -63,11 +64,11 @@
 </div>
 
 <style>
-  .bp { display: flex; flex-direction: column; min-height: 0; flex: 1; overflow: auto; padding-bottom: 12px; }
+  .bp { display: flex; flex-direction: column; padding-bottom: 12px; }
   .pad { margin: 12px; } .pad0 { margin: 2px 12px; }
   .tabs { display: flex; gap: 2px; padding: 6px 8px 0; flex-wrap: wrap; }
   .tabs button { all: unset; cursor: pointer; padding: 0 10px; min-height: 28px; display: inline-flex; align-items: center; border-radius: var(--radius-sm); font-size: 13px; color: var(--fg-2); }
-  .tabs button[aria-selected='true'] { background: var(--selected); color: var(--fg); }
+  .tabs button[aria-pressed='true'] { background: var(--selected); color: var(--fg); }
   .tabs button:focus-visible { outline: 2px solid var(--accent); }
   .addr { display: flex; align-items: center; gap: 6px; margin: 8px 12px 0; padding: 0 4px 0 10px; min-height: 32px; border: 1px solid var(--border); border-radius: 999px; background: var(--card-bg); color: var(--fg-muted); }
   .url { flex: 1; min-width: 0; font-size: 13px; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -5,6 +5,7 @@
   import { toast } from '$lib/toast.svelte';
   import Icon from '$lib/components/Icon.svelte';
   import Modal from '$lib/components/Modal.svelte';
+  import Markdown from '$lib/components/Markdown.svelte';
 
   const mode = $derived(app.me.ui.modes.knowledge);
   const msg = (e: unknown) => (e instanceof ApiError ? e.message : 'Something unexpected happened. Try again.');
@@ -98,7 +99,7 @@
           <button class="btn sm danger" onclick={() => (delOpen = true)}><Icon name="trash" size={15} /> Delete</button>
         {:else}<span class="small muted">You can read this collection but not change it.</span>{/if}
       </div>
-      {#if sel.description}<p class="muted">{sel.description}</p>{/if}
+      {#if sel.description}<div class="muted"><Markdown text={sel.description} /></div>{/if}
 
       {#if sel.can_write}
         <div class="panel" style="margin-bottom:16px"><div class="panel-b row">

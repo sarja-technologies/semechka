@@ -48,7 +48,7 @@ test.describe('phone', () => {
     expect(Math.round(box.height)).toBeGreaterThan(800);
     await openTab(panel, 'Sources');
     await expect(panel.locator('ol[aria-label="Sources"] > li')).toHaveCount(4);
-    await panel.getByRole('button', { name: 'Close the panel' }).click();
+    await page.getByTestId('panel-to-chat').click();
     await expect(panel).toBeHidden();
     const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     expect(over).toBe(0);

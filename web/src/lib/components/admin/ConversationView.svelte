@@ -3,11 +3,14 @@
   import { fmtTime } from './util';
   import { paramsLine, roleLabel, statusTone, STATUS_LABEL, workflowLabel, type FileRef } from '$lib/admin/explorer';
   import MediaThumb from './MediaThumb.svelte';
+  import Markdown from '$lib/components/Markdown.svelte';
+  import UserText from '$lib/components/UserText.svelte';
+  import { plainTitle } from '$lib/mdfix';
   let { conv, onjob, onfile }: { conv: any; onjob: (id: string) => void; onfile: (f: FileRef) => void } = $props();
   const who = (m: any) => (m.role === 'user' ? 'Person' : m.model || 'Assistant');
 </script>
 <div class="panel-h">
-    <div class="grow"><h3>{conv.title || 'Untitled'}</h3>
+    <div class="grow"><h3>{plainTitle(conv.title) || 'Untitled'}</h3>
       <p class="small muted" style="margin:2px 0 0">{conv.owner.display_name ?? conv.owner.email} &lt;{conv.owner.email}&gt; · {conv.mode}{conv.model ? ` · ${conv.model.alias}` : ''} · updated {fmtTime(conv.updated_at)}{conv.expires_at ? ` · kept until ${fmtTime(conv.expires_at)}` : ''}</p></div>
     <span class="chip warn">Recorded access</span>
   </div>
@@ -17,7 +20,11 @@
       {#each conv.messages as m (m.id)}
         <li class={m.role}>
           <div class="meta tiny muted">{who(m)} · {fmtTime(m.created_at)}{m.status && m.status !== 'complete' ? ` · ${m.status}` : ''}</div>
-          {#if m.content}<div class="body">{m.content}</div>{/if}
+          {#if m.content}
+            {#if m.role === 'user'}<div class="body fmt"><UserText text={m.content} /></div>
+            {:else if m.role === 'assistant'}<div class="body fmt"><Markdown text={m.content} /></div>
+            {:else}<div class="body">{m.content}</div>{/if}
+          {/if}
           {#if m.attachment_items?.length}
             <ul class="atts" aria-label="Attachments and reference pictures">
               {#each m.attachment_items as a (a.role + a.id)}
@@ -58,6 +65,10 @@
   .msgs > li { border-left: 2px solid var(--border-strong); padding-left: 12px; min-width: 0; }
   .msgs > li.user { border-color: var(--accent); }
   .body { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; }
+  .body.fmt { white-space: normal; min-width: 0; }
+  .body.fmt :global(table) { display: block; max-width: 100%; overflow-x: auto; }
+  .body.fmt :global(pre) { max-width: 100%; overflow-x: auto; }
+  .body.fmt :global(code) { overflow-wrap: anywhere; }
   .atts, .outs { list-style: none; display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 0; padding: 0; }
   .att { all: unset; box-sizing: border-box; cursor: pointer; display: flex; gap: 8px; align-items: center; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 4px 8px 4px 4px; background: var(--surface); max-width: 260px; }
   .att:disabled { cursor: default; opacity: 0.7; }

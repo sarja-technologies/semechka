@@ -4,6 +4,7 @@
   import { onMount, tick, type Snippet } from 'svelte';
   import Icon from '$lib/components/Icon.svelte';
   import StreamText from '$lib/components/StreamText.svelte';
+  import UserText from '$lib/components/UserText.svelte';
   import Sources from '$lib/components/Sources.svelte';
   import CopyAndSpeed from '$lib/components/CopyAndSpeed.svelte';
   import Message from './Message.svelte';
@@ -112,7 +113,7 @@
         <article class="msg user pending" aria-label="You">
           <div class="body">
             {#if live.userAttachments.length}<div class="tiny muted">{live.userAttachments.length} attachment{live.userAttachments.length === 1 ? '' : 's'}</div>{/if}
-            {#if live.userText}<div class="bubble">{live.userText}</div><div class="acts"><CopyAndSpeed text={live.userText} label="Copy message" /></div>{/if}
+            {#if live.userText}<div class="bubble"><UserText text={live.userText} /></div><div class="acts"><CopyAndSpeed text={live.userText} label="Copy message" /></div>{/if}
           </div>
         </article>
       {/if}

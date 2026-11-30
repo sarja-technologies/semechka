@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Markdown from '$lib/components/Markdown.svelte';
   // REA, the video reverse engineer. Upload a video (or take one from the Library); the engine measures what is visible in it: shots, camera, light, colour.
   // With scene descriptions on, a vision model on the Spark describes each shot from its keyframes and writes prompts for a similar clip. It reports what it
   // sees and measures. It does not recover how the video was made, and this page says so.
@@ -103,7 +104,7 @@
           {#if view.clip}
             <div class="blk card" data-testid="rea-clip">
               <h2>Reconstructed prompt</h2>
-              {#if view.clip.summary}<p>{view.clip.summary}</p>{/if}
+              {#if view.clip.summary}<Markdown text={view.clip.summary} />{/if}
               {#if view.clip.style}<p class="small muted">Style: {view.clip.style}</p>{/if}
               <label class="sr-only" for="rea-clip-prompt">Reconstructed prompt for the whole video</label>
               <textarea id="rea-clip-prompt" class="prompt" readonly rows="5" value={view.clip.prompt}></textarea>
@@ -119,7 +120,7 @@
                   {#if s.frames.length}
                     <div class="frames">{#each s.frames as f (f.name)}<figure><img src={reaFileUrl(job.id, f.name)} alt="Shot {s.index + 1}, keyframe at {secs(f.t)}" loading="lazy" /><figcaption class="tiny muted">{secs(f.t)}</figcaption></figure>{/each}</div>
                   {/if}
-                  {#if s.description}<p class="desc">{s.description}</p>
+                  {#if s.description}<div class="desc"><Markdown text={s.description} /></div>
                   {:else}<p class="small muted">No scene description for this shot.</p>{/if}
                   {#if s.subjects.length}<p class="small"><strong>Subjects:</strong> {s.subjects.join(', ')}</p>{/if}
                   {#if s.facts.length || s.measured.length}<dl class="kv small">{#each [...s.facts, ...s.measured] as [k, v] (k)}<dt>{k}</dt><dd>{v}</dd>{/each}</dl>{/if}

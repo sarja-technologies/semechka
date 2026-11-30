@@ -2,6 +2,7 @@
   // A reply that is still arriving. Finished blocks become fixed DOM nodes and are never touched again; only the
   // unfinished tail is re-rendered, at most once per animation frame however fast tokens arrive.
   import { renderMarkdown, stableBoundary, onCodeCopyClick } from '$lib/markdown';
+  import { completeOpenMarks } from '$lib/mdfix';
   let { text }: { text: string } = $props();
   let frozen = $state<string[]>([]), tail = $state('');
   let upto = 0, raf = 0;
@@ -11,7 +12,7 @@
     if (t.length < upto) { frozen = []; upto = 0; } // a new reply reused this component
     const b = stableBoundary(t, upto);
     if (b > upto) { frozen.push(renderMarkdown(t.slice(upto, b))); upto = b; }
-    tail = renderMarkdown(t.slice(upto));
+    tail = renderMarkdown(completeOpenMarks(t.slice(upto)));   // an open ** or a bare ## is not shown until it is complete
   }
   $effect(() => {
     text; // track

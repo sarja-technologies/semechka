@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import Wordmark from './Wordmark.svelte';
+  import Markdown from '$lib/components/Markdown.svelte';
   import { app } from '$lib/session.svelte';
   let { title, children, wide = false }: { title: string; children: Snippet; wide?: boolean } = $props();
 </script>
@@ -9,7 +10,7 @@
     <div class="brand"><Wordmark size={22} logo={app.brand.login_logo !== false} /></div>
     <h1>{title}</h1>
     {@render children()}
-    {#if app.brand.signin_message}<p class="hint note">{app.brand.signin_message}</p>{/if}
+    {#if app.brand.signin_message}<div class="hint note"><Markdown text={app.brand.signin_message} /></div>{/if}
   </div>
   {#if app.brand.footer_text || app.brand.support_url}
     <footer class="foot small muted">{app.brand.footer_text}{#if app.brand.support_url} <a href={app.brand.support_url}>Help</a>{/if}</footer>

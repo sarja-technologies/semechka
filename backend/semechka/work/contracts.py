@@ -91,6 +91,7 @@ class ModelInfo:
     backend_kind: str       # "llamacpp" | "yaob" | "openai_compat" | ...
     state: Literal["loaded", "loading", "unloaded", "unavailable"]
     caps: ModelCaps
+    icon: dict | None = None  # the icon Chat shows for this model (catalog_svc.profile_of), or None
 
 
 @dataclass

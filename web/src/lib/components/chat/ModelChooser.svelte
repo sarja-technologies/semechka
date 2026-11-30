@@ -9,6 +9,8 @@
   import { errText } from '$lib/chat/thread.svelte';
   import Icon from '$lib/components/Icon.svelte';
   import ModelIcon from './ModelIcon.svelte';
+  import Markdown from '$lib/components/Markdown.svelte';
+  import { plainLine, plainTitle } from '$lib/mdfix';
 
   let { catalog, op = 'text', value = $bindable(), disabled = false, label = 'Model', needVision = false, placement = 'up' }:
     { catalog: any; op?: Operation; value: string | undefined; disabled?: boolean; label?: string; needVision?: boolean; /** the composer sits at the foot of the screen, so its list opens upward; a form higher up opens it downward */ placement?: 'up' | 'down' } = $props();
@@ -136,7 +138,7 @@
                 <span class="chev" class:shut={collapsed[s.id]}><Icon name="chevdown" size={12} /></span>{s.title}<span class="n">{s.ids.length}</span>
               </button>
             {:else}<div class="gh static" role="presentation">{s.title}</div>{/if}
-            {#if s.description && !collapsed[s.id]}<p class="gd">{s.description}</p>{/if}
+            {#if s.description && !collapsed[s.id]}<div class="gd"><Markdown text={s.description} /></div>{/if}
           {/if}
           {#if !(s.foldable && collapsed[s.id])}
             {#each s.ids as id (s.id + id)}
@@ -151,16 +153,16 @@
                   <span class="txt">
                     <span class="al"><span class="lb">{m.label}</span>
                       {#if m.state && STATE[m.state]}<span class="st" data-state={m.state} title={STATE[m.state]}><span class="sr-only">{STATE[m.state]}</span></span>{/if}
-                      {#if m.access_label && !s.off}<span class="tag" title={m.access_note}>{m.access_label}</span>{/if}
+                      {#if m.access_label && !s.off}<span class="tag" title={plainTitle(m.access_note)}>{m.access_label}</span>{/if}
                       {#if m.external}<span class="tag warn">External service</span>{/if}
                     </span>
-                    {#if m.sub}<span class="ln">{m.sub}</span>{/if}
+                    {#if m.sub}<span class="ln">{plainLine(m.sub)}</span>{/if}
                     {#if detailed}
                       {#if who(m) || facts(m)}<span class="ln">{[who(m), facts(m)].filter(Boolean).join(' · ')}</span>{/if}
-                      {#if m.description}<span class="ds">{m.description}</span>{/if}
+                      {#if m.description}<span class="ds">{plainLine(m.description)}</span>{/if}
                       {#if m.real_id && m.real_id !== m.label}<span class="ln mono">{m.real_id}</span>{/if}
                     {:else if who(m) && !m.sub}<span class="ln">{who(m)}</span>{/if}
-                    {#if s.off && m.reason}<span class="ln">{m.reason}</span>{/if}
+                    {#if s.off && m.reason}<span class="ln">{plainLine(m.reason)}</span>{/if}
                     {#if needVision && !s.off && !sees(m)}<span class="ln warn">Cannot read images: it receives only their file names</span>{/if}
                   </span>
                   {#if !s.off}

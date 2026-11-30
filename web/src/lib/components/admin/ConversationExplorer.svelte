@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { plainTitle } from '$lib/mdfix';
   import { untrack } from 'svelte';
   // Search the conversations of every person in reach, then open one to read it with its media in context.
   import { listConversations, readConversation, type Meta } from '$lib/admin/client';
@@ -39,7 +40,7 @@
         <ul class="cl" aria-busy={busy}>
           {#each items as c (c.id)}
             <li><button class="ci" class:on={open?.id === c.id} aria-current={open?.id === c.id ? 'true' : undefined} onclick={() => view(c)} disabled={!!loading}>
-              <span class="t"><strong>{c.title || 'Untitled'}</strong>{#if c.status !== 'active'}<span class="chip {statusTone(c.status)}">{STATUS_LABEL[c.status]}</span>{/if}</span>
+              <span class="t"><strong>{plainTitle(c.title) || 'Untitled'}</strong>{#if c.status !== 'active'}<span class="chip {statusTone(c.status)}">{STATUS_LABEL[c.status]}</span>{/if}</span>
               <span class="tiny muted">{c.owner.display_name} · {c.mode}{c.models.length ? ` · ${c.models.map((m: any) => m.alias).join(', ')}` : ''}</span>
               <span class="tiny muted">{c.messages} message{c.messages === 1 ? '' : 's'}{c.media_items ? ` · ${c.media_items} picture/video` : ''}{c.failed_messages ? ` · ${c.failed_messages} failed` : ''} · {fmtTime(c.updated_at)}</span></button></li>
           {/each}

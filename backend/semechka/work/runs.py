@@ -1108,6 +1108,26 @@ def _follow_up(st, s, run: WkRun) -> str | None:
 
 
 # ---- views -----------------------------------------------------------------------------------------------------------------
+def artifact_records(s, run_ids: list[str] | None = None, *, run: WkRun | None = None) -> list[tuple[str, str, dict]]:
+    """The artifact records the tool calls of runs saved: (run_id, agent_id, record) in call order. One query for the given
+    runs (or for one run); the records are the ones the tool_result and artifact_added events carry, so the chat and the
+    event stream agree. Reads only the three columns it needs (no arguments or results)."""
+    q = select(WkToolCall.run_id, WkToolCall.agent_id, WkToolCall.artifacts).where(WkToolCall.artifacts.isnot(None))
+    if run is not None:
+        q = q.where(WkToolCall.run_id == run.id)
+    elif run_ids is not None:
+        if not run_ids:
+            return []
+        q = q.where(WkToolCall.run_id.in_(run_ids))
+    q = q.order_by(WkToolCall.step_n, WkToolCall.idx)
+    out: list[tuple[str, str, dict]] = []
+    for rid, aid, arts in s.execute(q).all():
+        for x in arts if isinstance(arts, list) else []:
+            if isinstance(x, dict):
+                out.append((rid, aid or "", x))
+    return out
+
+
 def run_view(st, s, run: WkRun) -> dict:
     tasks = list(s.execute(select(WkTask).where(WkTask.run_id == run.id).order_by(WkTask.created_at)).scalars())
     agents = list(s.execute(select(WkAgent).where(WkAgent.run_id == run.id).order_by(WkAgent.created_at)).scalars())
@@ -1115,9 +1135,12 @@ def run_view(st, s, run: WkRun) -> dict:
                                                                            WkToolCall.status == "awaiting_approval")).scalar_one()
     approvals = [call_out(st, tc, run.org_id) for tc in s.execute(
         select(WkToolCall).where(WkToolCall.run_id == run.id, WkToolCall.status == "awaiting_approval")).scalars()]
+    # the run's saved artifacts ride with its snapshot, so the panel can list them without replaying the run's events
+    saved = [{**x, "agent_id": aid, "run_id": rid} for rid, aid, x in artifact_records(s, run=run)]
     return {**run_out(run), "plan": plan_of(st, s, run), "tasks": [task_out(st, t, run.org_id) for t in tasks],
             "agents": [agent_out(a) for a in agents], "pending_approvals": pending, "approvals": approvals,
-            "answer_speed": answer_speed(st, s, run) if run.result_enc else None}
+            "answer_speed": answer_speed(st, s, run) if run.result_enc else None,
+            "artifact_count": len(saved), "artifacts": saved}
 
 
 def list_runs(st, s, user_id: str, *, active: bool, limit: int = 50, project_id: str | None = None) -> list[dict]:
@@ -1127,6 +1150,7 @@ def list_runs(st, s, user_id: str, *, active: bool, limit: int = 50, project_id:
     if active:
         q = q.where(WkRun.status.not_in(RUN_TERMINAL))
     out = []
+    # no artifact count here: the web reads it from a run's snapshot (run_view), and the active list is polled every few seconds
     for run in s.execute(q.order_by(WkRun.updated_at.desc()).limit(limit)).scalars():
         n = s.execute(select(func.count()).select_from(WkToolCall).where(WkToolCall.run_id == run.id,
                                                                          WkToolCall.status == "awaiting_approval")).scalar_one()

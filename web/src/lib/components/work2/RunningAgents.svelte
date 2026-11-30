@@ -8,6 +8,7 @@
   import { askFor, openAgent, panel } from '$lib/work2/panel.svelte';
   import { loadActive, selectProfile, w2 } from '$lib/work2/store.svelte';
   import type { AgentRec, RunRec } from '$lib/work2/types';
+  import { plainTitle } from '$lib/mdfix';
   let { activeId = null, onpick }: { activeId?: string | null; onpick: () => void } = $props();
 
   const runs = $derived(w2.active.filter((r) => r.agents?.length));
@@ -22,7 +23,7 @@
     return () => clearInterval(t);
   });
 
-  const titleOf = (r: RunRec) => w2.conversations.find((c) => c.id === r.conversation_id)?.title || r.title || 'Untitled';
+  const titleOf = (r: RunRec) => plainTitle(w2.conversations.find((c) => c.id === r.conversation_id)?.title || r.title) || 'Untitled';
   async function open(r: RunRec, a: AgentRec) {
     onpick();
     if (r.conversation_id === activeId) { openAgent(r.id, a.id); return; }
@@ -56,11 +57,15 @@
   h2 { font-size: 12px; font-weight: 500; color: var(--fg-muted); margin: 12px 8px 4px; }
   ul { list-style: none; margin: 0; padding: 0; }
   .conv { margin: 6px 8px 2px; font-size: 13px; color: var(--fg-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .row { all: unset; box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 32px; padding: 5px 8px; border-radius: var(--radius-sm); cursor: pointer; }
+  /* a name and its status share a line when both fit; otherwise the status wraps under the name (the name is only cut when it is wider than the row) */
+  .row { all: unset; box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 8px; width: 100%; min-height: 32px; padding: 5px 8px; border-radius: var(--radius-sm); cursor: pointer; }
   .row.kid { padding-left: 22px; }
-  .row:hover { background: var(--hover); } .row.on { background: var(--selected); }
+  .row:hover { background: var(--hover); }
+  /* the open row: the accent faintly mixed into the sidebar (8%, so every status colour keeps 4.5:1 on it) and a bolder name; hover keeps it */
+  .row.on, .row.on:hover { background: color-mix(in srgb, var(--accent) 8%, var(--sidebar-bg)); }
+  .row.on .who { font-weight: 600; }
   .row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-  .who { font-size: 14px; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .who { font-size: 14px; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; max-width: 100%; }
   .state { flex: none; }
   @media (pointer: coarse) { .row { min-height: 44px; } }
 </style>

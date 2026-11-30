@@ -12,6 +12,7 @@
   import Icon from '$lib/components/Icon.svelte';
   import Modal from '$lib/components/Modal.svelte';
   import Wordmark from '$lib/components/Wordmark.svelte';
+  import { plainTitle } from '$lib/mdfix';
 
   let { activeId = null, onnew, ondeleted, oncollapse }: { activeId?: string | null; onnew: () => void; ondeleted: (id: string) => void; oncollapse: () => void } = $props();
 
@@ -154,10 +155,10 @@
       <input class="input ren" bind:value={renaming.title} maxlength="200" aria-label="Conversation name" autofocus
         onkeydown={(e) => { if (e.key === 'Enter') saveRename(); else if (e.key === 'Escape') { e.stopPropagation(); renaming = null; } }} onblur={saveRename} />
     {:else}
-      <a class="ci" href={`${base}/${c.id}`} data-id={c.id} aria-current={c.id === activeId ? 'page' : undefined} onclick={close} title={c.title}>
-        {#if c.pinned && f.pinning}<span class="pi" aria-label="Pinned"><Icon name="pin" size={12} /></span>{/if}<span class="tt">{c.title}</span>
+      <a class="ci" href={`${base}/${c.id}`} data-id={c.id} aria-current={c.id === activeId ? 'page' : undefined} onclick={close} title={plainTitle(c.title)}>
+        {#if c.pinned && f.pinning}<span class="pi" aria-label="Pinned"><Icon name="pin" size={12} /></span>{/if}<span class="tt">{plainTitle(c.title)}</span>
       </a>
-      <button class="more" aria-label={`Actions for ${c.title}`} aria-haspopup="menu" aria-expanded={menu?.id === c.id} onclick={(e) => openMenu(e, c.id, 'conv')}><Icon name="more" size={16} /></button>
+      <button class="more" aria-label={`Actions for ${plainTitle(c.title)}`} aria-haspopup="menu" aria-expanded={menu?.id === c.id} onclick={(e) => openMenu(e, c.id, 'conv')}><Icon name="more" size={16} /></button>
     {/if}
   </li>
 {/snippet}
@@ -251,7 +252,7 @@
 {/if}
 
 <Modal open={!!confirmDel} title="Delete this conversation?">
-  <p>“{confirmDel?.title}”, every version of every reply in it, its attachments and the pictures and videos made in it will be deleted from this server. This cannot be undone.</p>
+  <p>“{plainTitle(confirmDel?.title)}”, every version of every reply in it, its attachments and the pictures and videos made in it will be deleted from this server. This cannot be undone.</p>
   <p class="small muted">Copies in server backups are removed when those backups expire on their own schedule. Pictures sent to the inference engine to be edited or animated are kept by the engine under its own policy.</p>
   {#snippet footer()}<button class="btn" onclick={() => (confirmDel = null)}>Cancel</button><button class="btn danger solid" onclick={remove}>Delete conversation</button>{/snippet}
 </Modal>

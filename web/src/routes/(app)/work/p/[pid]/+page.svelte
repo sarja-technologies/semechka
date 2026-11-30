@@ -5,7 +5,10 @@
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import Icon from '$lib/components/Icon.svelte';
+  import Markdown from '$lib/components/Markdown.svelte';
   import Modal from '$lib/components/Modal.svelte';
+  import { plainTitle } from '$lib/mdfix';
+  import { artifactName } from '$lib/work2/sidebar.ts';
   import KnowledgeList from '$lib/components/work2/KnowledgeList.svelte';
   import MemoryList from '$lib/components/work2/MemoryList.svelte';
   import FilesPanel from '$lib/components/work2/FilesPanel.svelte';
@@ -68,7 +71,7 @@
   let archive = $state(false);
   async function doArchive() {
     if (!p) return;
-    try { await W.updateProject(p.id, { status: 'archived' }); dropProject(p.id); toast(`${p.name} archived`); goto('/work'); } catch (x) { toast(W.errMsg(x), 'bad'); }
+    try { await W.updateProject(p.id, { status: 'archived' }); dropProject(p.id); toast(`${plainTitle(p.name)} archived`); goto('/work'); } catch (x) { toast(W.errMsg(x), 'bad'); }
     archive = false;
   }
   const SECTIONS = [['about', 'Brief'], ['knowledge', 'Knowledge'], ['files', 'Files'], ['decisions', 'Decisions'], ['findings', 'Findings'], ['artifacts', 'Artifacts'], ['memory', 'Memory'], ['history', 'Task history'], ['archive', 'Archive']];
@@ -81,7 +84,7 @@
   {:else if p}
     <nav class="toc" aria-label="Sections">{#each SECTIONS as [id, l] (id)}<a href={`#${id}`}>{l}</a>{/each}</nav>
     <div class="body">
-      <h1>{p.name}</h1>
+      <h1>{plainTitle(p.name)}</h1>
       <form id="project-form" onsubmit={save}>
         <section id="about">
           <h2>Brief</h2>
@@ -102,7 +105,7 @@
 
       <section id="knowledge"><h2>Knowledge</h2><KnowledgeList owner={{ project: p.id }} name="this project" /></section>
       <section id="files"><h2>Files</h2><p class="hint">The project's workspace: what the agents write and run in, shared by its conversations.</p>
-        <div class="filesbox"><FilesPanel owner={{ project: p.id }} label={`Workspace of ${p.name}`} /></div></section>
+        <div class="filesbox"><FilesPanel owner={{ project: p.id }} label={`Workspace of ${plainTitle(p.name)}`} back /></div></section>
 
       <section id="decisions">
         <div class="sh"><h2>Decisions</h2><button class="btn ghost sm" onclick={() => { dErr = ''; dOpen = true; }}><Icon name="plus" size={14} /> Record a decision</button></div>
@@ -110,11 +113,11 @@
         {:else if !decisions.length}<p class="small muted">Decisions recorded here are given to the agents in every conversation of the project.</p>
         {:else}
           <ul class="rows">{#each decisions as d (d.id)}
-            <li><div class="tx"><strong>{d.title}</strong><p>{d.decision}</p>{#if d.rationale}<p class="small muted">{d.rationale}</p>{/if}</div>
-              <label class="sr-only" for={`ds-${d.id}`}>Status of {d.title}</label>
+            <li><div class="tx"><strong>{plainTitle(d.title)}</strong><Markdown text={d.decision} />{#if d.rationale}<div class="small muted"><Markdown text={d.rationale} /></div>{/if}</div>
+              <label class="sr-only" for={`ds-${d.id}`}>Status of {plainTitle(d.title)}</label>
               <select id={`ds-${d.id}`} class="input st" value={d.status} onchange={(e) => setDecision(d, (e.currentTarget as HTMLSelectElement).value)}>
                 {#each Object.entries(DSTATUS) as [k, l] (k)}<option value={k}>{l}</option>{/each}</select>
-              <button class="btn ghost icon sm" onclick={() => (dDel = d)} aria-label={`Delete decision ${d.title}`} title="Delete"><Icon name="trash" size={14} /></button></li>
+              <button class="btn ghost icon sm" onclick={() => (dDel = d)} aria-label={`Delete decision ${plainTitle(d.title)}`} title="Delete"><Icon name="trash" size={14} /></button></li>
           {/each}</ul>
         {/if}
       </section>
@@ -123,15 +126,15 @@
         <h2>Findings</h2>
         {#if listErr.findings}<p class="small err">{listErr.findings}</p>
         {:else if !findings.length}<p class="small muted">Claims the agents checked, with their status, appear here.</p>
-        {:else}{#each FGROUPS as [k, l] (k)}{@const g = findings.filter((x) => x.status === k)}{#if g.length}<h3>{l}</h3><ul class="plain">{#each g as x (x.id)}<li>{x.claim}{#if x.notes}<span class="small muted"> {x.notes}</span>{/if}</li>{/each}</ul>{/if}{/each}{/if}
+        {:else}{#each FGROUPS as [k, l] (k)}{@const g = findings.filter((x) => x.status === k)}{#if g.length}<h3>{l}</h3><ul class="plain">{#each g as x (x.id)}<li><Markdown text={x.claim} />{#if x.notes}<div class="small muted"><Markdown text={x.notes} /></div>{/if}</li>{/each}</ul>{/if}{/each}{/if}
       </section>
 
       <section id="artifacts">
         <h2>Artifacts</h2>
         {#if listErr.artifacts}<p class="small err">{listErr.artifacts}</p>
         {:else if !artifacts.length}<p class="small muted">Reports, documents and data produced in this project appear here.</p>
-        {:else}<ul class="rows">{#each artifacts as a (a.id)}<li><Icon name="file" size={15} /><span class="nm">{a.title}</span><span class="small muted">{[a.size != null ? bytes(a.size) : '', day(a.created_at)].filter(Boolean).join(', ')}</span>
-          <a class="btn ghost icon sm" href={W.artifactContentUrl(a.id)} download aria-label={`Download ${a.title}`} title="Download"><Icon name="download" size={14} /></a></li>{/each}</ul>{/if}
+        {:else}<ul class="rows">{#each artifacts as a (a.id)}<li><Icon name="file" size={15} /><span class="nm">{artifactName(a.title, a.workspace_path)}</span><span class="small muted">{[a.size != null ? bytes(a.size) : '', day(a.created_at)].filter(Boolean).join(', ')}</span>
+          <a class="btn ghost icon sm" href={W.artifactContentUrl(a.id)} download aria-label={`Download ${artifactName(a.title, a.workspace_path)}`} title="Download"><Icon name="download" size={14} /></a></li>{/each}</ul>{/if}
       </section>
 
       <section id="memory"><h2>Memory</h2><MemoryList profileId={p.profile_id} projectId={p.id} /></section>
@@ -140,7 +143,7 @@
         <h2>Task history</h2>
         {#if listErr.runs}<p class="small err">{listErr.runs}</p>
         {:else if !runs.length}<p class="small muted">Runs in this project's conversations are listed here.</p>
-        {:else}<ul class="rows">{#each runs as r (r.id)}<li><StatusMark status={r.status} bare /><a class="nm" href={`/work/c/${r.conversation_id}`}>{r.title || 'Untitled run'}</a>
+        {:else}<ul class="rows">{#each runs as r (r.id)}<li><StatusMark status={r.status} bare /><a class="nm" href={`/work/c/${r.conversation_id}`}>{plainTitle(r.title) || 'Untitled run'}</a>
           <span class="small muted">{[day(r.started_at ?? r.created_at), duration(r.used_wall_ms ?? elapsed(r.started_at, r.finished_at) ?? undefined)].filter(Boolean).join(', ')}</span></li>{/each}</ul>{/if}
       </section>
 
@@ -163,11 +166,11 @@
   {#snippet footer()}<button class="btn" onclick={() => (dOpen = false)}>Cancel</button><button class="btn primary" type="submit" form="dec-form" disabled={!dT.trim() || !dD.trim()}>Record decision</button>{/snippet}
 </Modal>
 <Modal open={!!dDel} title="Delete this decision?">
-  <p>“{dDel?.title}” will no longer be given to the agents. To keep it on record, set it to Superseded instead.</p>
+  <p>“{plainTitle(dDel?.title)}” will no longer be given to the agents. To keep it on record, set it to Superseded instead.</p>
   {#snippet footer()}<button class="btn" onclick={() => (dDel = null)}>Cancel</button><button class="btn danger solid" onclick={delDecision}>Delete decision</button>{/snippet}
 </Modal>
 <Modal bind:open={archive} title="Archive this project?">
-  <p><strong>{p?.name}</strong> and its conversations leave the sidebar. Its files, knowledge, decisions and findings stay on the server.</p>
+  <p><strong>{plainTitle(p?.name)}</strong> and its conversations leave the sidebar. Its files, knowledge, decisions and findings stay on the server.</p>
   {#snippet footer()}<button class="btn" onclick={() => (archive = false)}>Cancel</button><button class="btn primary" onclick={doArchive}>Archive project</button>{/snippet}
 </Modal>
 
@@ -185,11 +188,11 @@
   h2 { font-size: 16px; margin-bottom: 10px; }
   h3 { font-size: 14px; margin: 10px 0 4px; }
   .sh { display: flex; align-items: center; justify-content: space-between; gap: 8px; } .sh h2 { margin-bottom: 6px; }
-  .filesbox { height: 360px; display: flex; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+  .filesbox { position: relative; height: 360px; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius); overflow: auto; overscroll-behavior: contain; }
   .rows { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--border); }
   .rows li { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 6px 2px; border-bottom: 1px solid var(--border); font-size: 14px; }
   .rows li > :global(svg) { flex: none; color: var(--fg-muted); }
-  .rows .tx { flex: 1; min-width: 0; } .rows .tx p { margin: 2px 0 0; }
+  .rows .tx { flex: 1; min-width: 0; }
   .rows .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
   .rows .st { width: auto; min-height: 30px; padding: 2px 6px; font-size: 13px; flex: none; }
   .plain { margin: 0; padding-left: 20px; display: grid; gap: 4px; font-size: 14px; }

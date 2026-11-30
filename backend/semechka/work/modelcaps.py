@@ -616,7 +616,31 @@ def _build(st, s, pairs: list[tuple[Model, Backend, bool, bool]]) -> list[ModelI
     res = {bid: residency(st, s, b) for bid, b in backends.items()}
     probes = _probe_rows(s, set(backends))
     mc = _min_ctx(st, s)
-    return [_info(st, s, m, b, res=res.get(b.id), probes=probes, min_ctx=mc, restricted=r, external=x) for m, b, r, x in pairs]
+    infos = [_info(st, s, m, b, res=res.get(b.id), probes=probes, min_ctx=mc, restricted=r, external=x) for m, b, r, x in pairs]
+    icons, logos = _icon_settings(st, s)
+    for info, (m, *_rest) in zip(infos, pairs):
+        info.icon = icon_of(m, icons, logos)
+    return infos
+
+
+def _icon_settings(st, s) -> tuple[dict, bool]:
+    """The two settings Chat reads for model icons (routers/catalog.py): administrator uploads and developer logos."""
+    try:
+        return (st.settings.deployment(s, "models.provider_icons") or {}), bool(st.settings.deployment(s, "models.developer_logos"))
+    except (KeyError, TypeError, ValueError):
+        return {}, False
+
+
+def icon_of(m: Model, icons: dict, logos: bool) -> dict | None:
+    """The icon of one model, exactly as Chat computes it (catalog_svc.profile_of). Only icon fields are returned: an icon
+    with no logo, upload or mark is None, which the page draws with its own fallback. An unreadable model gives None."""
+    try:
+        icon = catalog_svc.profile_of(m, icons, logos).get("icon")
+    except Exception:  # one bad catalogue row must not hide every model's icon
+        return None
+    if not isinstance(icon, dict) or not any(icon.get(k) for k in ("asset", "logo", "mark", "tone")):
+        return None
+    return {k: v for k, v in icon.items() if v not in (None, "", False)}
 
 
 # =========================================================================================================================
@@ -793,7 +817,8 @@ def models_payload(infos: list[ModelInfo]) -> list[dict]:
                     "base": base_id(i.real_id) if i.backend_kind == "llamacpp" else i.real_id,
                     "context_profile": context_profile(i.real_id) if i.backend_kind == "llamacpp" else "", "vision": c.vision, "streaming": c.streaming, "parallel": c.parallel,
                     "memory_gib": c.memory_gib, "work_ready": c.work_ready, "limitations": list(c.limitations),
-                    "evidence": json.loads(json.dumps(c.evidence, default=str))})
+                    "evidence": json.loads(json.dumps(c.evidence, default=str)),
+                    "icon": i.icon})
     return out
 
 

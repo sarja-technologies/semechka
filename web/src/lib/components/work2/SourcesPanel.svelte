@@ -7,6 +7,8 @@
   import { findings as loadFindings, errMsg } from '$lib/work2/client';
   import { day, safeUrl, site } from '$lib/work2/format';
   import { panel } from '$lib/work2/panel.svelte';
+  import { plainLine } from '$lib/mdfix';
+  import { pageTitle, snippetText } from '$lib/work2/sidebar.ts';
   import type { FindingRec, SourceRec } from '$lib/work2/types';
 
   let { sources, projectId = null, runIds = [], loading = false }: { sources: SourceRec[]; projectId?: string | null; runIds?: string[]; loading?: boolean } = $props();
@@ -40,10 +42,10 @@
         <li data-n={s.n} class:on={panel.source === s.n}>
           <span class="n">{s.n}</span>
           <div class="b">
-            {#if safeUrl(s.url)}<a href={s.url} target="_blank" rel="noopener noreferrer nofollow">{s.title || site(s.url) || s.url}</a>{:else}<span>{s.title || s.url}</span>{/if}
+            {#if safeUrl(s.url)}<a href={s.url} target="_blank" rel="noopener noreferrer nofollow">{pageTitle(s.title) || site(s.url) || s.url}</a>{:else}<span>{pageTitle(s.title) || s.url}</span>{/if}
             <span class="u" title={s.final_url || s.url}>{s.final_url || s.url}</span>
             <span class="tiny muted">{[s.kind && s.kind !== 'web' ? { pdf: 'PDF', academic: 'Paper', file: 'File', browser: 'Browser page' }[s.kind] ?? s.kind : '', s.retrieved_at ? `retrieved ${day(s.retrieved_at)}` : '', s.meta?.published ? `published ${s.meta.published}` : ''].filter(Boolean).join(', ')}</span>
-            {#if s.snippet}<p class="sn">{s.snippet}</p>{/if}
+            {#if s.snippet}<p class="sn">{snippetText(s.snippet)}</p>{/if}
           </div>
         </li>
       {/each}
@@ -60,7 +62,7 @@
           {@const g = mine.filter((x) => x.status === k)}
           {#if g.length}
             <h4 class="fg {k}">{#if k === 'verified'}<Icon name="check" size={13} />{:else if k === 'conflicting'}<Icon name="warn" size={13} />{:else if k === 'assumption'}<Icon name="info" size={13} />{:else}<Icon name="help" size={13} />{/if}{label}</h4>
-            <ul class="fl">{#each g as x (x.id)}<li>{x.claim}{#if x.source_ids?.length}<span class="refs">{#each x.source_ids as sid (sid)}{#if srcN(sid)}<button class="cite" onclick={() => (panel.source = srcN(sid)!)} aria-label={`Source ${srcN(sid)}`}>{srcN(sid)}</button>{/if}{/each}</span>{/if}{#if x.notes}<span class="tiny muted nt">{x.notes}</span>{/if}</li>{/each}</ul>
+            <ul class="fl">{#each g as x (x.id)}<li>{plainLine(x.claim)}{#if x.source_ids?.length}<span class="refs">{#each x.source_ids as sid (sid)}{#if srcN(sid)}<button class="cite" onclick={() => (panel.source = srcN(sid)!)} aria-label={`Source ${srcN(sid)}`}>{srcN(sid)}</button>{/if}{/each}</span>{/if}{#if x.notes}<span class="tiny muted nt">{plainLine(x.notes)}</span>{/if}</li>{/each}</ul>
           {/if}
         {/each}
       {/if}
@@ -69,7 +71,7 @@
 </div>
 
 <style>
-  .sp { flex: 1; min-height: 0; overflow: auto; padding: 6px 0 16px; }
+  .sp { padding: 6px 0 16px; }
   .pad { margin: 12px; }
   .src { list-style: none; margin: 0; padding: 0 6px; display: grid; gap: 2px; }
   .src li { display: flex; gap: 10px; padding: 8px 8px; border-radius: var(--radius-sm); scroll-margin: 8px; }

@@ -62,6 +62,8 @@ test.describe('Trinodal run record in the technical details', () => {
     const page = await as('tech');
     await page.goto('/chat');
     const open = page.getByRole('button', { name: 'Details', exact: true }); // "Hide details" when an earlier spec left the drawer open
+    // one of the two is always there once the page has loaded; count() does not wait, so wait for it first
+    await expect(page.getByRole('button', { name: /^(Details|Hide details)$/ })).toBeVisible();
     if (await open.count()) await open.click();
     await send(page, 'path please');
     await expect(page.locator('article.msg.assistant').last()).toContainText('Hello');

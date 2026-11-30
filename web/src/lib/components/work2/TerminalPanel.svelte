@@ -42,27 +42,34 @@
   let open = $state<Record<string, boolean>>({});
   const isOpen = (e: Entry) => open[e.key] ?? (e.status === 'running' || e.key === entries[entries.length - 1]?.key);
 
-  let cmd = $state(''), sending = $state(false), list: HTMLDivElement | undefined = $state(), input: HTMLInputElement | undefined = $state();
+  const where = $derived('project' in owner ? "this project's workspace" : "this chat's workspace");
+  let cmd = $state(''), sending = $state(false), end: HTMLDivElement | undefined = $state(), input: HTMLInputElement | undefined = $state();
   const history = $derived(execsFor(owner).map((x) => x.command));
   let hi = -1;
+  // the page follows the output while the person is at the bottom of the panel, and jumps to it after a command they ran
+  function follow(force = false) {
+    const box = end?.closest('.body') as HTMLElement | null | undefined;
+    // only the panel's own box scrolls: scrollIntoView would also move the boxes around it, and so the whole page
+    if (box && (force || box.scrollHeight - box.scrollTop - box.clientHeight < 80)) box.scrollTop = box.scrollHeight;
+  }
   async function run() {
     const c = cmd.trim(); if (!c || sending) return;
     sending = true; cmd = ''; hi = -1;
     await runCommand(owner, c);
     sending = false;
-    await tick(); list?.scrollTo({ top: list.scrollHeight }); input?.focus();
+    await tick(); follow(true); input?.focus();
   }
   function key(e: KeyboardEvent) {
     if (e.key === 'Enter') { e.preventDefault(); run(); }
     else if (e.key === 'ArrowUp' && history.length) { e.preventDefault(); hi = hi < 0 ? history.length - 1 : Math.max(0, hi - 1); cmd = history[hi]; }
     else if (e.key === 'ArrowDown' && hi >= 0) { e.preventDefault(); hi = hi + 1 >= history.length ? -1 : hi + 1; cmd = hi < 0 ? '' : history[hi]; }
   }
-  $effect(() => { void entries.length; tick().then(() => { if (list && list.scrollHeight - list.scrollTop - list.clientHeight < 80) list.scrollTo({ top: list.scrollHeight }); }); });
+  $effect(() => { void entries.length; tick().then(() => follow()); });
 </script>
 
 <div class="tp">
-  <p class="what tiny muted">Each command runs once in the workspace and shows its output. This is not an interactive terminal: commands that wait for input or draw full-screen will not work.</p>
-  <div class="list" bind:this={list} role="log" aria-label="Commands and output" aria-live="polite">
+  <p class="what tiny muted">Each command runs once in {where} and shows its output. This is not an interactive terminal: commands that wait for input or draw full-screen will not work.</p>
+  <div class="list" role="log" aria-label="Commands and output" aria-live="polite">
     {#if !entries.length}<p class="small muted pad">Commands the agents run, and commands you run below, appear here with their output.</p>{/if}
     {#each entries as e (e.key)}
       <div class="ex" data-testid="exec">
@@ -84,6 +91,7 @@
         {/if}
       </div>
     {/each}
+    <div bind:this={end} aria-hidden="true"></div>
   </div>
   <form class="in" onsubmit={(e) => { e.preventDefault(); run(); }}>
     <label class="sr-only" for="wk-cmd">Command to run in the workspace</label>
@@ -95,20 +103,20 @@
 </div>
 
 <style>
-  .tp { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+  .tp { display: flex; flex-direction: column; }
   .what { margin: 8px 12px 4px; }
   .pad { margin: 8px 4px; }
-  .list { flex: 1; overflow: auto; position: relative; padding: 4px 8px 8px; display: grid; align-content: start; gap: 4px; }
+  .list { position: relative; padding: 4px 8px 8px; display: grid; align-content: start; gap: 4px; }
   .ex { min-width: 0; }
   .hd { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 6px; width: 100%; min-height: 28px; padding: 0 6px; border-radius: var(--radius-sm); cursor: pointer; }
   .hd:hover { background: var(--hover); } .hd:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .chev { display: grid; color: var(--fg-muted); transition: transform var(--fast) var(--ease); } .chev.shut { transform: rotate(-90deg); }
   .cmd { flex: 1; min-width: 0; font: 12.5px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); background: none; }
   .who { font-size: 12px; color: var(--fg-muted); flex: none; }
-  .term { margin: 2px 0 0; padding: 8px 10px; max-height: 320px; overflow: auto; background: var(--m-stage); color: #e6e6e6; border-radius: var(--radius-sm); font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .term { margin: 2px 0 0; padding: 8px 10px; background: var(--m-stage); color: #e6e6e6; border-radius: var(--radius-sm); font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
   .cur { display: inline-block; width: 7px; height: 13px; vertical-align: text-bottom; background: #e6e6e6; opacity: 0.7; }
   .ft { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 4px 6px 6px; }
-  .in { display: flex; align-items: center; gap: 6px; padding: 8px; border-top: 1px solid var(--border); }
+  .in { position: sticky; bottom: 0; z-index: 1; display: flex; align-items: center; gap: 6px; padding: 8px; border-top: 1px solid var(--border); background: var(--bg); }
   .pr { font: 13px var(--mono); color: var(--fg-muted); padding-left: 4px; }
   .in input { flex: 1; min-width: 0; height: 30px; box-sizing: border-box; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--card-bg); color: var(--fg); font: 13px var(--mono); padding: 0 8px; }
   .in input:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }

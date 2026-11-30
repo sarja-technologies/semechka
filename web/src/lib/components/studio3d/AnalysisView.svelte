@@ -2,6 +2,7 @@
   // The reference analysis as the vision model returned it: a table per photo (viewpoint, confidence, what is visible) and its overall recommendation.
   // If the model's answer is not the JSON that was asked for, the text is shown as written and no table is made. The model's reasoning, if it gave any, is kept collapsed.
   import type { Analysis } from '$lib/studio3d/types';
+  import Markdown from '$lib/components/Markdown.svelte';
   let { analysis, names = [] }: { analysis: Analysis; names?: string[] } = $props();
   const d = $derived(analysis.data);
   const imgs = $derived<any[]>(Array.isArray(d?.images) ? d.images : []);
@@ -27,7 +28,7 @@
     <section class="rec">
       <h3>Recommendation</h3>
       {#if o.recommended_method}<p class="method"><strong>{METHOD[o.recommended_method] ?? o.recommended_method}</strong></p>{/if}
-      {#if o.reasoning_summary}<p>{o.reasoning_summary}</p>{/if}
+      {#if o.reasoning_summary}<Markdown text={String(o.reasoning_summary)} />{/if}
       <dl class="kv">
         {#if o.object}<dt>Object</dt><dd>{o.object}</dd>{/if}
         {#if list(o.components_seen)}<dt>Parts seen</dt><dd>{list(o.components_seen)}</dd>{/if}
@@ -43,7 +44,7 @@
     <pre class="raw">{analysis.text}</pre>
   {/if}
   {#if analysis.reasoning}
-    <details><summary>Model's reasoning</summary><pre class="raw">{analysis.reasoning}</pre></details>
+    <details><summary>Model's reasoning</summary><div class="why"><Markdown text={String(analysis.reasoning)} /></div></details>
   {/if}
   {#if analysis.seconds}<p class="small muted">The model took {Math.round(analysis.seconds)} s.</p>{/if}
 </div>
@@ -56,5 +57,6 @@
   .rec { display: grid; gap: 6px; } .rec p { margin: 0; } .method { font-size: 15px; }
   .kv dd { font-family: var(--font); }
   details summary { cursor: pointer; color: var(--fg-muted); font-size: 13px; } details summary:focus-visible { outline: 2px solid var(--accent); }
+  .why { position: relative; max-height: 360px; overflow: auto; overscroll-behavior: contain; margin: 6px 0 0; }
   .raw { white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.5 var(--mono); background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px; margin: 6px 0 0; max-height: 360px; overflow: auto; }
 </style>

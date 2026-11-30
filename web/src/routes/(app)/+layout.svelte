@@ -15,6 +15,7 @@
   import WorkSidebar from '$lib/components/work2/WorkSidebar.svelte';
   import { gate } from '$lib/work2/gate.svelte';
   import { w2 } from '$lib/work2/store.svelte';
+  import { plainTitle } from '$lib/mdfix';
   let { children } = $props();
 
   const path = $derived(page.url.pathname);
@@ -81,7 +82,7 @@
     {#if hasWorkSidebar && !collapsed}<WorkSidebar activeId={workId} onnew={newWork} oncollapse={toggle} />
     {:else if hasWorkSidebar}<div class="mobile-only"><WorkSidebar activeId={workId} onnew={newWork} oncollapse={toggle} /></div>{/if}
     <div class="col">
-      <AppHeader sidebar={hasSidebar || hasWorkSidebar} {collapsed} ontoggle={toggle} onnew={isWork ? () => newWork() : newChat} title={isWork ? w2.title : list.title} />
+      <AppHeader sidebar={hasSidebar || hasWorkSidebar} {collapsed} ontoggle={toggle} onnew={isWork ? () => newWork() : newChat} title={plainTitle(isWork ? w2.title : list.title)} />
       <main id="main" tabindex="-1">{@render children()}</main>
       <BottomNav />
       {#if brand.footer_text || brand.powered_by}

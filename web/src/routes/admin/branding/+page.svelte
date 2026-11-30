@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Markdown from '$lib/components/Markdown.svelte';
+  import { plainLine } from '$lib/mdfix';
   // Identity: images (uploaded through the validating asset endpoint) and a preview of the header, sign-in card and
   // welcome screen painted with the real theme tokens. Every other identity setting is edited in the panel below.
   import { onMount } from 'svelte';
@@ -96,8 +98,8 @@
         </div>
         <div class="split">
           <div class="welcome">
-            <strong class="wt">{b.welcome_title || 'How can I help?'}</strong>
-            {#if b.welcome_text}<p class="small">{b.welcome_text}</p>{/if}
+            <strong class="wt">{plainLine(b.welcome_title) || 'How can I help?'}</strong>
+            {#if b.welcome_text}<div class="small"><Markdown text={b.welcome_text} /></div>{/if}
             <div class="comp">Message</div>
           </div>
           <div class="signin">
@@ -140,7 +142,7 @@
   .av { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-size: 10px; font-weight: 600; background: var(--btn-primary-bg); color: var(--btn-primary-fg); }
   .split { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 16px; }
   .welcome { display: grid; gap: 8px; align-content: center; justify-items: center; text-align: center; }
-  .welcome p { margin: 0; color: var(--fg-2); }
+  .welcome :global(p) { margin: 0; color: var(--fg-2); }
   .wt { font-size: 17px; }
   .comp { justify-self: stretch; border: 1px solid var(--border-strong); background: var(--composer-bg); border-radius: calc(var(--radius) + 4px); padding: 8px 10px; color: var(--fg-muted); font-size: 12px; text-align: left; }
   .signin { background: var(--card-bg); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; display: grid; gap: 6px; justify-items: start; font-size: 13px; }

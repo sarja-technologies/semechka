@@ -6,7 +6,12 @@
   import * as W from '$lib/work2/client';
   import { bytes, day } from '$lib/work2/format';
   import { toast } from '$lib/toast.svelte';
+  import { plainTitle } from '$lib/mdfix';
   import type { KnowledgeRec } from '$lib/work2/types';
+
+  // A note's title is written by a person, so it is shown with its Markdown marks removed. A file (or a link, or research) shows its
+  // name or title exactly: a file name such as __init__.py must never be changed. The server gives a file its upload name as `filename`.
+  const label = (k: KnowledgeRec | null | undefined): string => (k?.kind === 'note' ? plainTitle(k.title) : (k?.filename || k?.title || ''));
 
   let { owner, name }: { owner: { profile: string } | { project: string }; name: string } = $props();
   let items = $state<KnowledgeRec[]>([]), phase = $state<'loading' | 'ready' | 'error'>('loading'), error = $state('');
@@ -31,7 +36,7 @@
   let confirm = $state<KnowledgeRec | null>(null);
   async function remove() {
     const k = confirm; confirm = null; if (!k) return;
-    try { await W.deleteKnowledge(k.id); items = items.filter((x) => x.id !== k.id); toast(`${k.title} removed`); } catch (x) { toast(W.errMsg(x), 'bad'); }
+    try { await W.deleteKnowledge(k.id); items = items.filter((x) => x.id !== k.id); toast(`${label(k)} removed`); } catch (x) { toast(W.errMsg(x), 'bad'); }
   }
   const STATUS: Record<string, string> = { pending: 'Indexing', indexed: 'Indexed', failed: 'Not indexed' };
 </script>
@@ -50,10 +55,10 @@
       {#each items as k (k.id)}
         <li>
           <Icon name={k.kind === 'note' ? 'edit' : k.kind === 'url' ? 'link' : 'file'} size={15} />
-          <span class="nm" title={k.filename ?? k.title}>{k.title || k.filename}</span>
+          <span class="nm" title={label(k)}>{label(k)}</span>
           <span class="meta tiny muted">{[k.size != null ? bytes(k.size) : '', day(k.created_at)].filter(Boolean).join(', ')}</span>
           <span class="st tiny" class:bad={k.status === 'failed'} title={k.error ?? ''}>{STATUS[k.status] ?? k.status}</span>
-          <button class="btn ghost icon sm" type="button" onclick={() => (confirm = k)} aria-label={`Remove ${k.title}`} title="Remove"><Icon name="trash" size={14} /></button>
+          <button class="btn ghost icon sm" type="button" onclick={() => (confirm = k)} aria-label={`Remove ${label(k)}`} title="Remove"><Icon name="trash" size={14} /></button>
         </li>
       {/each}
     </ul>
@@ -69,7 +74,7 @@
   {#snippet footer()}<button class="btn" onclick={() => (note = false)}>Cancel</button><button class="btn primary" type="submit" form="kn-form" disabled={!nTitle.trim() || !nText.trim() || nBusy}>Add note</button>{/snippet}
 </Modal>
 <Modal open={!!confirm} title="Remove from knowledge?">
-  <p>“{confirm?.title}” will no longer be searched by the agents, and its stored copy is deleted from the server.</p>
+  <p>“{label(confirm)}” will no longer be searched by the agents, and its stored copy is deleted from the server.</p>
   {#snippet footer()}<button class="btn" onclick={() => (confirm = null)}>Cancel</button><button class="btn danger solid" onclick={remove}>Remove</button>{/snippet}
 </Modal>
 

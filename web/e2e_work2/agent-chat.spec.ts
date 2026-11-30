@@ -46,7 +46,12 @@ test('the Agents tab lists names and states only, and picking one opens its chat
   const detail = page.getByTestId('agent-detail');
   await expect(detail).toContainText('Check the numbers');
   await expect(panel).toBeVisible();                                                     // the panel stays open on a wide screen
-  await expect(panel.getByRole('button', { name: /Check the numbers/ })).toHaveAttribute('aria-selected', 'true');
+  // aria-selected is on the treeitem (the row around the button), and only the open agent's item is selected
+  // (rows are nested, the orchestrator's holds its agents': this is the one directly around the button)
+  const item = panel.getByRole('button', { name: /Check the numbers/ }).locator('..');
+  await expect(item).toHaveAttribute('role', 'treeitem');
+  await expect(item).toHaveAttribute('aria-selected', 'true');
+  await expect(panel.locator('[role="treeitem"][aria-selected="true"]')).toHaveCount(1);
   await page.getByTestId('back-to-conversation').click();
   await expect(detail).toBeHidden();
   await shot(page, 'agent-list-1440-light');
@@ -87,6 +92,13 @@ test('an approval waiting in an agent chat is decided there: approve (the resear
   await side.getByRole('button', { name: /competitors/i }).click({ timeout: 60_000 });
   const notes = detail.locator('section.ask', { hasText: 'notes/competitors.md' });
   await expect(notes).toHaveCount(1, { timeout: 60_000 });   // shown once
+  // a waiting approval comes after the agent's messages, and the chat (kept at the bottom) shows it
+  const lastStep = detail.locator('.step').last();
+  if (await lastStep.count()) {
+    const sb = await lastStep.boundingBox(), nb = await notes.boundingBox();
+    expect(nb!.y).toBeGreaterThanOrEqual(sb!.y + sb!.height - 1);
+  }
+  await expect(notes).toBeInViewport();
   const noteId = await notes.getAttribute('data-approval');
   await notes.getByRole('button', { name: 'Approve', exact: true }).click();
   await expect(detail.locator(`p.done[data-approval="${noteId}"][data-decision="approve"]`)).toBeVisible();
@@ -103,12 +115,18 @@ test('an approval waiting in an agent chat is decided there: approve (the resear
   // the server saved both decisions
   const msgs = await person.api.get(`${W}/conversations/${cid}/messages`);
   const rid = msgs.find((m: any) => m.role === 'user' && m.run_id)!.run_id;
-  const decided = async () => {
+  // (a run lists only the approvals that still wait: a decided call is in its agent's transcript, with who decided it)
+  const decided = async (id: string) => {
     const r = await person.api.get(`${W}/runs/${rid}`);
-    return Object.fromEntries((r.approvals ?? []).map((a: any) => [a.id, a.decision]));
+    expect((r.approvals ?? []).map((a: any) => a.id)).not.toContain(id);
+    for (const a of r.agents) {
+      const call = (await person.api.get(`${W}/runs/${rid}/agents/${a.id}/transcript`)).tool_calls.find((c: any) => c.id === id);
+      if (call) return `${call.status}, ${!call.decided_by ? 'nobody decided' : call.decided_by === 'timeout' ? 'timed out' : 'decided by a person'}`;
+    }
+    return 'not found';
   };
-  await expect.poll(async () => (await decided())[noteId!]).toBe('approve');
-  await expect.poll(async () => (await decided())[chartId!]).toBe('deny');
+  await expect.poll(() => decided(noteId!)).toBe('succeeded, decided by a person');
+  await expect.poll(() => decided(chartId!)).toBe('denied, decided by a person');
 
   // the run carries on to its answer
   await page.getByTestId('back-to-conversation').click();

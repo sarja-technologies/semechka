@@ -22,15 +22,15 @@ test('profile settings: save the form and its one Model choice, knowledge note, 
   const save = page.getByRole('button', { name: 'Save changes' });
   await expect(save).toHaveCount(0); // the save bar appears only once something changed
   // one Model choice (the orchestrator, which picks every other model itself), and no per-role choices
-  const model = page.locator('#models').getByRole('combobox', { name: 'Model' });
-  await expect(page.locator('#models select')).toHaveCount(2);   // the model and its context size
-  await expect(model.locator('option:checked')).toHaveText('qwen3.6-35b-a3b');
-  expect(await model.locator('option').allTextContents()).not.toContain('notools-12b');
+  const model = page.locator('#models').getByRole('radiogroup', { name: 'Model' });   // one row per model, with its logo
+  await expect(page.locator('#models select')).toHaveCount(1);   // the context size (only the one select is left)
+  await expect(model.locator('[role="radio"][aria-checked="true"]')).toContainText('qwen3.6-35b-a3b');
+  expect((await model.getByRole('radio').allTextContents()).join('|')).not.toContain('notools-12b');
   await expect(page.getByRole('navigation', { name: 'Sections' }).getByRole('link')).toHaveText(['About', 'Model', 'Research', 'Execution', 'Permissions', 'Knowledge', 'Memory', 'Archive']);
   await expect(page.getByRole('radiogroup', { name: 'Permissions' }).getByRole('radio')).toHaveCount(3);
   await page.getByLabel('Instructions').fill('Answer in plain English. Cite every claim with its source.');
   await page.getByLabel('Depth').selectOption('deep');
-  await model.selectOption({ label: 'olmo-json-7b' });
+  await model.getByRole('radio').filter({ hasText: 'olmo-json-7b' }).click();
   await expect(page.locator('#models').getByRole('list', { name: 'What olmo-json-7b can do' })).toBeVisible();
   await expect(save).toBeEnabled();
   await save.click();
@@ -40,7 +40,8 @@ test('profile settings: save the form and its one Model choice, knowledge note, 
   await page.reload();
   await expect(page.getByLabel('Instructions')).toHaveValue('Answer in plain English. Cite every claim with its source.');
   await expect(page.getByLabel('Depth')).toHaveValue('deep');
-  await expect(model.locator('option:checked')).toHaveText('olmo-json-7b');
+  await expect(model.getByRole('radio', { checked: true })).toHaveCount(1);
+  await expect(model.getByRole('radio', { checked: true }).locator('.tn')).toHaveText('olmo-json-7b');
   await expect(save).toHaveCount(0);
   // and the composer uses it
   await page.goto('/work');

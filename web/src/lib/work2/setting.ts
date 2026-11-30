@@ -9,12 +9,13 @@ export const FROM_WORD: Record<string, string> = { conversation: 'this conversat
 
 /** The model chip: the model a run uses now. Never a placeholder for an unknown value: while it loads, or when it cannot be
  * known, the text says so. A saved choice that cannot be used shows the automatic pick it falls back to. */
-export function modelChipText(state: ResolveState, res: Resolved | null, nameOf: (id: string, fallback: string) => string): string {
+export type ModelRef = { id: string; label: string; base?: string };
+export function modelChipText(state: ResolveState, res: Resolved | null, nameOf: (m: ModelRef) => string): string {
   if (state === 'loading') return 'Finding the model…';
   if (state === 'failed' || !res) return 'The model is not known';
   const m = res.setting.model;
   if (!m) return 'No model is available to you';
-  return nameOf(m.id, m.label);
+  return nameOf(m);
 }
 
 /** The reasoning of a run with no level chosen: the model's own setting, named with its level when the server measured it. */
@@ -27,10 +28,40 @@ export function reasoningChipText(value: string | null, def: string | null, leve
   return value ? levelName(value) : ownSettingText(def, levelName);
 }
 
+/** The short word for a reasoning level in the reasoning chip ("Reasoning: High"). */
+export const REASONING_WORD: Record<string, string> = { on: 'On', off: 'Off', low: 'Low', medium: 'Medium', high: 'High' };
+
+/** The chip for a model that has no reasoning choice at all. */
+export const REASONING_UNSUPPORTED = 'Reasoning: not supported';
+
+/** The reasoning chip: the level a run uses, in words. Only `on` is coloured as on; `off` and an unknown setting stay neutral. */
+export type ReasoningChip = { text: string; state: 'on' | 'off' | 'unknown' };
+export function reasoningChip(value: string | null, def: string | null, word: (v: string) => string): ReasoningChip {
+  const v = value ?? def;
+  if (!v) return { text: "Reasoning: model's own setting", state: 'unknown' };
+  const from = value ? '' : " (model's own setting)";
+  return { text: `Reasoning: ${word(v)}${from}`, state: v === 'off' ? 'off' : 'on' };
+}
+
+/** The row of the reasoning menu that gives the choice back to the project or profile. */
+export const INHERIT_ROW = 'inherit';
+/** The one ticked row of the reasoning menu, always what a run uses: this conversation's own choice (`used` is the level the server
+ * fitted it to; "default" = the model's own setting), else the project's or profile's row when one of them has a choice, else the
+ * model's own setting. */
+export function reasoningRow(own: string | null, used: string | null, inheritedFrom: string | null | undefined): string {
+  if (!own) return inheritedFrom ? INHERIT_ROW : 'default';
+  return own === 'default' ? 'default' : used ?? own;
+}
+
+/** The colour of a permission: red for Skip permissions, amber for Auto, green for Ask. */
+export function permissionTone(mode: string): 'danger' | 'warn' | 'success' {
+  return mode === 'full' ? 'danger' : mode === 'auto' ? 'warn' : 'success';
+}
+
 /** The menu line that gives the choice back to the profile or project: names its real value and where it comes from. */
-export function inheritedModelLine(c: ResolvedChoice, nameOf: (id: string, fallback: string) => string): string {
+export function inheritedModelLine(c: ResolvedChoice, nameOf: (m: ModelRef) => string): string {
   if (!c.model) return 'Automatic: no model is available to you';
-  const name = nameOf(c.model.id, c.model.label);
+  const name = nameOf(c.model);
   return c.from === 'automatic' ? `Automatic: ${name}` : `${name} (from ${FROM_WORD[c.from] ?? 'the profile'})`;
 }
 
@@ -47,6 +78,15 @@ export function inheritedReasoningLine(c: ResolvedChoice, levelName: (v: string)
 }
 
 export type PermissionSource = 'conversation' | 'project' | 'profile' | null;
+
+/** Whether the permission a run uses can be shown. It is never guessed (a guess of Ask would look safer than it is): the
+ *  administrator's limit and the conversation must have loaded, then its own choice decides; without one, so must its profile and
+ *  its project. `loading`: something is still on its way. `unknown`: nothing is, and it is still not there (it could not load). */
+export type PermissionState = 'known' | 'loading' | 'unknown';
+export function permissionState(p: { limit: boolean; conversation: boolean; own: unknown; profile: boolean; projectId: string | null | undefined; project: boolean; loading: boolean }): PermissionState {
+  const known = p.limit && p.conversation && (!!p.own || (p.profile && (!p.projectId || p.project)));
+  return known ? 'known' : p.loading ? 'loading' : 'unknown';
+}
 
 /** Where the permission a run uses comes from: the first of conversation, project, profile that is set; none = Ask. */
 export function permissionSource(p: { conversation: unknown; project: unknown; profile: unknown }): PermissionSource {

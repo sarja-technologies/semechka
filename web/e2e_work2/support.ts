@@ -96,6 +96,24 @@ export class Person {
   }
 }
 
+/** Stops what this person still has running when their test ends, and waits until it has ended. A run left working keeps agents in
+ *  the server's six slots, so the next test's helpers would wait in the queue. A run that Stop does not end fails the test. */
+async function stopRuns(api: Api) {
+  const asked = new Set<string>(), t0 = Date.now();
+  for (;;) {
+    const got = await api.get(`${W}/runs?active=1`);
+    const active: { id: string; status: string }[] = Array.isArray(got) ? got : got.runs;
+    if (!active.length) return;
+    if (Date.now() - t0 > 30_000) throw new Error(`still running 30 s after Stop: ${active.map((r) => r.status).join(', ')}`);
+    for (const r of active.filter((x) => !asked.has(x.id))) {
+      asked.add(r.id);
+      // (it may end on its own just before this: the next look at the list decides)
+      await api.post(`${W}/runs/${r.id}/cancel`, {}).catch(() => undefined);
+    }
+    await new Promise((done) => setTimeout(done, 250));
+  }
+}
+
 export const test = base.extend<{ person: Person }, { owner: Api }>({
   owner: [async ({ playwright }, use) => {
     const c = creds();
@@ -110,6 +128,7 @@ export const test = base.extend<{ person: Person }, { owner: Api }>({
     const api = await signIn(playwright, creds().url, email, password);
     await page.context().addCookies((await api.r.storageState()).cookies);
     await use(new Person(api, email));
+    await stopRuns(api);
     await api.r.dispose();
   }
 });
@@ -124,6 +143,12 @@ export async function openConversation(page: Page, cid: string) {
   await page.goto(`/work/c/${cid}`);
   await expect(page.locator('.answer').first()).toBeVisible();
 }
+/** A saved conversation with no messages yet: there is no answer to wait for, so wait for its empty page and message box. */
+export async function openEmptyConversation(page: Page, cid: string) {
+  await page.goto(`/work/c/${cid}`);
+  await expect(page.getByText('Nothing here yet. Describe the work below.')).toBeVisible();
+  await expect(page.getByLabel('Message', { exact: true })).toBeVisible();
+}
 /** What this person's new conversations start with (their profiles' permission choice). */
 export async function useMode(person: Person, mode: Mode) { await person.useMode(mode); }
 /** Type a message into the new-conversation composer and send it; resolves on the conversation's page. */
@@ -134,17 +159,17 @@ export async function startConversation(page: Page, text: string) {
   await page.waitForURL(/\/work\/c\//);
 }
 export const mobile = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true };
-/** Open a tab of the right panel: from the tab row when it is there, else from More (tabs that do not fit move there). */
 /** The run's agents, from the button on its line (the panel never opens on its own). */
 export async function openAgents(page: Page) { await page.getByRole('button', { name: /^\d+ agents$/ }).first().click({ timeout: 45_000 }); }
+/** Open a full view of the right panel from its heading in the list (the heading is the button that opens it). "Agents"
+ *  goes back to the list. Back is pressed until the list shows, then the heading is pressed. */
 export async function openTab(panel: Locator, name: string) {
-  const tab = panel.getByRole('tab', { name, exact: true });
-  if (await tab.count()) await tab.click();
-  else {
-    await panel.getByRole('button', { name: 'More' }).click();
-    await panel.page().getByRole('menuitem', { name, exact: true }).click();
-  }
-  await expect(panel.getByRole('tab', { name, exact: true })).toHaveAttribute('aria-selected', 'true');
+  const back = panel.getByTestId('panel-back');
+  for (let i = 0; i < 3 && (await back.count()); i++) { await back.click(); await panel.page().waitForTimeout(50); }
+  if (name === 'Agents') { await expect(panel.locator('section[data-section="agents"]')).toBeVisible(); return; }
+  await panel.getByRole('heading', { name, exact: true, level: 2 }).getByRole('button', { name, exact: true }).click();
+  await expect(panel.getByTestId('panel-back')).toBeVisible();
+  await expect(panel.getByRole('heading', { name, exact: true, level: 2 })).toBeVisible();
 }
 /** The document itself never scrolls, sideways or down: the app fills the screen and only its panes scroll. */
 export async function noOverflow(page: Page) {

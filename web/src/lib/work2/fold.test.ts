@@ -1,7 +1,7 @@
 // Unit tests of the pure Work modules (node --test, no browser): the run fold, the stream frame parsers and the formatters.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { agentName, apply, doingNow, joinTools, emptyRun, isDone, leadId, pendingApprovals, seed, tree, OUTPUT_CAP } from './fold.ts';
+import { answerSpeed, agentName, apply, doingNow, joinTools, emptyRun, isDone, leadId, pendingApprovals, savedArtifacts, seed, tree, OUTPUT_CAP } from './fold.ts';
 import { doingText, lastWords, partialArgs } from './doing.ts';
 import { backoff, frames, readExecFrame, toEvent } from './frames.ts';
 import { duration, execOutput, look, parseCsv, titleFrom, tokensText, toolTitle, viewKind } from './format.ts';
@@ -389,4 +389,54 @@ test('an answer with no measured speed has none; a snapshot speed is kept when t
   assert.equal(f.run.answer_speed, undefined);
   const seeded = seed(emptyRun('r1'), { id: 'r1', conversation_id: 'c', status: 'succeeded', answer_speed: { tokens_per_s: 30, tps_source: 'backend' } } as any);
   assert.deepEqual(seeded.run.answer_speed, { tokens_per_s: 30, tps_source: 'backend' });
+});
+
+test('a leading bullet is left off an agent name on screen only', () => {
+  assert.equal(agentName({ parent_agent_id: 'L', title: '· Research subsidies', role: 'research' }), 'Research subsidies');
+  assert.equal(agentName({ parent_agent_id: 'L', title: '• Pricing', role: 'research' }), 'Pricing');
+  assert.equal(agentName({ parent_agent_id: 'L', title: 'Pricing', role: 'research' }), 'Pricing');
+});
+
+test('the run snapshot lists its saved artifacts once, and an event does not add them twice', () => {
+  const snap = { id: 'wr_1', status: 'succeeded', artifact_count: 2, artifacts: [
+    { artifact_id: 'wka_1', title: 'Report', kind: 'report', run_id: 'wr_1', agent_id: 'wag_1' },
+    { artifact_id: 'wka_2', title: 'Chart', kind: 'chart', run_id: 'wr_1', agent_id: 'wag_1' }] } as any;
+  let f = seed(emptyRun('wr_1'), snap);
+  assert.deepEqual(f.artifacts.map((a) => a.title), ['Report', 'Chart']);
+  assert.equal(f.run.artifact_count, 2);
+  assert.equal((f.run as any).artifacts, undefined);
+  f = apply(f, [{ id: 9, type: 'artifact_added', artifact: { artifact_id: 'wka_1', title: 'Report' } }] as any);
+  assert.equal(f.artifacts.length, 2);
+});
+
+test('the Artifacts link counts what the chat knows: a missing count never hides loaded artifacts', () => {
+  assert.equal(savedArtifacts(undefined), 0);
+  const plain = emptyRun('wr_2');                                  // no snapshot count, nothing loaded
+  assert.equal(savedArtifacts(plain), 0);
+  const loaded = apply(plain, [{ id: 3, type: 'artifact_added', artifact: { artifact_id: 'wka_7', title: 'Chart' } }] as any);
+  assert.equal(savedArtifacts(loaded), 1);                         // the count field is missing (a run list): the loaded one counts
+  const sent = { ...emptyRun('wr_3'), run: { id: 'wr_3', artifact_count: 2 } as any };
+  assert.equal(savedArtifacts(sent), 2);
+  assert.equal(savedArtifacts({ ...sent, run: { id: 'wr_3', artifact_count: 'two' } as any }), 0);   // not a number: not a count
+});
+
+test('the answer speed shows on every answer that has one, and never on another message', () => {
+  const answer = (over: Record<string, unknown> = {}) => ({ id: 'm1', role: 'assistant', run_id: 'r1', content: 'The answer.', ...over }) as any;
+  // an older run: only its snapshot is loaded, its events are never replayed
+  const older = seed(emptyRun('r1'), { id: 'r1', conversation_id: 'c', status: 'succeeded', answer_speed: { tokens_per_s: 30, tps_source: 'backend' } } as any);
+  assert.equal(older.final, null);
+  assert.equal(answerSpeed(older, answer()), 30);
+  assert.equal(answerSpeed(older, answer({ run_id: 'r2' })), null);          // another run's answer
+  assert.equal(answerSpeed(older, answer({ run_id: null })), null);
+  assert.equal(answerSpeed(older, answer({ role: 'user' })), null);
+  assert.equal(answerSpeed(older, answer({ role: 'system' })), null);        // "The run did not finish"
+  assert.equal(answerSpeed(undefined, answer()), null);
+  // its final message has arrived: the same id is enough (a very long answer is cut in the event), or the same text
+  const done = { ...older, final: answer({ content: 'The ans\n[... 4 characters cut ...]' }) };
+  assert.equal(answerSpeed(done, answer()), 30);
+  assert.equal(answerSpeed({ ...older, final: answer({ id: 'final-r1' }) }, answer()), 30);
+  assert.equal(answerSpeed({ ...older, final: answer({ id: 'm2', content: 'Other words.' }) }, answer()), null);
+  // nothing measured
+  assert.equal(answerSpeed(seed(emptyRun('r1'), { id: 'r1', conversation_id: 'c', status: 'succeeded', answer_speed: null } as any), answer()), null);
+  assert.equal(answerSpeed({ ...older, run: { ...older.run, answer_speed: { tokens_per_s: 0 } } } as any, answer()), null);
 });

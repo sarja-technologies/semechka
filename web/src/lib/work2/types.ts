@@ -2,6 +2,8 @@
 // Field names follow the tables in backend/semechka/work/models.py without the `_enc` suffix (the server decrypts).
 // Timestamps are epoch seconds (models.now()). Anything the contract leaves open is optional here, and the UI shows only
 // what is present: an absent counter is left out, never guessed.
+import type { ComponentProps } from 'svelte';
+import type ModelIcon from '../components/chat/ModelIcon.svelte';
 
 export type Mode = 'ask' | 'auto' | 'full';
 export const MODES: Mode[] = ['ask', 'auto', 'full'];
@@ -23,6 +25,9 @@ export type Status = {
   tools_unavailable?: string[];
 };
 
+/** The icon a model shows, typed as Chat's ModelIcon takes it (not copied): see routers/catalog.py and modelcaps.icon_of. */
+export type ModelLogo = NonNullable<ComponentProps<typeof ModelIcon>['icon']>;
+
 export type ModelRec = {
   id: string;
   label: string;
@@ -37,6 +42,8 @@ export type ModelRec = {
   reasoning_levels?: string[];
   /** the model this is a context size of (its own id when there is only one) */
   base?: string;
+  /** the logo Chat shows for this model; null = no logo, the page draws ModelIcon's own fallback */
+  icon?: ModelLogo | null;
   /** '' = the standard preset, else fast | long | max | extended-long | extended-max */
   context_profile?: string;
   backend_id?: string;
@@ -182,6 +189,9 @@ export type RunRec = {
   pending_approvals?: number;
   /** the tool calls waiting for a person now (call records: id, agent_id, tool, args, effect, risk, approval_reason) */
   approvals?: (Record<string, any> & { id: string; agent_id?: string; tool: string; status?: string })[];
+  /** saved artifacts of the run: the count (one query for a list), and the records with the snapshot */
+  artifact_count?: number;
+  artifacts?: Record<string, any>[];
 };
 
 export type SourceRec = {

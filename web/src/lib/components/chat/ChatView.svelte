@@ -16,6 +16,8 @@
   import ProtectionPanel from '$lib/components/ProtectionPanel.svelte';
   import ThreadView from '$lib/components/chat/ThreadView.svelte';
   import Composer from '$lib/components/chat/Composer.svelte';
+  import { plainTitle, plainLine } from '$lib/mdfix';
+  import Markdown from '$lib/components/Markdown.svelte';
 
   // One conversation, one composer: text, attachments, pictures and videos are made in the same thread.
   // ---- work2:web ---- the Chat | Work switch is gone: Semechka Work (0.22.0) has its own screen at /work.
@@ -131,7 +133,7 @@
 </script>
 
 <svelte:window onkeydown={onKey} />
-<svelte:head><title>{thread.id ? `${thread.title} · ` : ''}{brand.tab_title || 'Semechka'}</title></svelte:head>
+<svelte:head><title>{thread.id ? `${plainTitle(thread.title)} · ` : ''}{brand.tab_title || 'Semechka'}</title></svelte:head>
 
 {#if !ui.modes[workspace]?.enabled}
   <div class="blocked"><h1>{workspace === 'code' ? 'Code' : 'Chat'}</h1><div class="notice warn" role="status"><div><strong>{workspace === 'code' ? 'The code workspace is' : 'Chat is'} not available to you.</strong> {ui.modes[workspace]?.reason}</div></div></div>
@@ -147,12 +149,12 @@
       <ThreadView {thread} {labelFor} modelState={(id) => catalog(textOp)?.models?.find((m: any) => m.id === id)?.state} {act} canBranch={!!ui.composer.branching} {techOn} showSources={flags.tool_indicators !== false} {selected}>
         {#snippet empty()}
           <div class="empty">
-            <h1>{thread.ephemeral ? 'This conversation will not be saved' : welcome}</h1>
+            <h1>{thread.ephemeral ? 'This conversation will not be saved' : plainLine(welcome)}</h1>
             {#if thread.ephemeral}
               <p class="muted">Nothing you write here is stored. Read how it is handled before you send your first message.</p>
               <div class="panel"><div class="panel-b"><ProtectionPanel modelId={composer?.modelFor(textOp)} ephemeral /></div></div>
             {:else}
-              {#if brand.welcome_text}<p class="muted">{brand.welcome_text}</p>{/if}
+              {#if brand.welcome_text}<div class="muted"><Markdown text={brand.welcome_text} /></div>{/if}
               {#if workspace === 'code'}<p class="small muted">The code workspace writes and explains code. It cannot run it, open your files or reach the internet, so test what it gives you.</p>{/if}
               {#if ui.suggested_prompts?.length}
                 <div class="sugg">{#each ui.suggested_prompts as s (s)}<button class="btn" onclick={() => composer?.setText(s)}>{s}</button>{/each}</div>
@@ -207,7 +209,7 @@
   /* the welcome sits in the lower-middle of the pane, just above the composer */
   .empty { margin-top: auto; padding: 48px 0 28px; display: grid; gap: 12px; align-content: end; justify-items: center; text-align: center; }
   .empty h1 { font-size: 28px; font-weight: 400; letter-spacing: -0.015em; }
-  .empty p { margin: 0; max-width: 60ch; }
+  .empty p { margin: 0; max-width: 60ch; } .empty > .muted { max-width: 60ch; } .empty > .muted :global(p) { margin: 0; }
   .empty .panel { text-align: left; width: 100%; }
   .sugg { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); width: 100%; margin-top: 12px; }
   .sugg .btn { white-space: normal; text-align: left; justify-content: flex-start; align-items: flex-start; height: auto; padding: 12px 14px; line-height: 1.4;

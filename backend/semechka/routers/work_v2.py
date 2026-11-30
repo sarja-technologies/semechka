@@ -128,7 +128,7 @@ def auto_model(profile_id: str = Query(..., min_length=1, max_length=64), projec
     "inherited" = the same without that choice. Each has {model: {id,label}|null, from: conversation|project|profile|automatic,
     unusable: {from,id}|null (a saved choice the run cannot use, so it uses the automatic pick), reasoning: {value, from, levels}}.
     Nothing is loaded or saved. The profile and project must be the caller's (uniform 404 otherwise)."""
-    sc = P.for_user(ctx.st, ctx.s, ctx.principal, profile_id, project_id)
+    sc = run(P.for_user, ctx.st, ctx.s, ctx.principal, profile_id, project_id)
     mc = run(deps2.modelcaps, ctx.st)
     info = mc.choose(ctx.st, ctx.s, ctx.principal, "orchestrator", prefs={"org_id": sc.org_id}, pool=None, prefer_loaded=True)
     both = wsettings.resolve(ctx.st, ctx.s, ctx.principal, profile_id, project_id, {"orchestrator": model or "", "reasoning": reasoning or ""})

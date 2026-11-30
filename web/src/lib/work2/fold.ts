@@ -7,7 +7,7 @@
 // batch that changes nothing returns the very same object.
 import type { AgentRec, ArtifactRec, BrowserSession, Message, RunRec, SourceRec, TaskRec, WorkEvent } from './types';
 import { doingText } from './doing.ts';
-import { toolTitle } from './format.ts';
+import { plainWords, toolTitle } from './format.ts';
 
 export const OUTPUT_CAP = 64 * 1024;
 
@@ -82,8 +82,38 @@ function counters(src: Record<string, any>): Record<string, number> {
 }
 
 /** Seed (or refresh) the fold from GET /runs/{rid}: run fields, counters, tasks and the agent tree. Events still apply on top. */
+/** The measured speed of a run's answer, for the message that is that answer. The server measures the reply that wrote the run's
+ *  result, and the one assistant message a run saves is that result: a finished run's snapshot is enough, because older runs in a
+ *  chat are never replayed. Once the run's own final message has arrived, it must be this one, by its id (the event cuts a very
+ *  long answer, so its text can differ) or by its text. */
+export function answerSpeed(f: RunFold | undefined, m: { id: string; role: string; run_id?: string | null; content: string }): number | null {
+  if (!f || m.role !== 'assistant' || m.run_id !== f.run.id) return null;
+  if (f.final && f.final.id !== m.id && f.final.content.trim() !== m.content.trim()) return null;
+  const n = f.run.answer_speed?.tokens_per_s;
+  return typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/** How many artifacts a run has saved, as far as the chat knows: the snapshot's count (when it sent one) or the artifacts already
+ *  loaded (from the snapshot's records or the live events), whichever is more. A missing count is 0, never a hidden artifact. */
+export function savedArtifacts(f: RunFold | undefined): number {
+  if (!f) return 0;
+  const sent = typeof f.run.artifact_count === 'number' && Number.isFinite(f.run.artifact_count) ? f.run.artifact_count : 0;
+  return Math.max(sent, f.artifacts.length);
+}
+
+/** One saved artifact of the run (an artifact_added event, or a record of the run's snapshot). Each id is kept once. */
+function addArtifact(d: RunFold, raw: unknown, ts: number) {
+  const a = { ...((raw ?? {}) as object) } as ArtifactRec & Record<string, any>;
+  const id = str(a.artifact_id ?? a.id);
+  if (!id || d.artifacts.some((x) => x.id === id)) return;
+  d.artifacts.push({ id, title: str(a.title) || id, kind: str(a.kind) || 'other', mime: a.mime, size: num(a.size), run_id: a.run_id ?? d.run.id, workspace_path: a.workspace_path ?? null,
+    interactive: !!a.interactive, created_at: num(a.created_at) ?? ts });
+}
+
 export function seed(f: RunFold, r: RunRec): RunFold {
-  const d: RunFold = { ...f, run: { ...f.run, ...stripRun(r) }, agents: { ...f.agents }, order: f.order.slice(), approvals: { ...f.approvals } };
+  const d: RunFold = { ...f, run: { ...f.run, ...stripRun(r) }, agents: { ...f.agents }, order: f.order.slice(), approvals: { ...f.approvals }, artifacts: f.artifacts.slice() };
+  // the run's saved artifacts from its snapshot: listed without replaying its events
+  for (const x of r.artifacts ?? []) addArtifact(d, x, num(r.finished_at) ?? 0);
   if (num(r.used_tokens_in) !== undefined || num(r.used_tokens_out) !== undefined) d.run.used_tokens = (r.used_tokens_in ?? 0) + (r.used_tokens_out ?? 0);
   for (const a of r.agents ?? []) upsertAgent(d, a.id, flatAgent(a));
   const tasks = r.tasks ?? r.plan?.tasks;
@@ -96,7 +126,7 @@ export function seed(f: RunFold, r: RunRec): RunFold {
   return d;
 }
 function stripRun(r: RunRec): Partial<RunRec> {
-  const { agents: _a, tasks: _t, plan: _p, approvals: _x, ...rest } = r;
+  const { agents: _a, tasks: _t, plan: _p, approvals: _x, artifacts: _f, ...rest } = r;
   return rest;
 }
 /** An agent record's counters come nested (used.tokens_in) and flat (used_tokens_in); the flat ones are what the screen reads. */
@@ -321,11 +351,7 @@ function durable(d: RunFold, ev: WorkEvent) {
       return;
     }
     case 'artifact_added': {
-      const a = { ...(ev.artifact ?? ev) } as ArtifactRec & Record<string, any>;
-      const id = str(a.artifact_id ?? a.id);
-      if (!id || d.artifacts.some((x) => x.id === id)) return;
-      d.artifacts.push({ id, title: str(a.title) || id, kind: str(a.kind) || 'other', mime: a.mime, size: num(a.size), run_id: a.run_id ?? d.run.id, workspace_path: a.workspace_path ?? null,
-        interactive: !!a.interactive, created_at: num(a.created_at) ?? ts });
+      addArtifact(d, ev.artifact ?? ev, ts ?? 0);
       return;
     }
     case 'browser_update': {
@@ -396,7 +422,8 @@ export function roleLabel(role: string, plural = false): string {
 /** The one name an agent has everywhere: the agent the person talks to is the orchestrator, any other is its task. */
 export function agentName(a: { parent_agent_id?: string | null; title?: string | null; role: string } | null | undefined): string {
   if (!a || !a.parent_agent_id) return 'Orchestrator';
-  return topic(a.title ?? '') || roleLabel(a.role);
+  // a name the model wrote with a bullet in front ('· Research X') shows without it; the saved name is unchanged
+  return topic(plainWords((a.title ?? '').replace(/^[\s·•\u00b7]+/, ''))) || roleLabel(a.role);
 }
 /** A title without a label that only numbers its agent ("Wave 1 research A: ..."). The server names new agents without one
  *  (journal.py agent_title); this is for the agents and events saved before it did. */

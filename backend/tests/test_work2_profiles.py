@@ -493,7 +493,7 @@ def test_auto_model_is_read_only_and_only_for_the_owner(w, bob):
     body = r.json()
     auto = None if body["id"] is None else {"id": body["id"], "label": body["label"]}
     for k in ("setting", "inherited"):
-        assert body[k]["model"] == auto and body[k]["from"] == "automatic" and body[k]["unusable"] is None
+        assert (body[k]["model"] or {}).get("id") == (auto or {}).get("id") and body[k]["from"] == "automatic" and body[k]["unusable"] is None
         assert set(body[k]["reasoning"]) == {"value", "from", "levels", "default"}
         assert body[k]["reasoning"]["value"] is None and body[k]["reasoning"]["from"] is None
     assert bob.get(f"{BASE}/models/auto", params={"profile_id": p["id"]}).status_code == 404
@@ -514,7 +514,7 @@ def test_auto_model_setting_follows_the_run_chain_and_changes_nothing(w):
     a = w.get(f"{BASE}/models/auto", params=q).json()
     auto = None if a["id"] is None else {"id": a["id"], "label": a["label"]}
     assert a["setting"]["unusable"] == {"from": "project", "id": "m_project_gone"}
-    assert a["setting"]["from"] == "automatic" and a["setting"]["model"] == auto
+    assert a["setting"]["from"] == "automatic" and (a["setting"]["model"] or {}).get("id") == (auto or {}).get("id")
     assert a["setting"]["reasoning"]["from"] == "profile"
     assert a["inherited"]["unusable"] == {"from": "project", "id": "m_project_gone"}
     a2 = w.get(f"{BASE}/models/auto", params={**q, "model": "m_chat_gone", "reasoning": "default"}).json()

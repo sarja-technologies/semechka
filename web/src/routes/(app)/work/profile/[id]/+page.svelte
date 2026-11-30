@@ -5,6 +5,7 @@
   import { page } from '$app/state';
   import Icon from '$lib/components/Icon.svelte';
   import Modal from '$lib/components/Modal.svelte';
+  import { plainTitle } from '$lib/mdfix';
   import ModelPicker from '$lib/components/work2/ModelPicker.svelte';
   import KnowledgeList from '$lib/components/work2/KnowledgeList.svelte';
   import MemoryList from '$lib/components/work2/MemoryList.svelte';
@@ -52,7 +53,7 @@
     removing = true;
     try {
       await W.deleteProfile(p.id, confirm === 'purge');
-      toast(confirm === 'purge' ? `${p.name} deleted` : `${p.name} archived`);
+      toast(confirm === 'purge' ? `${plainTitle(p.name)} deleted` : `${plainTitle(p.name)} archived`);
       confirm = null; await loadProfiles(); if (w2.profiles[0]) await selectProfile(w2.profiles[0].id); else { w2.profileId = ''; }
       goto('/work');
     } catch (x) { toast(W.errMsg(x), 'bad'); } finally { removing = false; }
@@ -67,7 +68,7 @@
   {:else if p}
     <nav class="toc" aria-label="Sections">{#each SECTIONS as [id, l] (id)}<a href={`#${id}`}>{l}</a>{/each}</nav>
     <div class="body">
-      <h1>{p.name}</h1>
+      <h1>{plainTitle(p.name)}</h1>
       <form onsubmit={save} id="profile-form">
         <section id="about">
           <h2>About</h2>
@@ -143,8 +144,8 @@
 </div>
 
 <Modal open={!!confirm} title={confirm === 'purge' ? 'Delete this profile for good?' : 'Archive this profile?'}>
-  {#if confirm === 'purge'}<p><strong>{p?.name}</strong>, its projects, conversations, workspaces, knowledge and memories will be deleted from the server. This cannot be undone.</p>
-  {:else}<p><strong>{p?.name}</strong> and everything in it leave Work. Nothing is deleted.</p>{/if}
+  {#if confirm === 'purge'}<p><strong>{plainTitle(p?.name)}</strong>, its projects, conversations, workspaces, knowledge and memories will be deleted from the server. This cannot be undone.</p>
+  {:else}<p><strong>{plainTitle(p?.name)}</strong> and everything in it leave Work. Nothing is deleted.</p>{/if}
   {#snippet footer()}<button class="btn" onclick={() => (confirm = null)}>Cancel</button>
     <button class="btn {confirm === 'purge' ? 'danger solid' : 'primary'}" disabled={removing} onclick={remove}>{confirm === 'purge' ? 'Delete profile' : 'Archive profile'}</button>{/snippet}
 </Modal>

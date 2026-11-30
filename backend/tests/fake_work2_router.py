@@ -221,6 +221,12 @@ async def chat(req: Request):
     def ev(delta, fin=None):
         return "data: " + json.dumps({"choices": [{"index": 0, "delta": delta, "finish_reason": fin}]}) + "\n\n"
 
+    def pieces(text: str) -> list[str]:                        # words, or single characters when the plan says so
+        if plan.get("chars"):
+            return list(text)
+        words = text.split(" ")
+        return [w + " " for w in words[:-1]] + words[-1:]
+
     async def gen():
         CFG["streams_open"] += 1
         try:
@@ -228,9 +234,8 @@ async def chat(req: Request):
                 await asyncio.sleep(plan["delay"])
             wd = float(plan.get("word_delay") or 0.0)     # seconds between streamed words (a visibly streaming model)
             if think:
-                parts = plan["reasoning"].split(" ") if plan.get("reasoning") else ["Let me", "work it out."]
-                for i, part in enumerate(parts):
-                    yield ev({"reasoning_content": part + (" " if i < len(parts) - 1 else "")})
+                for part in pieces(plan["reasoning"]) if plan.get("reasoning") else ["Let me ", "work it out."]:
+                    yield ev({"reasoning_content": part})
                     if wd:
                         await asyncio.sleep(wd)
             if "slow" in plan:
@@ -256,9 +261,8 @@ async def chat(req: Request):
                             await asyncio.sleep(wd)
                 yield ev({}, "tool_calls")
             else:
-                words = plan["content"].split(" ")
-                for i, w in enumerate(words):
-                    yield ev({"content": w + (" " if i < len(words) - 1 else "")})
+                for w in pieces(plan["content"]):
+                    yield ev({"content": w})
                     if wd:
                         await asyncio.sleep(wd)
                 yield ev({}, "stop")

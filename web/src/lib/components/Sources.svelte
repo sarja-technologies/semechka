@@ -2,6 +2,9 @@
   // knowledge: the passages that were given to the model for one reply, shown as retrieved, never as proof the model
   // used them. web: the documents a reply cites (a Yaob system's web search), numbered as the reply's [n] markers.
   import Icon from './Icon.svelte';
+  import Markdown from './Markdown.svelte';
+  import { fileMarkdown, isMarkdownPath } from '$lib/work2/fileMarkdown';
+  import { displayTitle, displaySnippet, plainLine, plainTitle } from '$lib/mdfix';
   let { sources, skipped = 0, kind = 'knowledge' }: { sources: any[]; skipped?: number; kind?: 'knowledge' | 'web' } = $props();
 
   const sites = $derived([...new Set((sources ?? []).map((s) => s.site).filter(Boolean))] as string[]);
@@ -22,7 +25,7 @@
       <ol class="wl">
         {#each sources as s (s.n)}
           <li value={s.n}>
-            {#if safe(s.url)}<a href={s.url} target="_blank" rel="noopener noreferrer nofollow" title={s.snippet ?? ''}>{s.title || s.site}</a>{:else}<span>{s.title || s.site}</span>{/if}
+            {#if safe(s.url)}<a href={s.url} target="_blank" rel="noopener noreferrer nofollow" title={plainLine(displaySnippet(s.snippet))}>{plainTitle(displayTitle(s.title)) || s.site}</a>{:else}<span>{plainTitle(displayTitle(s.title)) || s.site}</span>{/if}
             <span class="meta">{s.site}{#if when(s.published)}, {when(s.published)}{/if}</span>
           </li>
         {/each}
@@ -37,7 +40,9 @@
     <ol class="list">
       {#each sources as s (s.n)}
         <li><span class="mono tiny">[{s.n}]</span> <strong class="small">{s.file}</strong> <span class="muted tiny">passage {s.chunk + 1}</span>
-          <blockquote>{s.excerpt}{s.excerpt.length >= 400 ? '…' : ''}</blockquote></li>
+          <!-- a passage of a Markdown file is formatted (its code stays exact); any other passage is shown exactly as retrieved -->
+          {#if isMarkdownPath(s.file ?? '')}<blockquote class="md"><Markdown text={fileMarkdown(s.excerpt)} />{#if s.excerpt.length >= 400}<span>…</span>{/if}</blockquote>
+          {:else}<blockquote>{s.excerpt}{s.excerpt.length >= 400 ? '…' : ''}</blockquote>{/if}</li>
       {/each}
     </ol>
   </details>
@@ -46,7 +51,10 @@
   .src { margin-top: 8px; border-left: 2px solid var(--border-strong); padding-left: 10px; }
   summary { cursor: pointer; color: var(--fg-muted); }
   .list { margin: 4px 0 0; padding-left: 0; list-style: none; display: grid; gap: 8px; }
-  blockquote { margin: 2px 0 0; font-size: 12.5px; color: var(--fg-muted); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 9em; overflow: auto; }
+  blockquote { margin: 2px 0 0; font-size: 12.5px; color: var(--fg-muted); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 9em; overflow: auto; position: relative; overscroll-behavior: contain; }
+  blockquote.md { white-space: normal; }
+  blockquote.md :global(.prose) { font-size: inherit; color: inherit; }
+  blockquote.md :global(.prose :is(h1, h2, h3, h4, h5, h6)) { font-size: inherit; margin: 4px 0 2px; }
   .warn-t { color: var(--warn); }
 
   .web { margin-top: 10px; font-size: 13px; max-width: 72ch; }
