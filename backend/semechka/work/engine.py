@@ -390,7 +390,12 @@ class Supervisor:
             if a.status == "waiting_approval":
                 runs.wake_if_decided(st, s, run, a)
             elif a.status == "waiting_children":
-                met, rows, timed_out = runs.wait_state(s, a.waiting_on or {}, frozen=bool(run.pause_requested or run.status == "paused"))
+                frozen = bool(run.pause_requested or run.status == "paused")
+                met, rows, timed_out = runs.wait_state(s, a.waiting_on or {}, frozen=frozen)
+                # 0.22.10: a waiting helper wakes when its own finishing stage starts and can save, also when closing moved the
+                # stage after the wait began (step 0 has already ended the deeper helpers, so their results are in)
+                if not met and not frozen and a.parent_agent_id is not None and runs.in_stage(run, a, run_clock(run, now)):
+                    met = timed_out = True
                 if met or run.cancel_requested:
                     self._deliver_wait(s, run, a, rows, timed_out)
                 elif _urgent_inbox(s, run, a):   # an interrupt / redirect does not wait for the children

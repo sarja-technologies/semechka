@@ -953,6 +953,11 @@ class AgentRunner:
         if stale:
             a.used_tokens_out += stale
             b["res"] = 0
+        # 0.22.10: closing may have been saved after this turn was chosen: no ordinary turn starts then (see _budget_reason)
+        closed = run.budget or {}
+        if not wrap and closed.get("closing_at") is not None and closed.get("closing_reason"):
+            a.budget = b
+            return str(closed["closing_reason"])
         # 0.22.9: a turn may use what is left of the agent's own share: the lead's share is the run minus what helpers hold;
         # ordinary turns also leave the agent's own end reserve (saving and answer). n is prompt plus reply.
         room = self._room(s, a, run, wrap)

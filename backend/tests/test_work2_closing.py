@@ -19,10 +19,9 @@ def _is_answer_turn(m) -> bool:
 
 
 def _set_closing(w, rid, at: float, reason: str) -> None:
-    def tx(s):
+    with w.st.db.session(write=True) as s:          # the app's write gate (w.db has none: "database is locked" when busy)
         r = s.get(WkRun, rid)
         r.budget = {**(r.budget or {}), "closing_at": at, "closing_reason": reason}
-    w.db(tx)
 
 
 def test_closing_by_tokens_stops_ordinary_turns_and_the_lead_waits_for_its_helper(w2, clk):  # noqa: F811

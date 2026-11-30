@@ -146,14 +146,21 @@ def test_a_lead_with_eleven_helpers_ends_on_time_with_an_answer(w2, clk, wall): 
     w2.model.script("lead", lead)
     w2.model.script("kid", lambda t, m, tools: Reply(text="part done", delay=5000))
     rid = w2.send(cid, "[[lead]] eleven parts")["run_id"]
-    # a 60 s run has no stage for helpers (they are refused), so its lead answers with the calls it has; the others start 11
-    wait_until(lambda: sum(1 for a in w2.agents(rid) if a.parent_agent_id) == 11 or len(w2.model.calls_for("lead")) >= 2,
-               timeout=90, what="eleven helpers made, or the lead's turn after the refusal")
-    clk.t = T0 + wall + 1.0                                # the run's hard end
-    run = w2.wait_run(rid, timeout=120)
+    # The order is fixed, so each case has one right answer (time that ends between two turns: test_work2_hard_end.py).
+    if wall == 60:                                         # no stage for helpers: all are refused, and the lead answers alone
+        run = w2.wait_run(rid, timeout=90)
+        assert not [a for a in w2.agents(rid) if a.parent_agent_id], "a 60 s run starts no helper"
+        starts = "LEAD ANSWER"
+    else:                                                  # the lead is parked with its 11 helpers when the hard end passes
+        wait_until(lambda: sum(1 for a in w2.agents(rid) if a.parent_agent_id) == 11
+                   and any(a.status == "waiting_children" for a in _agent(w2, rid, lead=True)),
+                   timeout=90, what="eleven helpers made, and the lead waits for them")
+        clk.t = T0 + wall + 1.0                            # the run's hard end
+        run = w2.wait_run(rid, timeout=120)
+        starts = "Stopped at the time limit"
     assert run["status"] in ("partial_success", "succeeded"), run["status"]
-    final = w2.messages(cid)[-1][1]                        # the lead answers in time: its own, or the stopped answer it has
-    assert final.startswith(("LEAD ANSWER", "Stopped at the time limit")), final[:120]
+    final = w2.messages(cid)[-1][1]
+    assert final.startswith(starts), final[:200]
     assert all(a.status in ("cancelled", "succeeded", "failed") for a in w2.agents(rid) if a.parent_agent_id)
 
 

@@ -22,7 +22,7 @@ from sqlalchemy import select
 from .. import deps2, runs
 from ..contracts import ArtifactRef, ExecUnavailable, ToolCtx, ToolResult, ToolSpec
 from ..journal import (clock, AGENT_TERMINAL, TASK_TERMINAL, Limits, clip, dec, first_line, in_db, owned, read,
-                       run_deadline, run_in, write)
+                       at_run_second, run_in, stage, write)
 from ..models import WkAgent, WkRun, WkTask, WorkArtifact2
 
 READ_MAX_BYTES = 2_000_000
@@ -554,10 +554,11 @@ async def _wait_for(ctx: ToolCtx, args: dict) -> ToolResult:
     def q(s):
         run, a = s.get(WkRun, ctx.run_id), s.get(WkAgent, ctx.agent_id)
         targets = runs.wait_targets(s, run, a, ids)
-        # 0.22.9: the wait ends at the run's deadline at the latest, so the agent gets its last turns in time; before, a wait
-        # could park the lead for its whole timeout (30 minutes by default) after the run's budget had run out
-        dl = run_deadline(run)
-        wait_s = float(timeout_s) if dl is None else max(10.0, min(float(timeout_s), dl - clock()))
+        # the wait ends when this agent's OWN finishing stage starts, so it can still save (0.22.10: helpers used the lead's
+        # stage start, which is the end of theirs, and were stopped without a saving turn); it never runs on into the stage
+        sg = stage(run, a.depth)
+        dl = None if sg is None else at_run_second(run, sg[0])
+        wait_s = float(timeout_s) if dl is None else max(0.0, min(float(timeout_s), dl - clock()))
         spec = {"tasks": targets, "mode": mode, "until": clock() + wait_s}
         met, rows, timed_out = runs.wait_state(s, spec)
         return spec, met, (runs.fan_in(ctx.st, run, rows, timed_out) if met else "")
