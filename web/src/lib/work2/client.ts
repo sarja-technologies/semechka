@@ -14,6 +14,19 @@ const items = <T>(r: any, key = 'items'): T[] => (Array.isArray(r) ? r : Array.i
 // ---- status and models --------------------------------------------------------------------------------------------------
 export const status = () => get<Status>(`${BASE}/status`);
 export const models = async () => items<ModelRec>(await get(`${BASE}/models`), 'models');
+/** One resolved choice: what a run would use for the one model and its reasoning (GET /models/auto, read-only). */
+export type ResolvedChoice = {
+  model: { id: string; label: string } | null;
+  from: 'conversation' | 'project' | 'profile' | 'automatic';
+  /** a saved choice the run cannot use: the run uses the automatic pick instead */
+  unusable: { from: 'conversation' | 'project' | 'profile'; id: string } | null;
+  /** value: the level a run sends (null = none); default: the level the model measurably uses when none is sent, else null */
+  reasoning: { value: string | null; from: 'conversation' | 'project' | 'profile' | null; levels: string[]; default: string | null };
+};
+export type Resolved = { id: string | null; label: string | null; setting: ResolvedChoice; inherited: ResolvedChoice };
+/** What a new run of this profile / project would use, given the conversation's own (possibly unsaved) choice. Loads nothing. */
+export const resolveModels = (q: { profile_id: string; project_id?: string | null; model?: string; reasoning?: string }) =>
+  get<Resolved>(`${BASE}/models/auto${qs({ profile_id: q.profile_id, project_id: q.project_id ?? '', model: q.model ?? '', reasoning: q.reasoning ?? '' })}`);
 
 // ---- profiles -------------------------------------------------------------------------------------------------------------
 export const profiles = async () => items<Profile>(await get(`${BASE}/profiles`), 'profiles');

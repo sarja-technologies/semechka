@@ -1,6 +1,7 @@
 import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { citeParts, HAS_CITE } from './chat/web';
+import { lenientBold, prepareMarkdown } from './mdfix';
 import hljs from 'highlight.js/lib/core';
 import js from 'highlight.js/lib/languages/javascript';
 import ts from 'highlight.js/lib/languages/typescript';
@@ -22,8 +23,10 @@ hljs.registerAliases(['html', 'svg'], { languageName: 'xml' });
 hljs.registerAliases(['py'], { languageName: 'python' });
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+// lenientBold (mdfix.ts): a bold run the built-in rule refuses, read the same way.
 const md = new Marked({
   gfm: true, breaks: false,
+  extensions: [lenientBold],
   renderer: {
     code({ text, lang }: { text: string; lang?: string }) {
       const l = (lang || '').split(/\s/)[0];
@@ -40,7 +43,7 @@ DOMPurify.addHook('afterSanitizeAttributes', (node: Element) => {
 });
 
 export function renderMarkdown(src: string): string {
-  const html = md.parse(src || '', { async: false }) as string;
+  const html = md.parse(prepareMarkdown(src || ''), { async: false }) as string;
   return DOMPurify.sanitize(html, { USE_PROFILES: { html: true }, FORBID_TAGS: ['style', 'form', 'input', 'img', 'iframe'], FORBID_ATTR: ['style'] });
 }
 
@@ -59,27 +62,8 @@ export function renderCached(src: string): string {
   return html;
 }
 
-const FENCE = /^\s{0,3}(`{3,}|~{3,})/;
-
-/** Offset after the last blank line that is outside a fenced code block, searching from `from`. Text before it is made of
- *  complete Markdown blocks that the rest of the reply cannot change (block structure only looks forward). */
-export function stableBoundary(text: string, from = 0): number {
-  let fence: string | null = null, last = from, pos = 0;
-  for (const line of text.split('\n')) {
-    const end = pos + line.length + 1;
-    if (end > text.length) break; // the final line is still being written
-    const m = line.match(FENCE);
-    if (m) { if (!fence) fence = m[1][0]; else if (m[1][0] === fence) fence = null; }
-    else if (!fence && line.trim() === '' && end > from) {
-      // a blank line inside a list or before an indented continuation could still join blocks; require the next
-      // line to start a new top-level block before freezing
-      const next = text.slice(end).split('\n', 1)[0];
-      if (next !== undefined && end < text.length && !/^(\s{2,}|\t|[-*+] |\d+[.)] )/.test(next)) last = end;
-    }
-    pos = end;
-  }
-  return last;
-}
+// stableBoundary lives in mdfix.ts (pure, testable with node --test); StreamText imports it from here.
+export { stableBoundary } from './mdfix';
 
 /** Delegated click handler for the Copy button that every rendered code block carries. */
 export async function onCodeCopyClick(e: MouseEvent) {

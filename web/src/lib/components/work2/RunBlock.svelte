@@ -1,18 +1,18 @@
 <script lang="ts">
   // One run inside the conversation. A single activity line says what is happening (from the run's real status, tree and
-  // clock) and opens to what the main agent thought and said, with its tool calls folded; helpers that work now follow, each
-  // with its own thoughts and words. Approvals that wait for a person are always in view; the
-  // lead's words stream underneath while it writes. A finished run folds to its line, with the answer below it.
+  // clock) and opens to what the orchestrator thought and said, with its tool calls folded. The agents it starts are not
+  // shown here: each one's thoughts and words are in its own chat, opened from the sidebar or the right panel. Approvals that wait for a
+  // person are always in view, whichever agent asked; the orchestrator's words stream underneath while it writes, and while
+  // it waits for its agents it says that it oversees them. A finished run folds to its line, with the answer below it.
   import Icon from '$lib/components/Icon.svelte';
   import Markdown from '$lib/components/Markdown.svelte';
+  import CopyAndSpeed from '$lib/components/CopyAndSpeed.svelte';
   import Actions from './Actions.svelte';
-  import AgentDash from './AgentDash.svelte';
-  import AgentVoice from './AgentVoice.svelte';
   import StepReasoning from './StepReasoning.svelte';
   import LiveTurn from './LiveTurn.svelte';
   import ApprovalCard from './ApprovalCard.svelte';
   import StatusMark from './StatusMark.svelte';
-  import { agentActive, agentName, isDone, joinTools, leadId, pendingApprovals, roleLabel, tokens, type Item, type RunFold } from '$lib/work2/fold';
+  import { agentName, isDone, joinTools, leadId, pendingApprovals, roleLabel, tokens, type Item, type RunFold } from '$lib/work2/fold';
   import { duration, elapsed, tokensText } from '$lib/work2/format';
   import { showTab, panel } from '$lib/work2/panel.svelte';
   import type { ConvView } from '$lib/work2/conv.svelte';
@@ -59,11 +59,8 @@
     for (const m of steering) r.push({ at: m.created_at ?? Number.MAX_SAFE_INTEGER, i: 1e9, m });
     return r.sort((a, b) => a.at - b.at || a.i - b.i);
   });
-  const whoOf = (aid: string) => (!aid || aid === lead ? 'Main agent' : agentName(f.agents[aid]));
+  const whoOf = (aid: string) => (!aid || aid === lead ? 'Orchestrator' : agentName(f.agents[aid]));
   const shown = $derived(joinTools(rows, (r) => (r.it?.k === 'tool' && f.tools[r.it.id] ? r.it.id : null)));
-  // the helpers that work now, each with what it thinks and says (one that is open beside the conversation is read there)
-  const helpers = $derived(f.order.map((id) => f.agents[id]).filter((a) => a.id !== lead && agentActive(a) && (a.live.on || a.items.some((it) => it.k === 'step'))
-    && !(panel.open && panel.tab === 'agents' && panel.agent === a.id)));
   const tasksTodo = $derived(f.tasks.filter((t) => !['cancelled', 'skipped'].includes(t.status)));
   let planBusy = $state(false);
   async function removeTask(id: string) { planBusy = true; await view.revisePlan(rid, f.tasks.filter((t) => t.id !== id).map(({ status: _s, ...t }) => t)); planBusy = false; }
@@ -81,7 +78,7 @@
     <span class="acts">
       {#if st === 'running' && !done}<button class="btn ghost sm" onclick={() => view.pause()}>Pause</button>{/if}
       {#if st === 'paused'}<button class="btn ghost sm" onclick={() => view.resume()}>Resume</button>{/if}
-      {#if f.order.length > 1}<button class="btn ghost sm" aria-pressed={panel.open && panel.tab === 'agents'} onclick={() => showTab('agents', { agent: panel.agent && f.agents[panel.agent] ? panel.agent : lead, run: rid })}><Icon name="network" size={14} /> {f.order.length} agents</button>{/if}
+      {#if f.order.length > 1}<button class="btn ghost sm" aria-pressed={panel.open && panel.tab === 'agents'} onclick={() => showTab('agents', panel.agent ? {} : { run: rid })}><Icon name="network" size={14} /> {f.order.length} agents</button>{/if}
     </span>
   </div>
 
@@ -90,11 +87,15 @@
       {#if done && !rows.length}<p class="tiny muted pad">{f.lastId ? 'No steps were recorded for this run.' : 'Loading the steps…'}</p>{/if}
       {#each shown as { row, tools } (row.it?.key ?? row.m?.id)}
         {#if row.m}
-          <div class="steer"><span class="tiny muted">You, while it worked</span><div class="bubble">{row.m.content}</div></div>
+          <div class="steer"><span class="tiny muted">You, while it worked</span><div class="bubble">{row.m.content}</div><CopyAndSpeed text={row.m.content} label="Copy message" /></div>
         {:else if row.it?.k === 'step'}
           <div class="step">
             {#if row.it.has_reasoning || row.it.reasoning}<StepReasoning {view} {rid} aid={row.it.agent_id} n={row.it.n} text={row.it.reasoning ?? ''} partial={!!row.it.partial} />{/if}
-            {#if row.it.text.trim() && !row.it.final}<Markdown text={row.it.text} />{/if}
+            {#if row.it.text.trim() && !row.it.final}<Markdown text={row.it.text} />
+              <div class="acts"><CopyAndSpeed text={row.it.text} tps={row.it.final ? null : (row.it.tps ?? null)} label="Copy reply" /></div>
+            {:else if panel.thinking && !row.it.text.trim() && row.it.reasoning && !row.it.partial}
+              <div class="acts"><CopyAndSpeed text={row.it.reasoning} tps={row.it.final ? null : (row.it.tps ?? null)} label="Copy thinking" /></div>
+            {/if}
           </div>
         {:else if tools.length}
           <Actions tools={tools.map((id) => f.tools[id])} who={(aid) => (!aid || aid === lead ? '' : whoOf(aid))} onterminal={() => showTab('terminal')} />
@@ -123,10 +124,7 @@
   {/each}
 
   {#if !done && leadAgent}
-    {@const list = open && !panel.thinking && f.order.length > 1}
-    <LiveTurn {f} a={leadAgent} status={!list} />
-    {#if list}<AgentDash {f} {now} />
-    {:else if open && panel.thinking}{#each helpers as a (a.id)}<AgentVoice {view} {f} {a} />{/each}{/if}
+    <LiveTurn {f} a={leadAgent} />
   {/if}
   {#if st === 'failed' && f.run.error && !open}<p class="note bad"><Icon name="warn" size={13} />{f.run.error}</p>{/if}
 </section>

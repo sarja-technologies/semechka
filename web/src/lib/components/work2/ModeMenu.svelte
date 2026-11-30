@@ -5,8 +5,9 @@
   import Icon from '$lib/components/Icon.svelte';
   import { MODES, type Mode } from '$lib/work2/types';
   import { MODE_HINT, MODE_LABEL, modeAllowed, type Effective } from '$lib/work2/store.svelte';
-  let { eff, chosen, workspace, onchoose, close, inherit = null }:
-    { eff: Effective; chosen: Mode | null; workspace: string; onchoose: (m: Mode | null) => Promise<boolean | void>; close: () => void; inherit?: Mode | null } = $props();
+  let { eff, chosen, workspace, onchoose, close, inherit = null, inheritText = '' }:
+    { eff: Effective; chosen: Mode | null; workspace: string; onchoose: (m: Mode | null) => Promise<boolean | void>; close: () => void; inherit?: Mode | null;
+      /** the button that gives the choice back: names where the value comes from and what it is ("" = no such button) */ inheritText?: string } = $props();
   let confirm = $state(false), busy = $state(false);
   async function go(m: Mode | null) {
     if (m === 'full' && !confirm) { confirm = true; return; }
@@ -27,7 +28,7 @@
       </button>
     {/each}
   </div>
-  {#if chosen && inherit !== undefined}<button type="button" class="linkish tiny" onclick={() => go(null)}>Use the default{inherit ? ` (${MODE_LABEL[inherit]})` : ''}</button>{/if}
+  {#if chosen && inheritText}<button type="button" class="linkish tiny" onclick={() => go(null)}>{inheritText}</button>{/if}
   {#if eff.cappedBy}
     <p class="cap"><Icon name="lock" size={13} /> Runs here use <strong>{MODE_LABEL[eff.mode]}</strong>: your administrator allows no more.</p>
   {/if}

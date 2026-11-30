@@ -5,18 +5,22 @@
   import Icon from '$lib/components/Icon.svelte';
   import StreamText from '$lib/components/StreamText.svelte';
   import Sources from '$lib/components/Sources.svelte';
+  import CopyAndSpeed from '$lib/components/CopyAndSpeed.svelte';
   import Message from './Message.svelte';
   import Thinking from './Thinking.svelte';
   import ModelIcon from './ModelIcon.svelte';
   import type { Thread, Msg, MsgActions } from '$lib/chat/thread.svelte';
   import { activityText } from '$lib/chat/websearch.svelte';
+  import { follow as followBox, type Follow } from '$lib/work2/follow';
 
   let { thread, labelFor, act, canBranch, techOn, showSources, selected = null, empty, modelState }:
     { modelState?: (id: string | undefined) => string | null | undefined; thread: Thread; labelFor: (m: { model: string | null }) => string; act: MsgActions; canBranch: boolean; techOn: boolean; showSources: boolean;
       selected?: string | null; empty: Snippet } = $props();
 
   let scroller: HTMLDivElement | undefined = $state(), inner: HTMLDivElement | undefined = $state(), top: HTMLDivElement | undefined = $state();
-  let stick = true, away = $state(false);
+  // keeps the newest message in view while the reply grows (work2/follow.ts, shared with Work); only the reader's own upward scroll stops it
+  let fw: Follow | null = null;
+  let away = $state(false);
   const live = $derived(thread.live);
   const shown = $derived.by<Msg[]>(() => {
     const l = thread.live;
@@ -26,21 +30,29 @@
   });
   const lastAssistant = $derived([...thread.messages].reverse().find((m) => m.role === 'assistant'));
 
-  function atBottom() { return !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 64; }
-  function onScroll() { stick = atBottom(); away = !stick && (thread.messages.length > 0 || !!live); }
-  export function toBottom(smooth = false) {
-    if (!scroller) return;
-    stick = true; away = false;
-    scroller.scrollTo({ top: scroller.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+  // the jump control shows when the reader has scrolled away from the newest message
+  function updateAway() { away = !!fw && !fw.following && (thread.messages.length > 0 || !!live); }
+  /** Instant: the view goes to the end and follows from then on. */
+  export function toBottom() {
+    if (!fw) return;
+    fw.stick(); away = false;
   }
 
-  // Growth (a streamed block, a picture finishing, an image loading) keeps the view pinned to the end if it was there.
+  // Growth (a streamed block, a picture finishing, an image loading, the message box or the window changing size) keeps the
+  // view at the end while it follows. Older messages keep their place: the reader scrolled up to them, which stopped following.
   onMount(() => {
-    const ro = new ResizeObserver(() => { if (stick && scroller) scroller.scrollTop = scroller.scrollHeight; });
-    if (inner) ro.observe(inner);
+    if (scroller && inner) {
+      fw = followBox(scroller, inner);
+      // added after the follower's own listener, so it reads the follower's new state
+      scroller.addEventListener('scroll', updateAway, { passive: true });
+    }
     const io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) older(); }, { root: scroller, rootMargin: '400px 0px 0px 0px' });
     if (top) io.observe(top);
-    return () => { ro.disconnect(); io.disconnect(); };
+    return () => {
+      io.disconnect();
+      fw?.destroy(); fw = null;
+      scroller?.removeEventListener('scroll', updateAway);
+    };
   });
 
   // A newly opened conversation starts at its end.
@@ -54,10 +66,11 @@
 
   async function older() {
     if (!scroller || !thread.hasMore || thread.loadingOlder) return;
+    const wasFollowing = !!fw?.following;
+    fw?.pause();   // held while the older messages are added: following must not pull the view back down
     const h0 = scroller.scrollHeight, t0 = scroller.scrollTop;
-    stick = false;
     const n = await thread.loadOlder();
-    if (!n) return;
+    if (!n) { if (wasFollowing) fw?.stick(); return; }
     await tick();
     scroller.scrollTop = t0 + (scroller.scrollHeight - h0); // the same message stays under the reader's eyes
   }
@@ -77,7 +90,7 @@
 <!-- One announcement per reply, never per token: screen readers hear that a reply started and how it ended. -->
 <div class="tv">
 <div class="sr-only" role="status" aria-live="polite" data-chat-status>{statusText}</div>
-<div class="scroll" bind:this={scroller} onscroll={onScroll} data-chat-scroll data-total={thread.total} tabindex="-1" aria-label="Messages">
+<div class="scroll" bind:this={scroller} data-chat-scroll data-total={thread.total} tabindex="-1" aria-label="Messages">
   <div class="col" bind:this={inner}>
     <div bind:this={top} class="top" aria-hidden={!thread.hasMore}>
       {#if thread.hasMore}
@@ -99,7 +112,7 @@
         <article class="msg user pending" aria-label="You">
           <div class="body">
             {#if live.userAttachments.length}<div class="tiny muted">{live.userAttachments.length} attachment{live.userAttachments.length === 1 ? '' : 's'}</div>{/if}
-            {#if live.userText}<div class="bubble">{live.userText}</div>{/if}
+            {#if live.userText}<div class="bubble">{live.userText}</div><div class="acts"><CopyAndSpeed text={live.userText} label="Copy message" /></div>{/if}
           </div>
         </article>
       {/if}
@@ -121,7 +134,7 @@
   </div>
 </div>
 {#if away}
-  <button class="btn sm jump" onclick={() => toBottom(true)} aria-label="Jump to the latest message"><Icon name="chevdown" size={15} /> Latest</button>
+  <button class="btn sm jump" onclick={() => toBottom()} aria-label="Jump to the latest message"><Icon name="chevdown" size={15} /> Latest</button>
 {/if}
 </div>
 
@@ -136,6 +149,7 @@
   .msg.user .body { max-width: min(85%, 72ch); display: grid; gap: 4px; }
   .bubble { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--user-msg-bg); border-radius: var(--radius); padding: 8px 14px; }
   .pending { opacity: 0.8; }
+  .acts { display: flex; min-height: 28px; }
   .who { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 13px; font-weight: 600; }
   .state { display: inline-flex; align-items: center; gap: 6px; font-weight: 400; color: var(--fg-muted); }
   .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }

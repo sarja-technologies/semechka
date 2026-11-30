@@ -23,6 +23,7 @@ from .journal import (AGENT_LIVE, AGENT_TERMINAL, CALL_TERMINAL, LEAD_KEY, RUN_T
 from .models import (WkAgent, WkExecSession, WkInbox, WkPlanVersion, WkRun, WkSource, WkStep, WkTask, WkToolCall,
                      WorkConversation, WorkMessage, WorkProfile, WorkProject)
 from . import policy
+from .models import WkEvent
 
 STRATEGIES = ("auto", "single_agent", "deep")
 TASK_ROLES = ("subagent", "research", "coding", "review")
@@ -1055,8 +1056,10 @@ def _mirror(st, s, run: WkRun, *, status: str, result: str, error: str) -> None:
         cites = citations(st, s, run, result)
         msg = prof_mod.append_message(st, s, conv, role="assistant", text=result, run_id=run.id, citations=cites)
         body = clip(result, 20000)
+        sp = answer_speed(st, s, run, result)   # the reply that wrote the answer, when it had a measured speed
         _ev(st, s, run, "message", {"message_id": getattr(msg, "id", None), "role": "assistant", "text": body, "content": body,
-                                    "citations": cites, "partial": status == "partial_success"})
+                                    "citations": cites, "partial": status == "partial_success",
+                                    **({"answer_speed": sp} if sp else {})})
     else:
         text = f"The run did not finish: {error or 'unknown error'}"
         msg = prof_mod.append_message(st, s, conv, role="system", text=text, run_id=run.id)
@@ -1113,7 +1116,8 @@ def run_view(st, s, run: WkRun) -> dict:
     approvals = [call_out(st, tc, run.org_id) for tc in s.execute(
         select(WkToolCall).where(WkToolCall.run_id == run.id, WkToolCall.status == "awaiting_approval")).scalars()]
     return {**run_out(run), "plan": plan_of(st, s, run), "tasks": [task_out(st, t, run.org_id) for t in tasks],
-            "agents": [agent_out(a) for a in agents], "pending_approvals": pending, "approvals": approvals}
+            "agents": [agent_out(a) for a in agents], "pending_approvals": pending, "approvals": approvals,
+            "answer_speed": answer_speed(st, s, run) if run.result_enc else None}
 
 
 def list_runs(st, s, user_id: str, *, active: bool, limit: int = 50, project_id: str | None = None) -> list[dict]:
@@ -1162,14 +1166,61 @@ def running_agents(st, s, run: WkRun) -> list[dict]:
     return out
 
 
+def step_speeds(st, s, run: WkRun, agent_id: str) -> dict[int, dict]:
+    """The speed of each saved model reply of one agent, read from its step events (the steps table has no column for it):
+    {step n: {tokens_per_s, tps_source}}. Steps recorded before speeds existed have no entry."""
+    out: dict[int, dict] = {}
+    for blob in s.execute(select(WkEvent.payload_enc).where(WkEvent.run_id == run.id, WkEvent.agent_id == agent_id,
+                                                            WkEvent.type == "step")).scalars():
+        body = dec_json(st, run.org_id, blob, {})
+        if isinstance(body, dict) and isinstance(body.get("n"), int) and isinstance(body.get("tokens_per_s"), (int, float)) \
+                and not isinstance(body.get("tokens_per_s"), bool):
+            out[body["n"]] = {"tokens_per_s": body["tokens_per_s"], "tps_source": str(body.get("tps_source") or "")}
+    return out
+
+
+def answer_speed(st, s, run: WkRun, text: str | None = None) -> dict | None:
+    try:
+        return _answer_speed(st, s, run, text)
+    except Exception:   # a speed is extra: it never fails the caller
+        return None
+
+
+def _answer_speed(st, s, run: WkRun, text: str | None = None) -> dict | None:
+    """The speed of the model reply that wrote the run's final answer: the lead's last reply whose words are that answer.
+    None when no reply matches (an answer put together without a model reply) or that reply had no measured speed."""
+    want = (dec(st, run.org_id, run.result_enc) if text is None else text).strip()
+    if not want:
+        return None
+    lead = s.execute(select(WkAgent).where(WkAgent.run_id == run.id, WkAgent.parent_agent_id.is_(None))
+                     .order_by(WkAgent.created_at)).scalars().first()
+    if lead is None:
+        return None
+    # the answer given with the finish tool is written in the arguments of the reply that made that call
+    for tc in s.execute(select(WkToolCall).where(WkToolCall.agent_id == lead.id, WkToolCall.tool == "finish")
+                        .order_by(WkToolCall.step_n.desc()).limit(50)).scalars():
+        args = dec_json(st, run.org_id, tc.args_enc, {})
+        if isinstance(args, dict) and str(args.get("result") or "").strip() == want:
+            return step_speeds(st, s, run, lead.id).get(tc.step_n)
+    for x in s.execute(select(WkStep).where(WkStep.agent_id == lead.id, WkStep.kind == "assistant")
+                       .order_by(WkStep.n.desc()).limit(200)).scalars():
+        if dec(st, run.org_id, x.content_enc).strip() == want:
+            return step_speeds(st, s, run, lead.id).get(x.n)
+    return None
+
+
 def transcript(st, s, run: WkRun, a: WkAgent) -> dict:
     steps = list(s.execute(select(WkStep).where(WkStep.agent_id == a.id).order_by(WkStep.n)).scalars())
     calls = list(s.execute(select(WkToolCall).where(WkToolCall.agent_id == a.id).order_by(WkToolCall.step_n, WkToolCall.idx)).scalars())
+    try:
+        speeds = step_speeds(st, s, run, a.id)
+    except Exception:   # extra data: the transcript still loads without it
+        speeds = {}
     return {"agent": agent_out(a), "last_event_id": run.last_event_id,
             "steps": [{"n": x.n, "kind": x.kind, "content": clip(dec(st, run.org_id, x.content_enc), RESULT_CHARS * 2),
                        "reasoning": clip(dec(st, run.org_id, x.reasoning_enc), RESULT_CHARS), "tool_calls": x.tool_calls or [],
                        "tokens_in": x.tokens_in, "tokens_out": x.tokens_out, "finish_reason": x.finish_reason,
-                       "model_id": x.model_id, "seconds": x.seconds, "created_at": x.created_at} for x in steps],
+                       "model_id": x.model_id, "seconds": x.seconds, "created_at": x.created_at, **speeds.get(x.n, {})} for x in steps],
             "tool_calls": [call_out(st, tc, run.org_id) for tc in calls]}
 
 

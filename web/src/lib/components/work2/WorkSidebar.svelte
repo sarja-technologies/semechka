@@ -2,7 +2,7 @@
   // Work's sidebar, built like Chat's (same rows, search, kebab menus, resize grip, sheet on narrow screens): the profile at the
   // top, then the profile's projects with their conversations, then conversations that belong to no project. A dot marks a
   // conversation whose run is still working in the background (GET /runs?active=1).
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { app } from '$lib/session.svelte';
   import { toast } from '$lib/toast.svelte';
@@ -12,11 +12,14 @@
   import StatusMark from './StatusMark.svelte';
   import RunningAgents from './RunningAgents.svelte';
   import * as W from '$lib/work2/client';
+  import { loadPanel } from '$lib/work2/panel.svelte';
   import { activeFor, activeProfile, dropConversation, dropProject, selectProfile, toggleOpen, upsertConversation, upsertProfile, upsertProject, w2 } from '$lib/work2/store.svelte';
   import type { Conversation, Project } from '$lib/work2/types';
 
   let { activeId = null, onnew, oncollapse }: { activeId?: string | null; onnew: (projectId?: string | null) => void; oncollapse: () => void } = $props();
   const ui = $derived(app.me.ui);
+  // the sidebar can show before any conversation has loaded the panel's saved state: load it, so a save here keeps the rest
+  $effect(() => { if (app.me) untrack(() => loadPanel()); });
   const prof = $derived(activeProfile());
   const close = () => (w2.sheet = false);
 
@@ -24,7 +27,8 @@
   let q = $state('');
   const match = (s: string) => !q.trim() || s.toLowerCase().includes(q.trim().toLowerCase());
   const convsOf = (pid: string | null) => w2.conversations.filter((c) => (c.project_id ?? null) === pid && match(c.title));
-  const projs = $derived(w2.projects.filter((p) => match(p.name) || convsOf(p.id).length));
+  // archived projects are not listed here (their chats leave the sidebar with them)
+  const projs = $derived(w2.projects.filter((p) => p.status !== 'archived' && (match(p.name) || convsOf(p.id).length)));
   const loose = $derived(convsOf(null));
   const runBadge = (c: Conversation) => { const r = activeFor(c.id); return r ? (r.pending_approvals ? 'waiting_approval' : r.status === 'paused' ? 'paused' : 'running') : null; };
   const otherActive = (pid: string) => w2.active.filter((r) => r.profile_id === pid).length;
@@ -184,7 +188,7 @@
           </li>
         {/each}
       </ul>
-      {#if !w2.projects.length && !w2.treeLoading}<p class="tiny muted emp">A project keeps a brief, files, decisions and findings for several conversations.</p>{/if}
+      {#if !w2.projects.some((p) => p.status !== 'archived') && !w2.treeLoading}<p class="tiny muted emp">A project keeps a brief, files, decisions and findings for several conversations.</p>{/if}
       <h2 class="gh">Conversations</h2>
       <ul>{#each loose as c (c.id)}{@render conv(c)}{/each}</ul>
       {#if !loose.length && !w2.treeLoading}<p class="tiny muted emp">{q ? 'Nothing matches that search.' : 'Conversations outside a project appear here.'}</p>{/if}
@@ -272,7 +276,7 @@
   .search input::placeholder { color: var(--fg-muted); }
   .search input:hover { background: var(--hover); }
   .search input:focus-visible { background: var(--card-bg); box-shadow: inset 0 0 0 2px var(--accent); }
-  .lists { flex: 1; overflow-y: auto; min-height: 0; margin: 4px -4px 0; padding: 0 4px; overscroll-behavior: contain; }
+  .lists { flex: 1; overflow-y: auto; min-height: 0; position: relative; margin: 4px -4px 0; padding: 0 4px; overscroll-behavior: contain; }
   ul { list-style: none; margin: 0; padding: 0; }
   .gh { font-size: 12px; font-weight: 500; color: var(--fg-muted); margin: 16px 8px 4px; }
   .fh { display: flex; align-items: center; justify-content: space-between; margin: 16px 0 4px 8px; } .fh .gh { margin: 0; }

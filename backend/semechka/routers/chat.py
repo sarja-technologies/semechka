@@ -46,6 +46,7 @@ from ..models import (
 )
 from ..models_knowledge import ConversationContext, MessageSources
 from ..scheduler import QueueError
+from ..speed import generation_speed
 from ..state import AppState
 from . import media as media_routes
 
@@ -654,7 +655,7 @@ def _queue_stat(q: dict | None) -> dict:
 
 
 def _stats(m: Model, b: Backend, params: dict, t0: float, t_first: float | None, t_end: float, ev_done: dict | None,
-           out_chars: int, queue_info: dict | None = None) -> dict:
+           out_chars: int, queue_info: dict | None = None, t_last: float | None = None) -> dict:
     usage = (ev_done or {}).get("usage") or {}
     tim = (ev_done or {}).get("timings") or {}
     ct = usage.get("completion_tokens")
@@ -665,10 +666,10 @@ def _stats(m: Model, b: Backend, params: dict, t0: float, t_first: float | None,
              "tokens_source": "backend" if ct is not None else None,
              "queue": _queue_stat(queue_info),
              "trace_id": uuid.uuid4().hex[:16], "finish_reason": (ev_done or {}).get("finish_reason")}
-    if tim.get("predicted_per_second"):
-        stats["tokens_per_s"], stats["tps_source"] = round(tim["predicted_per_second"], 2), "backend"
-    elif ct and t_first and t_end > t_first:
-        stats["tokens_per_s"], stats["tps_source"] = round(ct / (t_end - t_first), 2), "measured by Semechka"
+    # the model server's own speed, else tokens over the time from the first to the last token (speed.py): never an estimate
+    speed = generation_speed(timings=tim, completion_tokens=ct, first_at=t_first, last_at=t_last)
+    if speed:
+        stats["tokens_per_s"], stats["tps_source"] = speed
     if (ev_done or {}).get("provenance"):  # a Yaob server's record of this reply; shown with tech.job.trace
         stats["provenance_id"] = ev_done["provenance"]
     if isinstance((ev_done or {}).get("trinodal"), dict) and ev_done["trinodal"]:
@@ -763,6 +764,7 @@ async def _stream(ctx_args, model_pk, messages, params, *, save, conv_id, user_m
     st.active[user_id] = st.active.get(user_id, 0) + 1
     t0 = time.monotonic()
     t_first = None
+    t_last = None
     text, reasoning = [], []
     done_ev = None
     status = "complete"
@@ -808,6 +810,8 @@ async def _stream(ctx_args, model_pk, messages, params, *, save, conv_id, user_m
                         if ev["type"] == "delta":
                             if t_first is None and (ev["content"] or ev["reasoning"]):
                                 t_first = time.monotonic()
+                            if ev["content"] or ev["reasoning"]:
+                                t_last = time.monotonic()
                             if ev["content"]:
                                 text.append(ev["content"])
                             if ev["reasoning"]:
@@ -845,7 +849,7 @@ async def _stream(ctx_args, model_pk, messages, params, *, save, conv_id, user_m
     except (asyncio.CancelledError, GeneratorExit):
         status = "stopped"
         _finish(st, ctx_args, m_copy, b_copy, params, messages, text, status, save, conv_id, asst_id, parent_for_asst,
-                t0, t_first, done_ev, queue_info, sources, dropped)
+                t0, t_first, done_ev, queue_info, sources, dropped, t_last=t_last)
         st.active[user_id] = max(0, st.active.get(user_id, 1) - 1)
         if ticket is not None:
             ticket.release() if ticket.state == "running" else ticket.cancel("client")
@@ -856,7 +860,7 @@ async def _stream(ctx_args, model_pk, messages, params, *, save, conv_id, user_m
     if admin_stop:
         err = "An administrator stopped this request."
     stats = _finish(st, ctx_args, m_copy, b_copy, params, messages, text, status, save, conv_id, asst_id, parent_for_asst,
-                    t0, t_first, done_ev, queue_info, sources, dropped)
+                    t0, t_first, done_ev, queue_info, sources, dropped, t_last=t_last)
     if err:
         yield _sse({"type": "error", "message": err or "The model backend failed.", "assistant_id": asst_id})
     done = {"type": "done", "assistant_id": asst_id, "status": status, "content": "".join(text),
@@ -876,8 +880,8 @@ async def _stream(ctx_args, model_pk, messages, params, *, save, conv_id, user_m
 
 
 def _finish(st, ctx_args, m, b, params, messages, text, status, save, conv_id, asst_id, parent, t0, t_first, done_ev,
-            queue_info=None, sources=None, dropped=0):
-    stats = _stats(m, b, params, t0, t_first, time.monotonic(), done_ev, sum(len(t) for t in text), queue_info)
+            queue_info=None, sources=None, dropped=0, t_last=None):
+    stats = _stats(m, b, params, t0, t_first, time.monotonic(), done_ev, sum(len(t) for t in text), queue_info, t_last=t_last)
     meta = {}
     if dropped:
         meta["trimmed"] = dropped

@@ -24,7 +24,7 @@ test('the tree is keyed by agent, the lead is the root, every agent has one name
   assert.deepEqual(f.order, ['L', 'A', 'B']);
   const t = tree(f);
   assert.equal(t.length, 1); assert.equal(t[0].kids.length, 2);
-  assert.equal(agentName(f.agents[leadId(f)!]), 'Main agent');
+  assert.equal(agentName(f.agents[leadId(f)!]), 'Orchestrator');
   const kid = f.order.map((id) => f.agents[id]).find((x) => x.parent_agent_id)!;
   assert.equal(agentName(kid), kid.title || 'Researcher');
 });
@@ -294,7 +294,7 @@ test('a repeated model call starts over; loading is said until the first word; a
   assert.equal(doingText('running', { call: { tool: 'web_search', args: { q: 'heat pumps' } } }), 'Search the web for "heat pumps"', 'nothing said: what it does');
   assert.deepEqual(joinTools(['a', 't1', 't2', 'b', 't3'], (x) => (x[0] === 't' ? x : null)).map((x) => x.tools), [[], ['t1', 't2'], [], ['t3']]);
   f = apply(f, [ev('agent_status', { agent_id: 'L', status: 'waiting_children' })]);
-  assert.equal(doingNow(f, f.agents.L), 'Waiting for 2 agents');
+  assert.equal(doingNow(f, f.agents.L), 'Overseeing 2 agents');
 });
 
 test('arguments are read while they are written; the last words of a long line start at a word', () => {
@@ -337,4 +337,56 @@ test('with thinking hidden, an agent shows what it does and no thought', () => {
   assert.equal(doingText('running', { live, said: 'A saved thought' }, 0, false), 'Thinking');
   assert.equal(doingText('running', { live, said: 'A saved thought', call: { tool: 'web_search', args: { q: 'heat pumps' } } }, 0, false), 'Search the web for "heat pumps"');
   assert.equal(doingText('running', { said: 'A saved thought' }, 0, false), 'Working');
+});
+
+// ---- the speed of a model reply: saved with its step, read back from the events, never invented -------------------------------
+test('a step with a saved speed keeps it; an older step without one shows none', () => {
+  n = 0;
+  const f = apply(emptyRun('r1'), [
+    ev('run_status', { status: 'running' }),
+    ev('agent_started', { agent_id: 'L', role: 'orchestrator', title: 'Compare' }),
+    ev('step', { agent_id: 'L', n: 1, text: 'Looking.', tokens_per_s: 41.2, tps_source: 'backend' }),
+    ev('step', { agent_id: 'L', n: 2, text: 'Older step.' })
+  ]);
+  const steps = f.agents.L.items.filter((it): it is Extract<typeof it, { k: 'step' }> => it.k === 'step');
+  assert.equal(steps[0].tps, 41.2);
+  assert.equal(steps[0].tps_source, 'backend');
+  assert.equal(steps[1].tps, undefined);
+  assert.equal(steps[1].tps_source, undefined);
+});
+
+test('a step with a zero, missing or non-numeric speed shows none', () => {
+  n = 0;
+  const f = apply(emptyRun('r1'), [
+    ev('agent_started', { agent_id: 'L', role: 'orchestrator' }),
+    ev('step', { agent_id: 'L', n: 1, text: 'a', tokens_per_s: 0 }),
+    ev('step', { agent_id: 'L', n: 2, text: 'b', tokens_per_s: 'fast' }),
+    ev('step', { agent_id: 'L', n: 3, text: 'c', tokens_per_s: null })
+  ]);
+  for (const it of f.agents.L.items) if (it.k === 'step') assert.equal(it.tps, undefined);
+});
+
+test('the final answer carries the speed of its reply; a replay does not repeat it', () => {
+  n = 0;
+  const events = [
+    ev('run_status', { status: 'running' }),
+    ev('agent_started', { agent_id: 'L', role: 'orchestrator' }),
+    ev('step', { agent_id: 'L', n: 1, text: 'The answer is 42.', tokens_per_s: 55.5, tps_source: 'backend' }),
+    ev('message', { message_id: 'm1', role: 'assistant', text: 'The answer is 42.', content: 'The answer is 42.', answer_speed: { tokens_per_s: 55.5, tps_source: 'backend' } }),
+    ev('run_status', { status: 'succeeded' })
+  ];
+  const f = apply(emptyRun('r1'), events);
+  assert.deepEqual(f.run.answer_speed, { tokens_per_s: 55.5, tps_source: 'backend' });
+  const step = f.agents.L.items.find((it) => it.k === 'step');
+  assert.ok(step && step.k === 'step' && step.final === true && step.tps === 55.5, 'the answer step is the same reply');
+  // replaying the same events from the start changes nothing
+  assert.equal(apply(f, events), f);
+});
+
+test('an answer with no measured speed has none; a snapshot speed is kept when the answer is seeded from it', () => {
+  n = 0;
+  const f = apply(emptyRun('r1'), [ev('message', { message_id: 'm2', role: 'assistant', text: 'Done.', content: 'Done.' })]);
+  assert.equal(f.run.answer_speed, undefined);
+  const seeded = seed(emptyRun('r1'), { id: 'r1', conversation_id: 'c', status: 'succeeded', answer_speed: { tokens_per_s: 30, tps_source: 'backend' } } as any);
+  assert.deepEqual(seeded.run.answer_speed, { tokens_per_s: 30, tps_source: 'backend' });
 });

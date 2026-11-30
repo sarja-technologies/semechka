@@ -125,7 +125,7 @@
     <button class="btn ghost icon sm" onclick={closePanel} aria-label="Close the panel" title="Close the panel (the work goes on)"><Icon name="x" size={16} /></button>
   </div>
   <div class="body" id="wk-tabpanel" role="tabpanel" aria-labelledby={`wk-tab-${panel.tab}`}>
-    {#if panel.tab === 'agents'}<AgentsPanel {view} {f} {now} />
+    {#if panel.tab === 'agents'}<AgentsPanel {f} />
     {:else if panel.tab === 'files'}<FilesPanel {owner} label={ownerLabel} refreshKey={filesKey} />
     {:else if panel.tab === 'terminal'}<TerminalPanel {owner} {runs} />
     {:else if panel.tab === 'browser'}<BrowserPanel {f} />
@@ -140,7 +140,7 @@
   .grip:hover { background: var(--border-strong); }
   .grip:focus-visible { background: var(--accent); outline: none; }
   .hd { display: flex; align-items: center; gap: 2px; height: 40px; padding: 0 6px; border-bottom: 1px solid var(--border); box-sizing: border-box; flex: none; }
-  .tabs { display: flex; gap: 1px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  .tabs { display: flex; gap: 1px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
   .tabs::-webkit-scrollbar { display: none; }
   .tabs button { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 8px; border-radius: var(--radius-sm); font-size: 13px; color: var(--fg-muted); cursor: pointer; white-space: nowrap; flex: none; }
   .measure { position: absolute; left: 0; top: 0; height: 0; overflow: hidden; visibility: hidden; pointer-events: none; display: flex; }

@@ -2,10 +2,15 @@
   // The ONE model the person chooses, and its context size when the server has several for it (Fast, Long, Max, Extended:
   // the same model started with another window, so each is its own catalogue entry). It picks and loads every other model
   // itself. Capabilities are what the server measured (GET /models): an unknown capability is left out, never claimed.
+  // The first entry gives the choice back to the project or profile (or to the automatic pick), named with its real value.
   import type { ModelPrefs, ModelRec } from '$lib/work2/types';
-  import { CONTEXT_LABEL, CONTEXT_ORDER, baseKey, baseLabel, modelOf, roleModel, w2 } from '$lib/work2/store.svelte';
-  let { overrides = {}, project = null, profile = null, liveModel = '', onchange, scope = 'conversation' }:
-    { overrides?: ModelPrefs | null; project?: ModelPrefs | null; profile?: ModelPrefs | null; /** what the run working now uses */ liveModel?: string;
+  import { CONTEXT_LABEL, CONTEXT_ORDER, baseKey, baseLabel, modelOf, w2 } from '$lib/work2/store.svelte';
+  let { overrides = {}, shownId = '', inheritedLine = '', note = '', liveModel = '', onchange, scope = 'conversation' }:
+    { overrides?: ModelPrefs | null;
+      /** the model a run uses now (the server's answer), for the context sizes and what the model can do */ shownId?: string;
+      /** the line for giving the choice back: "<model> (from the project)", or "Automatic: <model>" ("" = plain Automatic) */ inheritedLine?: string;
+      /** why the saved choice is not used, when it is not ("" = nothing to say) */ note?: string;
+      /** what the run working now uses */ liveModel?: string;
       onchange: (next: ModelPrefs) => Promise<boolean | void>; scope?: 'conversation' | 'project' | 'profile' } = $props();
 
   const usable = $derived(w2.models.filter((m) => m.work_ready));
@@ -17,8 +22,7 @@
     return [...by.entries()].map(([key, list]) => ({ key, list: list.sort((a, b) => rank(a) - rank(b)) }));
   });
   const own = $derived((overrides ?? {}).orchestrator ?? '');
-  const inherited = $derived(scope === 'conversation' ? roleModel('orchestrator', null, project, profile) : scope === 'project' ? roleModel('orchestrator', null, null, profile) : { id: null, from: null });
-  const chosen = $derived(modelOf(own || inherited.id));
+  const chosen = $derived(modelOf(own || shownId));
   const sizes = $derived(chosen ? groups.find((g) => g.key === baseKey(chosen))?.list ?? [] : []);
 
   let busy = $state(false), err = $state('');
@@ -37,6 +41,7 @@
   }
   const k = (n: number) => (n >= 1_000_000 ? `${Math.round(n / 100_000) / 10}M` : `${Math.round(n / 1024)}K`);
   const size = (m: ModelRec) => `${CONTEXT_LABEL[m.context_profile ?? ''] ?? m.context_profile}${m.context ? `, ${k(m.context)} tokens` : ''}`;
+  const giveBack = $derived(inheritedLine || 'Automatic');
 </script>
 
 <div class="mp">
@@ -44,12 +49,12 @@
   <!-- the profile page's section already has this heading and says what the model does -->
   <label class={scope === 'conversation' ? 'lbl' : 'sr-only'} for={`mp-${scope}`}>Model</label>
   <select id={`mp-${scope}`} class="input" disabled={busy} value={own && chosen ? baseKey(chosen) : ''} onchange={(e) => pickModel((e.currentTarget as HTMLSelectElement).value)}>
-    <option value="">{inherited.id ? `${modelOf(inherited.id)?.label ?? inherited.id} (from the ${inherited.from})` : 'Automatic'}</option>
+    <option value="">{giveBack}</option>
     {#each groups as g (g.key)}<option value={g.key}>{baseLabel(g.list[0])}{g.list.every((m) => m.state === 'unavailable') ? ' (unavailable now)' : ''}</option>{/each}
   </select>
   {#if sizes.length > 1}
     <label class="lbl" for={`mc-${scope}`}>Context</label>
-    <select id={`mc-${scope}`} class="input" disabled={busy} value={chosen?.id} onchange={(e) => pick((e.currentTarget as HTMLSelectElement).value)}>
+    <select id={`mc-${scope}`} class="input" disabled={busy} value={own ? chosen?.id : shownId} onchange={(e) => pick((e.currentTarget as HTMLSelectElement).value)}>
       {#each sizes as m (m.id)}<option value={m.id}>{size(m)}</option>{/each}
     </select>
   {/if}
@@ -61,6 +66,7 @@
       <li class:no={chosen.state === 'unavailable'}>{chosen.state === 'loaded' ? 'Loaded' : chosen.state === 'loading' ? 'Loading' : chosen.state === 'unloaded' ? 'Loads on first use' : 'Unavailable now'}</li>
     </ul>
   {/if}
+  {#if note}<p class="small err">{note}</p>{/if}
   {#if liveModel && chosen && liveModel !== chosen.label}<p class="small">The work running now keeps using {liveModel}. Your choice applies to the next run.</p>{/if}
   {#if scope === 'conversation'}<p class="small muted">It chooses and loads the other models it needs: helpers, pictures and videos.</p>{/if}
   {#if err}<p class="small err" role="alert">{err}</p>{/if}

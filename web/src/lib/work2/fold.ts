@@ -22,7 +22,8 @@ export type ApprovalView = {
 };
 export type Item =
   | { k: 'step'; key: string; agent_id: string; n?: number; text: string; reasoning?: string; has_reasoning?: boolean;
-      /** the thought kept from the stream is not known to be whole: the saved one replaces it */ partial?: boolean; final?: boolean; ts?: number }
+      /** the thought kept from the stream is not known to be whole: the saved one replaces it */ partial?: boolean; final?: boolean; ts?: number;
+      /** the model's real speed for this reply, when its step event carried one (older steps have none) */ tps?: number; tps_source?: string }
   | { k: 'tool'; key: string; id: string; agent_id: string }
   | { k: 'approval'; key: string; id: string; agent_id: string }
   | { k: 'notice'; key: string; text: string; level: string; agent_id?: string | null; ts?: number }
@@ -238,7 +239,9 @@ function durable(d: RunFold, ev: WorkEvent) {
       const partial = !!reasoning && !ev.reasoning && num(ev.reasoning_units) !== reasoning.length;
       if (a) { a.live = emptyLive(); a.stepTs = ts ?? a.stepTs; }
       if (!text.trim() && !has) return;   // a step that only called tools, without a thought: its calls say it all
-      pushItem(d, { k: 'step', key: `s${ev.id ?? `${agent}:${ev.n}`}`, agent_id: agent ?? '', n: num(ev.n), text, reasoning: reasoning || undefined, has_reasoning: has, partial: partial || undefined, final: !!ev.final, ts }, isLead(d, agent));
+      const tps = num(ev.tokens_per_s), tps_source = typeof ev.tps_source === 'string' ? ev.tps_source : undefined;
+    pushItem(d, { k: 'step', key: `s${ev.id ?? `${agent}:${ev.n}`}`, agent_id: agent ?? '', n: num(ev.n), text, reasoning: reasoning || undefined, has_reasoning: has, partial: partial || undefined, final: !!ev.final, ts,
+      ...(tps !== undefined && tps > 0 ? { tps, tps_source } : {}) }, isLead(d, agent));
       return;
     }
     case 'tool_call': {
@@ -352,8 +355,16 @@ function durable(d: RunFold, ev: WorkEvent) {
         const it = d.timeline[i];
         if (it.k === 'step' && it.text.trim() && it.text.trim() === content.trim()) { d.timeline[i] = { ...it, final: true }; break; }
       }
+      // the speed of the reply that wrote this answer (backend/semechka/work/runs.py answer_speed); absent when none was measured
+      const sp = ev.answer_speed as { tokens_per_s?: unknown; tps_source?: unknown } | undefined;
+      if (sp && num(sp.tokens_per_s) !== undefined && (sp.tokens_per_s as number) > 0) d.run.answer_speed = { tokens_per_s: sp.tokens_per_s as number, tps_source: typeof sp.tps_source === 'string' ? sp.tps_source : undefined };
       const lead = leadId(d);
-      if (lead) { const a = touchAgent(d, lead)!; a.live = emptyLive(); }
+      if (lead) {
+        // the agent's own steps mark the answer too (the agent chat shows it as the answer, with its speed)
+        const a = touchAgent(d, lead)!; a.live = emptyLive();
+        const i = a.items.findLastIndex((it) => it.k === 'step' && it.text.trim() !== '' && it.text.trim() === content.trim());
+        if (i >= 0) { const it = a.items[i]; a.items = a.items.map((x, j) => (j === i ? { ...it, final: true } : x)); }
+      }
       return;
     }
     default:
@@ -371,7 +382,7 @@ function describeAction(a: Record<string, any>): string {
 // ---- reading helpers ----------------------------------------------------------------------------------------------------
 
 const ROLE: Record<string, [string, string]> = {
-  lead: ['Main agent', 'main agents'], orchestrator: ['Main agent', 'main agents'], research: ['Researcher', 'researchers'], researcher: ['Researcher', 'researchers'],
+  lead: ['Orchestrator', 'orchestrators'], orchestrator: ['Orchestrator', 'orchestrators'], research: ['Researcher', 'researchers'], researcher: ['Researcher', 'researchers'],
   coding: ['Coder', 'coders'], coder: ['Coder', 'coders'], review: ['Reviewer', 'reviewers'], reviewer: ['Reviewer', 'reviewers'],
   subagent: ['Agent', 'agents'], analyst: ['Analyst', 'analysts'], planner: ['Planner', 'planners'], writer: ['Writer', 'writers']
 };
@@ -382,9 +393,9 @@ export function roleLabel(role: string, plural = false): string {
   return plural ? `${w}s` : w[0].toUpperCase() + w.slice(1);
 }
 
-/** The one name an agent has everywhere: the agent the person talks to is the main agent, any other is its task. */
+/** The one name an agent has everywhere: the agent the person talks to is the orchestrator, any other is its task. */
 export function agentName(a: { parent_agent_id?: string | null; title?: string | null; role: string } | null | undefined): string {
-  if (!a || !a.parent_agent_id) return 'Main agent';
+  if (!a || !a.parent_agent_id) return 'Orchestrator';
   return topic(a.title ?? '') || roleLabel(a.role);
 }
 /** A title without a label that only numbers its agent ("Wave 1 research A: ..."). The server names new agents without one

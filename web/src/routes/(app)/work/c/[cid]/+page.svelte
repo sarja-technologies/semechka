@@ -1,5 +1,22 @@
 <script lang="ts">
   import { page } from '$app/state';
   import WorkConversation from '$lib/components/work2/WorkConversation.svelte';
+  import * as W from '$lib/work2/client';
+  import { openProject, selectProfile, w2 } from '$lib/work2/store.svelte';
+
+  // A chat keeps its own profile and project, however it was opened (a link, a reload, Back, the sidebar). Its profile becomes
+  // the active one when it is one of this person's, and its project is loaded into the list the conversation screen reads.
+  // A chat that cannot be read here is left to the conversation screen, which shows its own error.
+  $effect(() => {
+    const id = page.params.cid ?? '';
+    if (!id || !w2.profilesLoaded) return;
+    let current = true;
+    W.conversation(id).then(async (c) => {
+      if (!current) return;
+      if (c.profile_id !== w2.profileId && w2.profiles.some((p) => p.id === c.profile_id)) await selectProfile(c.profile_id);
+      if (current && c.project_id) await openProject(c.project_id).catch(() => undefined);
+    }).catch(() => undefined);
+    return () => { current = false; };
+  });
 </script>
 <WorkConversation cid={page.params.cid ?? ''} />

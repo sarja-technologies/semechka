@@ -171,6 +171,8 @@ export type RunRec = {
   used_tool_calls?: number;
   used_agents?: number;
   used_wall_ms?: number;
+  /** the real speed of the model reply that wrote the run's final answer (null or absent: none was measured) */
+  answer_speed?: { tokens_per_s: number; tps_source?: string } | null;
   budget?: Record<string, number>;
   last_event_id?: number;
   error?: string;

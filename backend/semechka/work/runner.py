@@ -71,6 +71,12 @@ class Turn:
     seconds: float = 0.0
 
 
+def turn_speed(res: "Turn") -> dict:
+    """The reply's speed for its saved step event (tokens_per_s, tps_source); empty when the model call gave none."""
+    u = res.usage or {}
+    return {k: u[k] for k in ("tokens_per_s", "tps_source") if u.get(k) is not None}
+
+
 def call_done(c: WkToolCall) -> bool:
     return c.status in CALL_TERMINAL or (c.status == "interrupted" and c.finished_at is not None)
 
@@ -842,7 +848,7 @@ class AgentRunner:
             a.waiting_on = {}
         s.flush()
         runs._ev(st, s, run, "step", {"n": n, "text": clip(text, 20000), "finish_reason": res.finish, "tokens_in": tin,
-                                      "tokens_out": tout, "model_id": snap.info.id, "seconds": round(res.seconds, 3),
+                                      "tokens_out": tout, "model_id": snap.info.id, "seconds": round(res.seconds, 3), **turn_speed(res),
                                       "tool_calls": [{"id": t.id, "tool": t.tool, "status": t.status} for t in rows],
                                       "has_reasoning": bool(res.reasoning),
                                       "reasoning_units": events.units(res.reasoning)}, agent_id=a.id, task_id=a.task_id)
@@ -1055,7 +1061,7 @@ class AgentRunner:
             runs._ev(st, s, run, "run_status", {"status": "wrapping_up", "reason": f"The {reason} budget is used up."})
         runs._ev(st, s, run, "budget", {"exhausted": reason}, agent_id=a.id, task_id=a.task_id)
         runs._ev(st, s, run, "step", {"n": n, "text": clip(text, 20000), "finish_reason": "wrap_up", "tokens_in": tin,
-                                      "tokens_out": tout, "tool_calls": [], "has_reasoning": bool(res.reasoning),
+                                      "tokens_out": tout, "tool_calls": [], **turn_speed(res), "has_reasoning": bool(res.reasoning),
                                       "reasoning_units": events.units(res.reasoning)}, agent_id=a.id, task_id=a.task_id)
         return runs.finish_agent(st, s, run, a, text=text, partial=True)
 

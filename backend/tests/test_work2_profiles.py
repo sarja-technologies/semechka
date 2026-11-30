@@ -481,3 +481,48 @@ def test_settings_registered(st):
     from semechka.settings_reg import BY_ID
     for k in ("work2.profiles.max_per_user", "work2.knowledge.max_source_mb", "work2.knowledge.max_chunks_per_profile", "work2.memory.max_items"):
         assert k in BY_ID
+
+
+def test_auto_model_is_read_only_and_only_for_the_owner(w, bob):
+    """GET /models/auto: the automatic pick (id/label, or null when no model is usable here) and the setting a run uses, which
+    with no choice anywhere is that same automatic pick. Another person's profile, a missing one and a project of another
+    profile answer 404. (The order itself is tested in test_work2_settings.py against the fake router.)"""
+    p = mkprofile(w, "Auto")
+    r = w.get(f"{BASE}/models/auto", params={"profile_id": p["id"]})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    auto = None if body["id"] is None else {"id": body["id"], "label": body["label"]}
+    for k in ("setting", "inherited"):
+        assert body[k]["model"] == auto and body[k]["from"] == "automatic" and body[k]["unusable"] is None
+        assert set(body[k]["reasoning"]) == {"value", "from", "levels", "default"}
+        assert body[k]["reasoning"]["value"] is None and body[k]["reasoning"]["from"] is None
+    assert bob.get(f"{BASE}/models/auto", params={"profile_id": p["id"]}).status_code == 404
+    assert w.get(f"{BASE}/models/auto", params={"profile_id": "wp_missing"}).status_code == 404
+    other = mkprofile(w, "Other")
+    pj = mkproject(w, other["id"], "Elsewhere")
+    assert w.get(f"{BASE}/models/auto", params={"profile_id": p["id"], "project_id": pj["id"]}).status_code == 404
+
+
+def test_auto_model_setting_follows_the_run_chain_and_changes_nothing(w):
+    """The chain a run uses: conversation, then project, then profile. A saved choice that cannot be used (not in the
+    catalogue) makes the run use the automatic pick, and the response names it. Reading it writes nothing."""
+    p = mkprofile(w, "Chain", model_prefs={"orchestrator": "m_profile_gone", "reasoning": "high"})
+    pj = mkproject(w, p["id"], "Chain project", model_prefs={"orchestrator": "m_project_gone"})
+    c = w.post(f"{BASE}/conversations", json={"profile_id": p["id"], "project_id": pj["id"], "title": "c"}).json()
+    before = w.get(f"{BASE}/conversations/{c['id']}").json()
+    q = {"profile_id": p["id"], "project_id": pj["id"]}
+    a = w.get(f"{BASE}/models/auto", params=q).json()
+    auto = None if a["id"] is None else {"id": a["id"], "label": a["label"]}
+    assert a["setting"]["unusable"] == {"from": "project", "id": "m_project_gone"}
+    assert a["setting"]["from"] == "automatic" and a["setting"]["model"] == auto
+    assert a["setting"]["reasoning"]["from"] == "profile"
+    assert a["inherited"]["unusable"] == {"from": "project", "id": "m_project_gone"}
+    a2 = w.get(f"{BASE}/models/auto", params={**q, "model": "m_chat_gone", "reasoning": "default"}).json()
+    assert a2["setting"]["unusable"] == {"from": "conversation", "id": "m_chat_gone"}
+    assert a2["setting"]["reasoning"]["value"] is None and a2["setting"]["reasoning"]["from"] == "conversation"
+    assert a2["inherited"]["unusable"] == {"from": "project", "id": "m_project_gone"}
+    no_proj = w.get(f"{BASE}/models/auto", params={"profile_id": p["id"]}).json()
+    assert no_proj["inherited"]["unusable"] == {"from": "profile", "id": "m_profile_gone"}
+    assert no_proj["inherited"]["reasoning"]["from"] == "profile"
+    assert w.get(f"{BASE}/conversations/{c['id']}").json() == before
+    assert w.get(f"{BASE}/profiles/{p['id']}").json()["model_prefs"] == {"orchestrator": "m_profile_gone", "reasoning": "high"}

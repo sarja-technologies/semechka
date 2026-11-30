@@ -3,6 +3,8 @@
   // the output and the file diff. Output the stream did not carry is fetched once from /tool_calls/{id}/result on opening.
   import Icon from '$lib/components/Icon.svelte';
   import DiffView from '$lib/components/workmode/DiffView.svelte';
+  import Markdown from '$lib/components/Markdown.svelte';
+  import { documentMarkdown } from '$lib/mdfix';
   import StatusMark from './StatusMark.svelte';
   import { toolResult, errMsg } from '$lib/work2/client';
   import { duration, execOutput, MAIN_ARG } from '$lib/work2/format';
@@ -29,6 +31,10 @@
   const OWN = ['spawn_agent', 'wait_for', 'cancel_agent'];
   const label = $derived(!running && t.summary && !OWN.includes(t.tool) ? t.summary : t.title || t.tool);
   const argText = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v, null, 2));
+  // a Markdown file that the call wrote or read: its text is shown as the document, not as raw marks (diffs and commands stay as they are)
+  const mdFile = $derived(!isExec && !t.diff?.unified && Object.values(t.args ?? {}).some((v) => typeof v === 'string' && /\.(md|markdown)$/i.test(v.trim())));
+  const CONTENT = ['content', 'text', 'body', 'new_content', 'new_text'];
+  const isMd = (k: string, v: unknown) => mdFile && CONTENT.includes(k) && typeof v === 'string';
 
   let full = $state<string | null>(null), loading = $state(false), loadErr = $state('');
   async function toggle() {
@@ -56,12 +62,13 @@
     <div class="body">
       {#if t.summary && label !== t.title}<p class="sum">{t.title}</p>{/if}
       {#if args.length}
-        <dl class="args">{#each args as [k, v] (k)}<dt>{k}</dt><dd><pre>{argText(v)}</pre></dd>{/each}</dl>
+        <dl class="args">{#each args as [k, v] (k)}<dt>{k}</dt><dd>{#if isMd(k, v)}<div class="md"><Markdown text={documentMarkdown(v as string)} /></div>{:else}<pre>{argText(v)}</pre>{/if}</dd>{/each}</dl>
       {/if}
       {#if t.risk}<p class="risk"><Icon name="warn" size={13} /> {t.risk}</p>{/if}
       {#if loading}<p class="tiny muted" role="status">Loading the result…</p>{/if}
       {#if loadErr}<p class="tiny err">{loadErr}</p>{/if}
-      {#if output || running}
+      {#if mdFile && output && !running}<div class="md"><Markdown text={documentMarkdown(output)} /></div>
+      {:else if output || running}
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
         <pre class="term" bind:this={pre} role="region" tabindex="0" aria-label={`Output of ${t.title || t.tool}`}>{output || 'No output yet.'}</pre>
       {/if}
@@ -74,6 +81,7 @@
 </div>
 
 <style>
+  .md { position: relative; margin: 4px 0; font-size: 14px; min-width: 0; max-height: 360px; overflow: auto; overscroll-behavior: contain; }
   .tr { margin: 0 0 2px; }
   .line { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 7px; width: 100%; min-height: 28px; padding: 0 6px; border-radius: var(--radius-sm); cursor: pointer; color: var(--fg-2); font-size: 13px; }
   .line:hover { background: var(--hover); color: var(--fg); } .line:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }

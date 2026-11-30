@@ -3,6 +3,7 @@
   import Icon from '$lib/components/Icon.svelte';
   import Markdown from '$lib/components/Markdown.svelte';
   import Sources from '$lib/components/Sources.svelte';
+  import CopyAndSpeed from '$lib/components/CopyAndSpeed.svelte';
   import ModelIcon from './ModelIcon.svelte';
   import Thinking from './Thinking.svelte';
   import MediaCard from './MediaCard.svelte';
@@ -21,6 +22,8 @@
   const media = $derived(m.kind === 'image' || m.kind === 'video');
   const op = $derived(user ? m.meta?.operation : undefined);
   const sib = $derived(m.siblings);
+  // what Copy takes: a message's own text; a reply's words, or its thinking when it has no words; a picture reply has no text to copy
+  const copyable = $derived(user ? (m.content ?? '') : media ? '' : (m.content || (thinking?.trim() ? thinking : '')));
   // knowledge passages (no link) are shown above the reply as before; cited web documents below it, and the reply's [n]
   // markers link to them
   const known = $derived((m.sources ?? []).filter((x: any) => !x.url));
@@ -96,13 +99,12 @@
           <button class="btn ghost icon sm" aria-label="Next version" disabled={!sib.next || busy} onclick={() => sib.next && act.version(sib.next)}><Icon name="chevron" size={14} /></button>
         </span>
       {/if}
+      {#if copyable}<CopyAndSpeed text={copyable} tps={!user && !media ? m.tps : null} label={user ? 'Copy message' : 'Copy reply'} />{/if}
       {#if !busy}
-        {#if m.content && !media}<button class="btn ghost icon sm" title="Copy" aria-label="Copy" onclick={() => act.copy(m)}><Icon name="copy" size={15} /></button>{/if}
         {#if user && canBranch}<button class="btn ghost icon sm" title="Edit" aria-label="Edit and resend" onclick={() => (editing = m.content)}><Icon name="edit" size={15} /></button>{/if}
         {#if !user && canRegenerate}<button class="btn ghost icon sm" title={media ? 'Make another' : 'Regenerate'} aria-label={media ? 'Make another version' : 'Regenerate reply'} onclick={() => act.regenerate(m)}><Icon name="refresh" size={15} /></button>{/if}
         {#if !user && techOn && act.details && Object.keys(m.tech ?? {}).length}<button class="btn ghost icon sm" title="Technical details" aria-label="Technical details" aria-pressed={selected} onclick={() => act.details?.(m)}><Icon name="cpu" size={15} /></button>{/if}
       {/if}
-      {#if !user && !media && m.tps}<span class="tps mono tiny">{m.tps} tok/s</span>{/if}
     </div>
   {/if}
 </article>
@@ -137,7 +139,6 @@
     .acts > .btn { opacity: 0; transition: opacity var(--fast) var(--ease); }
     .msg:hover .acts > .btn, .msg:focus-within .acts > .btn, .msg.sel .acts > .btn { opacity: 1; }
   }
-  .tps { color: var(--fg-muted); padding: 0 6px; }
   .ver { display: inline-flex; align-items: center; gap: 2px; color: var(--fg-muted); }
   .flip { display: grid; transform: rotate(180deg); }
   .msg.sel .body { outline: 2px solid var(--border-strong); outline-offset: 6px; border-radius: 2px; }

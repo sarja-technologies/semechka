@@ -2,6 +2,7 @@
   // What the agents remember about a profile (or one project of it). Agents only propose; a person accepts, edits or deletes.
   // Proposed memories are listed first, with where they came from; nothing is used until it is accepted.
   import Icon from '$lib/components/Icon.svelte';
+  import Markdown from '$lib/components/Markdown.svelte';
   import Modal from '$lib/components/Modal.svelte';
   import * as W from '$lib/work2/client';
   import { day } from '$lib/work2/format';
@@ -52,7 +53,7 @@
       </form>
     {:else}
       <div class="tx">
-        <p>{m.text}</p>
+        <div class="mtext"><Markdown text={m.text} /></div>
         <span class="tiny muted">{KIND[m.kind] ?? m.kind}{m.provenance?.by === 'agent' ? ', proposed by an agent' : m.provenance?.by === 'user' ? ', added by you' : ''}{m.created_at ? `, ${day(m.created_at)}` : ''}{#if m.provenance?.conversation_id}, <a href={`/work/c/${m.provenance.conversation_id}`}>from this conversation</a>{/if}</span>
       </div>
       <div class="acts">
@@ -103,6 +104,7 @@
   li[data-status='proposed'] { background: color-mix(in srgb, var(--warn) 5%, transparent); }
   .tx { flex: 1; min-width: 0; display: grid; gap: 2px; }
   .tx p { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+  .mtext { position: relative; min-width: 0; overflow-x: auto; overscroll-behavior: contain; }
   .acts { display: flex; gap: 2px; flex: none; align-items: center; }
   .ed { flex: 1; display: grid; gap: 6px; }
   .add { justify-self: start; margin-top: 4px; }

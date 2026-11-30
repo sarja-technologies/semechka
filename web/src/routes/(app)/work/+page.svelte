@@ -3,6 +3,7 @@
   // A new Work conversation, or, for someone without a profile yet, creating the first one. The conversation is created on
   // the first send (in the chosen project, or on its own) and opened; its first message is sent from there.
   import { goto } from '$app/navigation';
+  import { ApiError } from '$lib/api';
   import { page } from '$app/state';
   import Icon from '$lib/components/Icon.svelte';
   import ChipMenu from '$lib/components/work2/ChipMenu.svelte';
@@ -10,18 +11,45 @@
   import ComposerControls from '$lib/components/work2/ComposerControls.svelte';
   import * as W from '$lib/work2/client';
   import { leave } from '$lib/work2/handoff';
-  import { activeProfile, selectProfile, upsertConversation, upsertProfile, w2 } from '$lib/work2/store.svelte';
-  import type { Delivery, Mode, ModelPrefs } from '$lib/work2/types';
+  import { activeProfile, openProject, selectProfile, upsertConversation, upsertProfile, w2 } from '$lib/work2/store.svelte';
+  import type { Delivery, Mode, ModelPrefs, Project } from '$lib/work2/types';
 
   const prof = $derived(activeProfile());
+  // The project comes from the address (?project=), so a reload, a direct link and Back/Forward keep it; the menu changes it for
+  // this screen only. Its profile and its name come from the server (openProject). Nothing is created until the project is
+  // known: a project that cannot be opened is never replaced by "no project" or by another project.
   let projectId = $state<string | null>(null);
   let mode = $state<Mode | null>(null), overrides = $state<ModelPrefs>({});
   // ?project= preselects (sidebar "New conversation" inside a project); ?new= resets the screen
-  $effect(() => { void page.url.searchParams.get('new'); projectId = page.url.searchParams.get('project'); mode = null; overrides = {}; w2.title = ''; });
-  const project = $derived(projectId ? w2.projects.find((p) => p.id === projectId) ?? null : null);
+  $effect(() => { void page.url.searchParams.get('new'); projectId = page.url.searchParams.get('project') || null; mode = null; overrides = {}; w2.title = ''; });
+
+  type ProjectState = { id: string; status: 'loading' } | { id: string; status: 'ready'; project: Project } | { id: string; status: 'missing' | 'error'; message: string };
+  let ps = $state<ProjectState | null>(null);
+  $effect(() => {
+    const id = projectId;
+    if (!id) { ps = null; return; }
+    ps = { id, status: 'loading' };
+    let current = true;
+    openProject(id)
+      .then((p) => { if (current) ps = { id, status: 'ready', project: p }; })
+      .catch((e) => {
+        if (!current) return;
+        ps = e instanceof ApiError && e.status === 404 ? { id, status: 'missing', message: 'This project does not exist, or it is not yours.' } : { id, status: 'error', message: W.errMsg(e) };
+      });
+    return () => { current = false; };
+  });
+  const project = $derived(ps?.status === 'ready' ? ps.project : null);
+  const projectLabel = $derived(!projectId ? 'No project' : ps?.status === 'ready' ? ps.project.name : ps?.status === 'loading' || !ps ? 'Loading the project…' : 'Project not available');
+  const projectProblem = $derived(projectId && ps && ps.status !== 'ready' && ps.status !== 'loading' ? ps.message : '');
+  // the server takes new conversations in an archived project (it checks the profile, not the project's status), so the page does too
+  const projectNote = $derived(ps?.status === 'ready' && ps.project.status === 'archived' ? 'This project is archived. Its conversations stay in it.' : '');
 
   async function start(text: string, _kind: Delivery, files: { file: File; to: 'conversation' | 'knowledge' }[]) {
     if (!prof) return false;
+    if (projectId && (!project || project.profile_id !== prof.id)) {
+      err = !ps || ps.status === 'loading' ? 'The project is still loading. Send again in a moment.' : (projectProblem || 'The project is not available. Choose another project, or No project.');
+      return false;
+    }
     try {
       const title = titleFrom(text);
       let c = await W.createConversation({ profile_id: prof.id, ...(project ? { project_id: project.id } : {}), title });
@@ -59,15 +87,15 @@
 {:else}
   <div class="new">
     <div class="mid">
-      <h1>{project ? project.name : 'New conversation'}</h1>
+      <h1>{project ? project.name : projectId ? 'New conversation in a project' : 'New conversation'}</h1>
       {#if project?.brief}<p class="muted brief">{project.brief}</p>{/if}
       <WorkComposer onsend={start} knowledgeLabel={project ? `${project.name} knowledge` : 'profile knowledge'} placeholder="What should the agents work on?">
         {#snippet controls()}
-          <ChipMenu label={project ? project.name : 'No project'} icon="folder" name="Project" title="Where this conversation is kept" testid="project-chip">
+          <ChipMenu label={projectLabel} icon="folder" name="Project" title="Where this conversation is kept" testid="project-chip">
             {#snippet children(close)}
               <div class="pj" role="radiogroup" aria-label="Project">
                 <button role="radio" aria-checked={!projectId} onclick={() => { projectId = null; close(); }}><span class="ck">{#if !projectId}<Icon name="check" size={14} />{/if}</span>No project<small>A conversation on its own, with its own workspace</small></button>
-                {#each w2.projects as p (p.id)}
+                {#each w2.projects.filter((x) => x.status !== 'archived') as p (p.id)}
                   <button role="radio" aria-checked={projectId === p.id} onclick={() => { projectId = p.id; close(); }}><span class="ck">{#if projectId === p.id}<Icon name="check" size={14} />{/if}</span>{p.name}</button>
                 {/each}
               </div>
@@ -77,7 +105,8 @@
             onmode={async (m) => { mode = m; }} onmodels={async (next) => { overrides = next; }} />
         {/snippet}
       </WorkComposer>
-      {#if err}<p class="err small" role="alert">{err}</p>{/if}
+      {#if err || projectProblem}<p class="err small" role="alert">{err || projectProblem}</p>{/if}
+      {#if projectNote}<p class="small muted">{projectNote}</p>{/if}
     </div>
   </div>
 {/if}

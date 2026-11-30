@@ -18,7 +18,8 @@ export const panel = $state({
   open: false,
   tab: 'agents' as Tab,
   width: PANEL_DEFAULT,
-  /** what the agents think is shown; hidden, the conversation lists the agents and what each one does */
+  /** whether thinking is shown in the main column: the conversation's orchestrator and every agent's chat. The sidebars and the
+   *  panel never show thinking. Saved as `showThoughts`; shown by default. */
   thinking: true,
   /** the agent whose steps and live output are shown */
   agent: null as string | null,
@@ -41,13 +42,20 @@ export function loadPanel() {
     if (v && typeof v === 'object') {
       if (typeof v.width === 'number') panel.width = clampWidth(v.width);
       if (typeof v.open === 'boolean') panel.open = v.open;
-      if (typeof v.thinking === 'boolean') panel.thinking = v.thinking;
+      if (typeof v.showThoughts === 'boolean') panel.thinking = v.showThoughts;   // an older `thinking` value is not read
       if (TABS.some((t) => t.id === v.tab)) panel.tab = v.tab;
     }
   } catch { /* storage unavailable or unreadable: defaults */ }
 }
+/** What is stored for this person, so a save writes only its own fields and keeps the rest (the sidebar saves on pages where
+ *  no conversation, and so no loadPanel, has run). */
+function stored(): Record<string, unknown> {
+  try { const v = JSON.parse(localStorage.getItem(key()) ?? 'null'); return v && typeof v === 'object' ? v : {}; } catch { return {}; }
+}
 export function savePanel() {
-  try { localStorage.setItem(key(), JSON.stringify({ width: panel.width, open: panel.open, tab: panel.tab, thinking: panel.thinking })); } catch { /* storage unavailable */ }
+  // the older keys (`thinking`, `sideThinking`) are dropped: they are not read any more
+  const { thinking: _old, sideThinking: _sideOld, ...rest } = stored() as Record<string, unknown>;
+  try { localStorage.setItem(key(), JSON.stringify({ ...rest, width: panel.width, open: panel.open, tab: panel.tab, showThoughts: panel.thinking })); } catch { /* storage unavailable */ }
 }
 export const clampWidth = (w: number) => Math.round(Math.max(PANEL_MIN, Math.min(PANEL_MAX, w)));
 
@@ -61,3 +69,9 @@ let asked: { cid: string; agent: string; run: string } | null = null;
 export const askFor = (cid: string, agent: string, run: string) => void (asked = { cid, agent, run });
 export function takeAsked(cid: string) { const a = asked?.cid === cid ? asked : null; asked = null; return a; }
 export function closePanel() { panel.open = false; savePanel(); }
+
+/** Opens an agent's chat in the main column (the panel may stay closed). The orchestrator is the normal conversation, so
+ *  choosing it shows the conversation again; an agent of another run in this conversation is opened in that run. */
+export function openAgent(run: string, agent: string | null) { panel.run = run; panel.agent = agent; }
+/** Back to the normal conversation (the composer's messages go to the orchestrator and do this too). */
+export function backToConversation() { panel.agent = null; panel.run = null; }

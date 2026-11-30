@@ -35,6 +35,7 @@ import httpx
 
 from ..adapters import AdapterError
 from ..backends_svc import adapter_for
+from ..speed import generation_speed, speed_fields
 from ..models import Backend, Model, User
 from ..scheduler import QueueCancelled, QueueError, QueueFull, QueueTimeout
 from . import modelcaps, proto
@@ -348,6 +349,9 @@ class RouterModelClient:
                     have_usage = True
                     usage_in += int(out["usage"].get("prompt_tokens") or 0)
                     usage_out += int(out["usage"].get("completion_tokens") or 0)
+                # the speed of the reply: only when this one call wrote all of it (attempt 0); a repair turn has no single speed
+                speed = generation_speed(timings=out.get("timings"), completion_tokens=(out.get("usage") or {}).get("completion_tokens"),
+                                         first_at=out.get("first_at"), last_at=out.get("last_at"), calls=attempt + 1)
                 if out["error"] is not None:
                     yield out["error"]
                     return
@@ -377,7 +381,7 @@ class RouterModelClient:
                                                                        "arguments": json.dumps(args, ensure_ascii=False)})
                         else:
                             yield LLMEvent("text", text=answer)
-                        yield _usage_event(have_usage, usage_in, usage_out, t_start, ttft, attempt)
+                        yield _usage_event(have_usage, usage_in, usage_out, t_start, ttft, attempt, speed)
                         yield LLMEvent("done", finish_reason="tool_calls" if calls else "stop")
                         return
                     if attempt == 0:
@@ -397,7 +401,7 @@ class RouterModelClient:
                         elif not _is_json(tc["arguments"]):
                             tc["arguments"] = json.dumps(args, ensure_ascii=False)  # repaired (closed brackets)
                         yield LLMEvent("tool_call", tool_call=tc)
-                    yield _usage_event(have_usage, usage_in, usage_out, t_start, ttft, attempt)
+                    yield _usage_event(have_usage, usage_in, usage_out, t_start, ttft, attempt, speed)
                     yield LLMEvent("done", finish_reason="tool_calls")
                     return
                 if schema is not None:
@@ -414,7 +418,7 @@ class RouterModelClient:
                                        error_kind="bad_output")
                         return
                     yield LLMEvent("text", text=json.dumps(val, ensure_ascii=False))
-                yield _usage_event(have_usage, usage_in, usage_out, t_start, ttft, attempt)
+                yield _usage_event(have_usage, usage_in, usage_out, t_start, ttft, attempt, speed)
                 yield LLMEvent("done", finish_reason=out["finish"] or "stop")
                 return
         except QueueCancelled:
@@ -460,6 +464,8 @@ class RouterModelClient:
                 if t == "delta":
                     if "first_at" not in out and (ev.get("content") or ev.get("reasoning")):
                         out["first_at"] = time.monotonic()
+                    if ev.get("content") or ev.get("reasoning"):
+                        out["last_at"] = time.monotonic()
                     if ev.get("content"):
                         out["text"].append(ev["content"])
                         if live:
@@ -472,6 +478,7 @@ class RouterModelClient:
                         yield LLMEvent("reasoning", text=ev["reasoning"])
                 elif t == "tool_delta":
                     out.setdefault("first_at", time.monotonic())
+                    out["last_at"] = time.monotonic()
                     yield LLMEvent("tool_delta", text=ev.get("text") or "", tool_call={"index": ev.get("index", 0),
                                                                                        "name": ev.get("name") or ""})
                 elif t == "tool_calls":
@@ -483,6 +490,7 @@ class RouterModelClient:
                     yield LLMEvent("status", text=text)
                 elif t == "done":
                     out["finish"], out["usage"] = ev.get("finish_reason"), ev.get("usage")
+                    out["timings"] = ev.get("timings")  # the server's own speed figures for this call, when it sends them
         except httpx.HTTPError as e:  # a transport error that escaped the adapter
             out["error"] = LLMEvent("error", text=f"The model service stopped answering: {str(e)[:200]}", error_kind="transient")
         except Exception as e:  # noqa: BLE001  (an adapter bug must end this call with an error event, not crash the agent)
@@ -507,12 +515,13 @@ def _is_json(s: str) -> bool:
         return False
 
 
-def _usage_event(have: bool, pin: int, pout: int, t0: float, ttft: float | None, attempt: int) -> LLMEvent:
+def _usage_event(have: bool, pin: int, pout: int, t0: float, ttft: float | None, attempt: int,
+                 speed: tuple[float, str] | None = None) -> LLMEvent:
+    """`seconds` runs from the start of the call (queue and model loading included: budgets use it). The speed of the reply
+    is only `speed` (speed.generation_speed): it never comes from `seconds`."""
     secs = round(time.monotonic() - t0, 3)
     u = {"prompt_tokens": pin if have else None, "completion_tokens": pout if have else None, "seconds": secs,
-         "ttft_s": ttft, "attempts": attempt + 1}
-    if have and pout and secs:
-        u["tokens_per_s"] = round(pout / secs, 2)
+         "ttft_s": ttft, "attempts": attempt + 1, **speed_fields(speed)}
     return LLMEvent("usage", usage=u)
 
 

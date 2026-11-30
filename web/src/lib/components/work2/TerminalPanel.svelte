@@ -24,7 +24,7 @@
       for (const t of Object.values(f.tools)) {
         if (!EXEC.test(t.tool)) continue;
         const a = t.agent_id ? f.agents[t.agent_id] : null;
-        out.push({ key: t.id, who: !a || a.id === lead ? 'Main agent' : agentName(a), command: String(t.args?.command ?? t.args?.cmd ?? t.args?.shell ?? t.title), status: t.status,
+        out.push({ key: t.id, who: !a || a.id === lead ? 'Orchestrator' : agentName(a), command: String(t.args?.command ?? t.args?.cmd ?? t.args?.shell ?? t.title), status: t.status,
           exit: t.exit_code ?? saved[t.id]?.exit, output: t.output || saved[t.id]?.output || '', error: t.error, at: t.ts ?? 0, seconds: t.seconds, agent: true });
       }
     }
@@ -98,7 +98,7 @@
   .tp { display: flex; flex-direction: column; min-height: 0; flex: 1; }
   .what { margin: 8px 12px 4px; }
   .pad { margin: 8px 4px; }
-  .list { flex: 1; overflow: auto; padding: 4px 8px 8px; display: grid; align-content: start; gap: 4px; }
+  .list { flex: 1; overflow: auto; position: relative; padding: 4px 8px 8px; display: grid; align-content: start; gap: 4px; }
   .ex { min-width: 0; }
   .hd { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 6px; width: 100%; min-height: 28px; padding: 0 6px; border-radius: var(--radius-sm); cursor: pointer; }
   .hd:hover { background: var(--hover); } .hd:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }

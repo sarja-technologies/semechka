@@ -22,6 +22,8 @@ from sqlalchemy import select
 from .. import audit
 from ..deps import Ctx, abegin_write, current, require
 from ..work import deps2, engine, events, policy, runs
+from ..work import settings as wsettings
+from ..work import profiles as P
 from ..work.contracts import ExecUnavailable
 from ..work.gate import WorkError, ceiling, check, work2_gate
 from ..work.journal import limits
@@ -114,6 +116,23 @@ def status(ctx: Ctx = Depends(current)):
 def models(ctx: Ctx = Depends(current)):
     mc = run(deps2.modelcaps, ctx.st)
     return mc.models_payload(mc.list_models(ctx.st, ctx.s, ctx.principal))
+
+
+@router.get("/models/auto")
+def auto_model(profile_id: str = Query(..., min_length=1, max_length=64), project_id: str | None = Query(None, max_length=64),
+               model: str | None = Query(None, max_length=200), reasoning: str | None = Query(None, max_length=16),
+               ctx: Ctx = Depends(current)):
+    """Read-only: what a new run of this profile (or project, or conversation) would use for its model and reasoning.
+    "id"/"label" = the automatic pick with nothing chosen (null = no model available to this person now), as before.
+    "setting" = what a run uses now, with the conversation's own choice (model, reasoning) given in the query, if any;
+    "inherited" = the same without that choice. Each has {model: {id,label}|null, from: conversation|project|profile|automatic,
+    unusable: {from,id}|null (a saved choice the run cannot use, so it uses the automatic pick), reasoning: {value, from, levels}}.
+    Nothing is loaded or saved. The profile and project must be the caller's (uniform 404 otherwise)."""
+    sc = P.for_user(ctx.st, ctx.s, ctx.principal, profile_id, project_id)
+    mc = run(deps2.modelcaps, ctx.st)
+    info = mc.choose(ctx.st, ctx.s, ctx.principal, "orchestrator", prefs={"org_id": sc.org_id}, pool=None, prefer_loaded=True)
+    both = wsettings.resolve(ctx.st, ctx.s, ctx.principal, profile_id, project_id, {"orchestrator": model or "", "reasoning": reasoning or ""})
+    return {"id": info.id if info is not None else None, "label": info.label if info is not None else None, **both}
 
 
 @router.post("/models/{model_id}/probe")

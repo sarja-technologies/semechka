@@ -1,7 +1,8 @@
 // What an agent says or thinks right now, in its own words: what it is saying, what it is thinking, or the newest words it
-// saved. Without any, what it waits for or the tool call it makes. Used by the sidebar (from GET /runs?active=1), the
-// agent tree and the live view (both from the event stream). Nothing here makes up activity.
+// saved. Without any, what it waits for or the tool call it makes. Used by the live line of the conversation and of an agent's
+// chat (from the event stream). The sidebars and the panel show a state only and do not use it. Nothing here makes up activity.
 import { toolTitle } from './format.ts';
+import { plainLine } from '../mdfix.ts';
 
 export type Glance = {
   /** the tool call that runs now */
@@ -59,7 +60,7 @@ export function partialArgs(raw: string): { args: Record<string, string>; key: s
 
 /** The end of a text that is still growing: its last line, cut at a word. */
 export function lastWords(s: string | undefined | null, max = 110): string {
-  const line = (s ?? '').trimEnd().split('\n').pop()?.trim() ?? '';
+  const line = plainLine((s ?? '').trimEnd().split('\n').pop()?.trim() ?? '');
   if (line.length <= max) return line;
   const cut = line.slice(line.length - max + 1), sp = cut.indexOf(' ');
   return `…${sp >= 0 && sp < 30 ? cut.slice(sp + 1) : cut}`;
@@ -71,7 +72,7 @@ export function doingText(status: string, g: Glance, helpers = 0, thinking = tru
   switch (status) {
     case 'queued': return 'Waiting to start';
     case 'waiting_approval': return 'Needs your approval';
-    case 'waiting_children': return helpers ? `Waiting for ${helpers} agent${helpers === 1 ? '' : 's'}` : 'Waiting for its agents';
+    case 'waiting_children': return helpers ? `Overseeing ${helpers} agent${helpers === 1 ? '' : 's'}` : 'Overseeing its agents';
     case 'waiting_input': return 'Waiting for an answer';
     case 'paused': return 'Paused';
     case 'cancelling': return 'Stopping';
@@ -87,4 +88,13 @@ export function doingText(status: string, g: Glance, helpers = 0, thinking = tru
   if (g.call) return toolTitle(g.call.tool, g.call.args);
   if (!l) return 'Working';
   return l.tool ? toolTitle(l.tool, partialArgs(l.args ?? '').args) : 'Waiting for the model';
+}
+
+/** The orchestrator's line while it waits for the agents it started: named by their topics (the first two of more than
+ *  three, then how many more), and "its agents" when none is still active. `names` are the active agents' names. */
+export function overseeText(names: string[]): string {
+  const n = names.length;
+  if (!n) return 'Waiting for its agents to finish';
+  const who = n === 1 ? names[0] : n <= 3 ? `${names.slice(0, -1).join(', ')} and ${names[n - 1]}` : `${names[0]} and ${names[1]} and ${n - 2} more`;
+  return `Running ${who}, waiting for ${n === 1 ? 'it' : 'them'} to finish`;
 }

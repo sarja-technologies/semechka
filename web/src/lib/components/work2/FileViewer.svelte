@@ -5,6 +5,7 @@
   // typed copy in this page (an object URL), never by pointing the page at the file.
   import hljs from 'highlight.js/lib/core';
   import Markdown from '$lib/components/Markdown.svelte';
+  import { documentMarkdown } from '$lib/mdfix';
   import { wsBlobUrl, wsText, errMsg, type WsOwner } from '$lib/work2/client';
   import { langFor, parseCsv, viewKind } from '$lib/work2/format';
   let { owner, path, mime = '' }: { owner: WsOwner; path: string; mime?: string } = $props();
@@ -40,7 +41,7 @@
   {:else if kind === 'binary'}<p class="small muted pad">There is no preview for this kind of file. Download it to open it.</p>
   {:else}
     {#if truncated}<p class="tiny muted pad">Showing the first 1 MB. Download the file for the rest.</p>{/if}
-    {#if kind === 'markdown'}<div class="md"><Markdown {text} /></div>
+    {#if kind === 'markdown'}<div class="md"><Markdown text={documentMarkdown(text)} /></div>
     {:else if csv}
       <div class="tablewrap csv"><table class="t"><caption class="sr-only">{path}</caption>
         {#if csv.rows[0]}<thead><tr>{#each csv.rows[0] as h, i (i)}<th scope="col">{h}</th>{/each}</tr></thead>{/if}
@@ -64,7 +65,7 @@
   .img { padding: 12px; display: grid; place-items: center; background: var(--bg-2); flex: 1; overflow: auto; }
   .img img { max-width: 100%; height: auto; display: block; border-radius: var(--radius-sm); }
   .pdf, .doc { flex: 1; width: 100%; min-height: 420px; border: 0; background: #fff; }
-  .md { padding: 12px 14px; overflow: auto; }
+  .md { position: relative; padding: 12px 14px; overflow: auto; overscroll-behavior: contain; }
   .code { margin: 0; flex: 1; overflow: auto; padding: 10px 12px; font: 12.5px/1.55 var(--mono); white-space: pre; tab-size: 4; background: var(--card-bg); }
   .code:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .csv { margin: 8px 12px; max-height: 60vh; }

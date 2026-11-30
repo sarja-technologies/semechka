@@ -29,7 +29,7 @@
   });
   let pick = $state<string | null>(null);
   const cur = $derived(sessions.find((s) => s.id === pick) ?? sessions[sessions.length - 1] ?? null);
-  const who = (s: BrowserView) => { if (!f || !s.agent_id) return ''; const a = f.agents[s.agent_id]; return !a ? '' : a.id === leadId(f) ? 'Main agent' : agentName(a); };
+  const who = (s: BrowserView) => { if (!f || !s.agent_id) return ''; const a = f.agents[s.agent_id]; return !a ? '' : a.id === leadId(f) ? 'Orchestrator' : agentName(a); };
   let shotErr = $state('');
   $effect(() => { void cur?.id; void cur?.shot; shotErr = ''; });
 </script>

@@ -1,9 +1,23 @@
 // Watching agents work (0.22.2): the model's thought is on screen as it streams and stays there afterwards; a page opened in
 // the middle of a thought shows it from its first word; the sidebar lists every running agent with what it does, and picking
-// one shows it live, and the conversation shows what every helper thinks and says, also from another page and on a phone.
+// one shows it live. The conversation shows only the orchestrator; what each helper thinks and says is in the sidebar and the panel,
+// also from another page and on a phone.
 import AxeBuilder from '@axe-core/playwright';
 import type { Locator } from '@playwright/test';
-import { expect, noOverflow, shot, startConversation, test } from './support';
+import { expect, noOverflow, openAgents, shot, startConversation, test } from './support';
+
+// The test data's thoughts (backend/tests/work2_webscript.py, WATCH_THOUGHTS). They are shown in full in an agent's chat, live
+// and after a reload, and never in a sidebar or the panel's list.
+const THOUGHT = 'The reader wants the total first.';
+const THOUGHT_FULL = 'The reader wants the total first. I will open with the market size, then the three segments from largest to smallest, and keep the styling plain so the numbers are easy to scan on a phone as well as on a desktop screen.';
+const THOUGHT_WORDS = /The reader wants|The segments should add up|The page needs a clear table|Two parts stand out here|site\/index-/;
+/** A sidebar's rows are a name and a state, and nothing else: no thought, live word or activity line is in it. */
+async function expectNoThoughts(list: Locator) {
+  await expect(list).not.toContainText(THOUGHT_WORDS);
+  for (const row of await list.getByRole('button').all()) {
+    expect(await row.evaluate((el) => Array.from(el.children).map((c) => c.className.toString().split(' ')[0]))).toEqual(['who', 'state']);
+  }
+}
 
 test('thoughts stream in full, survive a reload, and the sidebar opens any running agent', async ({ page, person }) => {
   await person.profile('Watching', { mode: 'full' });
@@ -20,8 +34,9 @@ test('thoughts stream in full, survive a reload, and the sidebar opens any runni
 
   // the sidebar lists the lead and both helpers, each with what it really does
   await expect(side.getByRole('button')).toHaveCount(3, { timeout: 30_000 });
-  await expect(side.getByRole('button', { name: /Main agent/ })).toContainText('Waiting for 2 agents', { timeout: 20_000 });
-  await expect(side.getByRole('button', { name: /Check the numbers/ })).toContainText(/segments|total|fourteen|Nine|shares/, { timeout: 20_000 });
+  await expect(side.getByRole('button', { name: /Orchestrator/ })).toContainText('Waiting for its agents', { timeout: 20_000 });
+  await expect(side.getByRole('button', { name: /Check the numbers/ })).toContainText(/Running|Done/, { timeout: 20_000 });
+  await expectNoThoughts(side);
   // the lead's finished thought is still there, above what it said
   const step = run.locator('.step', { hasText: 'I will start two helpers.' });
   await expect(step.getByTestId('thinking')).toContainText('Two parts stand out here.');
@@ -29,11 +44,14 @@ test('thoughts stream in full, survive a reload, and the sidebar opens any runni
   await expect(step.getByTestId('thinking')).toContainText('wait for both results and compare them.');
   await expect(run.locator('.step').nth(1).getByTestId('thinking')).toHaveText('Let me work it out.', { timeout: 10_000 });
 
-  // nothing opened by itself: the conversation itself shows what each helper thinks and says; what they run is folded
+  // nothing opened by itself, and the conversation shows only the orchestrator: what each helper thinks is in the sidebar
   await expect(page.getByTestId('right-panel')).toBeHidden();
-  const helper = (name: string) => run.getByTestId('helper').filter({ hasText: name });
-  await expect(helper('Write the page').getByTestId('thinking').last()).toContainText('The reader wants the total first.', { timeout: 20_000 });
-  await expect(helper('Check the numbers').getByTestId('thinking').last()).toContainText('The segments should add up to the total.', { timeout: 20_000 });
+  await expect(side.getByRole('button', { name: /Write the page/ })).toContainText(/Running|Done/, { timeout: 20_000 });
+  await expect(side.getByRole('button', { name: /Check the numbers/ })).toContainText(/Running|Done/, { timeout: 20_000 });
+  await expectNoThoughts(side);
+  await expect(run.getByTestId('helper')).toHaveCount(0);
+  await expect(run).not.toContainText('The reader wants the total first.');
+  await expect(run).not.toContainText('The segments should add up to the total.');
   await expect(run.getByText('Start an agent: Write the page')).toBeHidden();
   await expect(run.getByRole('button', { name: /^\d+ actions?/ }).first()).toBeVisible();
   await shot(page, 'watch-conversation-1440-light');
@@ -48,7 +66,8 @@ test('thoughts stream in full, survive a reload, and the sidebar opens any runni
   const draft = detail.getByTestId('live-draft');
   await expect(draft).toContainText(/Write site\/index-\d\.html/, { timeout: 30_000 });
   await expect(detail.locator('pre')).toHaveCount(0);   // the file itself is in Files
-  await expect(side.getByRole('button', { name: /Write the page/ })).toContainText(/total first|segments|scan on a phone|desktop/);
+  await expect(side.getByRole('button', { name: /Write the page/ })).toContainText(/Running|Done/);
+  await expectNoThoughts(side);
   await shot(page, 'watch-writing-1440-light');
 
   // the other one, without a new connection, then in the dark theme
@@ -92,29 +111,30 @@ test('from another page, and on a phone: pick a running agent in the sidebar and
   await noOverflow(page);
 });
 
-test('thinking can be hidden: the running agents are a list, each row opens its agent, and the choice is kept', async ({ page, person }) => {
+test('thinking can be hidden: the top-bar button hides the orchestrator and the agents\' thoughts, and the choice is kept', async ({ page, person }) => {
   await person.profile('Watching', { mode: 'full' });
   await page.goto('/work');
   await startConversation(page, '[[watch]] Build the market page');
-  const side = page.getByTestId('running-agents'), dash = page.getByTestId('agent-dash'), toggle = page.getByTestId('thinking-toggle');
+  const side = page.getByTestId('running-agents'), toggle = page.getByTestId('thinking-toggle');
   await expect(side.getByRole('button')).toHaveCount(3, { timeout: 30_000 });
-  await expect(dash).toHaveCount(0);
+  await expect(page.getByTestId('thinking').first()).toContainText('The page needs a clear table', { timeout: 30_000 });
 
   await toggle.click();
   await expect(toggle).toHaveText('Show thinking');
-  await expect(dash.getByRole('button')).toHaveCount(3);
-  await expect(dash.getByRole('button', { name: /Main agent/ })).toContainText('Waiting for 2 agents', { timeout: 20_000 });
-  await expect(dash.getByRole('button', { name: /Write the page/ })).toBeVisible();
+  await expect(side.getByRole('button')).toHaveCount(3);
+  await expect(side.getByRole('button', { name: /Orchestrator/ })).toContainText('Waiting for its agents', { timeout: 20_000 });
+  await expect(side.getByRole('button', { name: /Write the page/ })).toBeVisible();
   await expect(page.getByTestId('thinking')).toHaveCount(0);
   await expect(page.getByTestId('helper')).toHaveCount(0);
   await expect(page.locator('body')).not.toContainText('The reader wants the total first');   // nor in the sidebar
   await shot(page, 'dash-1440-light');
 
   await page.reload();
-  await expect(dash.getByRole('button')).toHaveCount(3);
+  await expect(side.getByRole('button')).toHaveCount(3);
+  await expect(toggle).toHaveText('Show thinking');
   await expect(page.getByTestId('thinking')).toHaveCount(0);
   await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
-  const axe = await new AxeBuilder({ page }).include('[data-testid="agent-dash"]').analyze();
+  const axe = await new AxeBuilder({ page }).include('[data-testid="running-agents"]').analyze();
   expect(axe.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target).join(' ')}`)).toEqual([]);
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(toggle).toBeVisible();
@@ -122,12 +142,12 @@ test('thinking can be hidden: the running agents are a list, each row opens its 
   await shot(page, 'dash-390-dark');
   await page.setViewportSize({ width: 1440, height: 900 });
 
-  await dash.getByRole('button', { name: /Write the page/ }).click();
+  await side.getByRole('button', { name: /Write the page/ }).click();
   const detail = page.getByTestId('agent-detail');
   await expect(detail).toContainText('Write the page');
   await expect(detail.getByTestId('thinking')).toHaveCount(0);
   await toggle.click();
-  await expect(dash).toHaveCount(0);
+  await expect(toggle).toHaveText('Hide thinking');
   await expect(detail.getByTestId('thinking').first()).toContainText('The reader wants the total first.', { timeout: 30_000 });
 });
 
@@ -345,3 +365,236 @@ test('the panel gives way and the message stays whole: beside the panel at 900 a
   await noOverflow(page);
 });
 
+
+test('the conversation shows only the orchestrator: the agents it starts are in the sidebar, and what each thinks opens in the panel', async ({ page, person }) => {
+  test.setTimeout(240_000);
+  await person.profile('Orchestrator', { mode: 'full' });
+  await page.goto('/work');
+  await startConversation(page, '[[watch]] Build the market page and check its numbers');
+  const convo = page.locator('.scroll').first(), side = page.getByTestId('running-agents'), toggle = page.getByTestId('thinking-toggle');
+  const helperWords = ['The reader wants the total first.', 'The segments should add up to the total.', 'site/index-'];
+  const noHelpers = async () => {
+    for (const t of helperWords) await expect(convo).not.toContainText(t);
+    await expect(page.getByTestId('helper')).toHaveCount(0);
+  };
+
+  // thinking shown: the helpers are in the sidebar, and the conversation says what the orchestrator does meanwhile
+  await expect(side.getByRole('button')).toHaveCount(3, { timeout: 30_000 });
+  await expect(side.getByRole('button', { name: /Write the page/ })).toContainText(/Running|Done/, { timeout: 30_000 });
+  await expect(side.getByRole('button', { name: /Check the numbers/ })).toContainText(/Running|Done/, { timeout: 30_000 });
+  await expectNoThoughts(side);
+  await expect(convo).toContainText(/Running .+ and .+, waiting for them to finish/, { timeout: 30_000 });
+  await expect(convo).toContainText('I will start two helpers.');
+  await expect(convo).toContainText('The page needs a clear table');
+  await noHelpers();
+  await shot(page, 'conv-orchestrator-1440-light');
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  await shot(page, 'conv-orchestrator-1440-dark');
+  await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await shot(page, 'conv-orchestrator-390-light');
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  // thinking hidden: still only the orchestrator's words, and no helper's
+  await toggle.click();
+  await expect(toggle).toHaveText('Show thinking');
+  await expect(convo).toContainText(/Running .+ and .+, waiting for them to finish/);
+  await expect(convo).toContainText('I will start two helpers.');
+  await noHelpers();
+  await toggle.click();
+  await expect(toggle).toHaveText('Hide thinking');
+  await noHelpers();
+
+  // one helper's thoughts open in the main column (its own chat), and Back to the conversation shows the orchestrator again
+  await side.getByRole('button', { name: /Write the page/ }).click();
+  const detail = page.getByTestId('agent-detail');
+  await expect(detail.getByTestId('thinking').last()).toContainText('The reader wants the total first.', { timeout: 30_000 });
+  await shot(page, 'conv-helper-chat-1440-light');
+  await page.getByTestId('back-to-conversation').click();
+  await expect(detail).toBeHidden();
+  await expect(convo).toContainText('I will start two helpers.');
+  await noHelpers();
+
+  // after the run ends, with the finished run expanded: still only the orchestrator
+  await expect(page.locator('.answer').first()).toContainText('its numbers are checked', { timeout: 90_000 });
+  await expect(side).toHaveCount(0, { timeout: 20_000 });
+  await page.getByTestId('activity').first().click();
+  await expect(convo).toContainText('I will start two helpers.');
+  await noHelpers();
+  await expect(convo).not.toContainText('waiting for them to finish');
+});
+
+test('the page never scrolls: wheeling past either end of the chat, the message box or the panel moves only the chat', async ({ page, person }) => {
+  test.setTimeout(420_000);
+  const prof = await person.profile('Scroll', { mode: 'full' });
+  const first = await person.finishedRun({ pid: prof.id, text: 'Question 1: the market for heat pumps, its prices and the numbers behind them' });
+  for (let i = 2; i <= 3; i++) await person.finishedRun({ pid: prof.id, cid: first.cid, text: `Question ${i}: the market for heat pumps, its prices and the numbers behind them` });
+
+  // the document, the main column and the chat: how far each can scroll, and where each one is
+  const measure = () => page.evaluate(() => {
+    const d = document.scrollingElement as HTMLElement, m = document.getElementById('main') as HTMLElement, c = document.querySelector('.scroll') as HTMLElement;
+    return { docExtra: d.scrollHeight - d.clientHeight, mainExtra: m.scrollHeight - m.clientHeight, docTop: d.scrollTop, mainTop: m.scrollTop, chatTop: c.scrollTop, chatMax: c.scrollHeight - c.clientHeight };
+  });
+  const wheel = async (at: Locator, dy: number) => {
+    const b = await at.boundingBox();
+    if (!b) throw new Error('nothing to wheel over');
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+    for (let i = 0; i < 6; i++) await page.mouse.wheel(0, dy);
+    await page.waitForTimeout(400);
+  };
+  const pastEnds = async (label: string, at: Locator) => {
+    const url = page.url();
+    await wheel(at, 3000);
+    const down = await measure();
+    console.log(`${label} down`, JSON.stringify(down));
+    expect.soft(down.docTop, `${label}: document scrolled down`).toBe(0);
+    expect.soft(down.mainTop, `${label}: main scrolled down`).toBe(0);
+    await wheel(at, -3000);
+    const up = await measure();
+    console.log(`${label} up`, JSON.stringify(up));
+    expect.soft(up.docTop, `${label}: document scrolled up`).toBe(0);
+    expect.soft(up.mainTop, `${label}: main scrolled up`).toBe(0);
+    expect(page.url(), `${label}: URL changed`).toBe(url);
+  };
+
+  for (const vp of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+    // a run with agents that are working now: their boxes are on the page only while they work
+    const watch = await person.send({ pid: prof.id, cid: first.cid, text: '[[watch]] Build the market page' });
+    await page.setViewportSize(vp);
+    await page.goto(`/work/c/${first.cid}`);
+    await expect(page.locator('.answer').first()).toBeVisible();
+    // the panel is saved as open, and at 390 it would cover the chat: it is closed first, for each size
+    if (await page.getByTestId('right-panel').isVisible()) await page.getByRole('button', { name: 'Close the panel', exact: true }).click();
+    const chat = page.locator('.scroll').first();
+    const message = page.getByLabel('Message', { exact: true });
+    await expect(page.getByTestId('running-agents').locator('li')).toHaveCount(3, { timeout: 30_000 });
+    await expect.poll(async () => (await measure()).chatMax, { message: 'the chat is long enough to scroll' }).toBeGreaterThan(0);
+    const base = await measure();
+    console.log(`${vp.width} start`, JSON.stringify(base));
+    expect.soft(base.docExtra, `${vp.width}: document has extra height`).toBe(0);
+    expect.soft(base.mainExtra, `${vp.width}: main has extra height`).toBe(0);
+
+    await pastEnds(`${vp.width} chat`, chat);
+    await pastEnds(`${vp.width} message box`, message);
+    await shot(page, `scroll-${vp.width}-bottom-light`);
+
+    // the chat itself still scrolls, over its own text, both ways
+    await wheel(chat, -600);
+    expect((await measure()).chatTop, 'chat scrolls up').toBeLessThan(base.chatMax);
+    await wheel(chat, 600);
+    expect((await measure()).chatTop, 'chat scrolls down').toBeGreaterThan(0);
+    await wheel(chat, -3000);
+    expect((await measure()).chatTop, 'and the chat goes back up').toBe(0);
+
+    if (vp.width === 1440) {
+      // an agent's chat in the same column: the page still does not move past its ends
+      await page.getByTestId('running-agents').getByRole('button', { name: /Write the page/ }).click();
+      await expect(page.getByTestId('agent-detail')).toBeVisible();
+      await pastEnds('1440 agent chat', chat);
+      await page.getByTestId('back-to-conversation').click();
+      await openAgents(page);
+      const panel = page.getByTestId('right-panel');
+      await expect(panel).toBeVisible();
+      await pastEnds('1440 panel', panel);
+      const pm = await measure();
+      console.log('1440 panel after', JSON.stringify(pm));
+      expect.soft(pm.docExtra, '1440 with the panel: document has extra height').toBe(0);
+      expect.soft(pm.mainExtra, '1440 with the panel: main has extra height').toBe(0);
+    }
+    await person.finish(watch);
+  }
+});
+
+test('the sidebars never show thoughts, words or activity, whether thinking is shown or hidden', async ({ page, person }) => {
+  test.setTimeout(240_000);
+  await person.profile('Sidebar', { mode: 'full' });
+  await page.goto('/work');
+  await startConversation(page, '[[watch]] Build the market page and check its numbers');
+  const side = page.getByTestId('running-agents'), top = page.getByTestId('thinking-toggle');
+  await expect(side.getByRole('button')).toHaveCount(3, { timeout: 30_000 });
+  await expect(side.getByRole('button', { name: /Write the page/ })).toContainText(/Running|Done/);
+  // the thoughts are being written: the agent's own chat shows them (checked in full in the next test); the sidebar never does
+  await side.getByRole('button', { name: /Write the page/ }).click();
+  await expect(page.getByTestId('agent-detail').getByTestId('thinking').last()).toContainText(THOUGHT, { timeout: 30_000 });
+  await page.getByTestId('back-to-conversation').click();
+  await expectNoThoughts(side);
+  await expect(page.getByTestId('right-panel')).toBeHidden();
+  await shot(page, 'sidebar-names-1440-light');
+
+  // hidden: the same names and states; only the header's choice changed
+  await top.click();
+  await expect(top).toHaveText('Show thinking');
+  await expectNoThoughts(side);
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  await shot(page, 'sidebar-names-1440-dark');
+  await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+});
+
+test('an agent chat shows its thinking in full, live and after a reload; the header choice is saved under its own name, and an older saved value is not read', async ({ page, person }) => {
+  test.setTimeout(300_000);
+  await person.profile('Thinking', { mode: 'full' });
+  await page.goto('/work');
+  await startConversation(page, '[[watch]] Build the market page and check its numbers');
+  const side = page.getByTestId('running-agents'), top = page.getByTestId('thinking-toggle');
+  const stored = () => page.evaluate(() => { const k = Object.keys(localStorage).find((x) => x.startsWith('sem.work2.panel')); return k ? JSON.parse(localStorage.getItem(k) ?? 'null') : null; });
+  // in full: not grey, not italic, not folded, not cut short, and the same colour as the chat's own words
+  const expectFull = async (loc: Locator) => {
+    const st = await loc.evaluate((el) => {
+      let folded = false;
+      for (let x: Element | null = el; x; x = x.parentElement) if (x.tagName === 'DETAILS' && !(x as HTMLDetailsElement).open) folded = true;
+      const cs = getComputedStyle(el), pc = getComputedStyle(el.closest('section') ?? el);
+      return { text: el.textContent ?? '', italic: cs.fontStyle, color: cs.color, chatColor: pc.color, folded, clipped: el.scrollHeight > el.clientHeight + 2 && cs.overflow !== 'visible' };
+    });
+    expect(st.text).toContain(THOUGHT_FULL);
+    expect(st.italic).toBe('normal');
+    expect(st.color).toBe(st.chatColor);
+    expect(st.folded).toBe(false);
+    expect(st.clipped).toBe(false);
+  };
+
+  // live: the chat shows the thought while it is written, and the whole of it when it is done
+  await expect(side.getByRole('button', { name: /Write the page/ })).toBeVisible({ timeout: 30_000 });
+  await side.getByRole('button', { name: /Write the page/ }).click();
+  const detail = page.getByTestId('agent-detail');
+  await expect(detail.getByTestId('thinking').last()).toContainText(THOUGHT, { timeout: 30_000 });
+  await expect(detail.getByTestId('thinking').last()).toContainText(THOUGHT_FULL, { timeout: 60_000 });
+  await expectFull(detail.getByTestId('thinking').first());
+  await shot(page, 'agent-thinking-live-1440-light');
+  await expectNoThoughts(side);
+
+  // the run ends; the agent's chat still has its thinking, from its saved steps and transcript
+  await expect(page.locator('.answer').first()).toContainText('its numbers are checked', { timeout: 120_000 });
+  await page.getByTestId('back-to-conversation').click();
+  await openAgents(page);
+  await page.getByTestId('right-panel').getByRole('button', { name: /Write the page/ }).click();
+  await expect(detail.getByTestId('thinking').first()).toContainText(THOUGHT_FULL, { timeout: 30_000 });
+  await expectFull(detail.getByTestId('thinking').first());
+
+  // after a reload the same thinking is there
+  await page.reload();
+  await openAgents(page);
+  await page.getByTestId('right-panel').getByRole('button', { name: /Write the page/ }).click();
+  await expect(detail.getByTestId('thinking').first()).toContainText(THOUGHT_FULL, { timeout: 30_000 });
+  await expectFull(detail.getByTestId('thinking').first());
+  await shot(page, 'agent-thinking-reload-1440-light');
+
+  // hiding it in the header hides it in the chat, and the choice survives a reload
+  await top.click();
+  await expect(top).toHaveText('Show thinking');
+  await expect(detail.getByTestId('thinking')).toHaveCount(0);
+  expect((await stored()).showThoughts).toBe(false);
+  await page.reload();
+  await expect(page.getByTestId('thinking-toggle')).toHaveText('Show thinking');
+  await openAgents(page);
+  await page.getByTestId('right-panel').getByRole('button', { name: /Write the page/ }).click();
+  await expect(detail).toBeVisible();
+  await expect(detail.getByTestId('thinking')).toHaveCount(0);
+
+  // an older saved `thinking: false` (the 0.22.3 and 0.22.4 meaning) does not hide it
+  await page.evaluate(() => { const k = Object.keys(localStorage).find((x) => x.startsWith('sem.work2.panel'))!; localStorage.setItem(k, JSON.stringify({ thinking: false, sideThinking: false })); });
+  await page.reload();
+  await expect(page.getByTestId('thinking-toggle')).toHaveText('Hide thinking');
+  await openAgents(page);
+  await page.getByTestId('right-panel').getByRole('button', { name: /Write the page/ }).click();
+  await expect(detail.getByTestId('thinking').first()).toContainText(THOUGHT_FULL, { timeout: 30_000 });
+});

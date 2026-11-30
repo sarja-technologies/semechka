@@ -37,7 +37,7 @@ test('Ask mode: streaming and reasoning, the tree, focus, approve one and deny o
 
   // focus a researcher: its details, its own steps and tool calls as they happen
   await panel.getByRole('button', { name: /Research: competitors/ }).click();
-  const detail = panel.getByTestId('agent-detail');
+  const detail = page.getByTestId('agent-detail');
   await expect(detail).toContainText('Research: competitors');
   await expect(detail.locator('[data-tool="web_search"]')).toBeHidden();   // its calls are folded into one line
   await detail.getByRole('button', { name: /^\d+ actions?/ }).first().click();
@@ -214,7 +214,7 @@ test('the composer chooses the model, its context size, its reasoning and the pe
   await page.goto(`/work/c/${c.id}`);
   const chip = (id: string) => page.locator('.wc .box').getByTestId(id);
   await expect(chip('model-chip')).toContainText('qwen3.6-35b-a3b');
-  await expect(chip('reasoning-chip')).toContainText('Default reasoning');
+  await expect(chip('reasoning-chip')).toContainText(/Model's own setting(: Reasoning (on|off))?$/);
   await expect(chip('mode-chip')).toContainText('Ask');
 
   // context size: the same model under its one name, with the window the server reports

@@ -248,11 +248,41 @@ def watch_sub(turn: int, msgs: list[dict], tools: list[str]) -> dict:
     return _say("The page is written." if key == "page" else "The numbers are consistent.")
 
 
+# ---- [[markdown]]: a Markdown note that is written, read back and edited (tool rows at phone width) ---------------------------
+# The lead writes one long note (headings, bold, a list, a wide table, a line of raw HTML), reads it back with read_file, and
+# edits one line with edit_file. The tag is only ever matched exactly ("markdown"), so no other scenario can start it.
+MARKDOWN_PATH = "notes/research-notes.md"
+MARKDOWN_NOTE = "\n".join([
+    "# Research notes", "", "Review state: draft", "",
+    "**Key figures** for the lead:", "",
+    "- Market size: 14.2 billion euros in 2026",
+    "- Growth: about 9 percent a year",
+    "- Share of air-to-water systems: 71 percent", "",
+    "| " + " | ".join(f"Column {i}" for i in range(1, 13)) + " |",
+    "| " + " | ".join("---" for _ in range(12)) + " |",
+    "| " + " | ".join(f"{i * 1.5:.1f}" for i in range(1, 13)) + " |", "",
+    '<span class="raw">Raw HTML written by a model stays text</span>', "",
+] + [line for n in range(1, 41) for line in (
+    f"Section {n}: a paragraph of notes with **bold** words, so that the file is longer than the tool row shows at once.", "")]) + "\n"
+
+
+def markdown_lead(turn: int, msgs: list[dict], tools: list[str]) -> dict:
+    done = [n for (n, _a, _r) in history(msgs)]
+    if "write_file" not in done:
+        return call("write_file", path=MARKDOWN_PATH, content=MARKDOWN_NOTE)
+    if "read_file" not in done:
+        return call("read_file", path=MARKDOWN_PATH)
+    if "edit_file" not in done:
+        return call("edit_file", path=MARKDOWN_PATH, old_text="Review state: draft", new_text="Review state: reviewed")
+    return _say("The notes are written, read back and marked reviewed in notes/research-notes.md.")
+
+
 def install(script: base.Script) -> None:
     """Make `script` answer untagged messages with the web run and route [[web:<key>]] researchers."""
     script.on("", web_lead)
     script.on("slow", web_lead)
     script.on("watch", watch_lead)
+    script.on("markdown", markdown_lead)
     for k in ("page", "check"):
         script.on(f"watch:{k}", watch_sub)
     for k in ("alpha", "beta", "gamma"):
@@ -260,4 +290,4 @@ def install(script: base.Script) -> None:
         script.on(f"web:{k}:slow", web_sub)
 
 
-__all__ = ["install", "install_pages", "web_lead", "web_sub", "first_user", "calls"]
+__all__ = ["install", "install_pages", "web_lead", "web_sub", "first_user", "calls", "markdown_lead", "MARKDOWN_NOTE", "MARKDOWN_PATH"]

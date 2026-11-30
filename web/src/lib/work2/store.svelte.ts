@@ -59,6 +59,9 @@ export async function selectProfile(id: string) {
   await loadTree();
 }
 
+/** Archived projects this session has seen, by id: kept for looking a chat's project up, never listed as a normal project. */
+const archivedKnown = new Map<string, Project>();
+
 /** Projects and conversations of the active profile (standalone ones have no project). */
 export async function loadTree() {
   const pid = w2.profileId;
@@ -67,7 +70,8 @@ export async function loadTree() {
   try {
     const [p, c] = await Promise.all([W.projects(pid), W.conversations({ profile_id: pid })]);
     if (pid !== w2.profileId) return;
-    w2.projects = p.filter((x) => x.status !== 'archived');
+    // archived projects are not listed; the ones this session has opened stay findable (a chat in one still shows its name)
+    w2.projects = [...p.filter((x) => x.status !== 'archived'), ...[...archivedKnown.values()].filter((a) => a.profile_id === pid && !p.some((x) => x.id === a.id))];
     w2.conversations = c.filter((x) => !x.archived).sort((a, b) => (b.last_active_at ?? b.updated_at ?? 0) - (a.last_active_at ?? a.updated_at ?? 0));
     w2.treeError = '';
   } catch (e) { w2.treeError = W.errMsg(e); }
@@ -98,9 +102,21 @@ export function upsertProfile(p: Profile) {
 }
 export function upsertProject(p: Project) {
   if (p.profile_id && p.profile_id !== w2.profileId) return;
+  if (p.status === 'archived') archivedKnown.set(p.id, p); else archivedKnown.delete(p.id);
   const i = w2.projects.findIndex((x) => x.id === p.id);
-  if (p.status === 'archived') { if (i >= 0) w2.projects.splice(i, 1); return; }
   if (i >= 0) w2.projects[i] = { ...w2.projects[i], ...p }; else w2.projects.push(p);
+}
+/** A project by its id, however the page got the id (the address, a link, the sidebar). A project belongs to one profile: when it
+ * is one of this person's profiles, that profile becomes the active one; otherwise this fails, and no chat is made elsewhere.
+ * Throws the server's error (404 for a project that is not the person's). */
+export async function openProject(id: string): Promise<Project> {
+  const p = await W.project(id);
+  if (p.profile_id !== w2.profileId) {
+    if (!w2.profiles.some((x) => x.id === p.profile_id)) throw new Error('This project belongs to a profile you do not have open here.');
+    await selectProfile(p.profile_id);
+  }
+  upsertProject(p);
+  return p;
 }
 export function upsertConversation(c: Conversation) {
   if (c.profile_id && c.profile_id !== w2.profileId) return;
@@ -110,6 +126,7 @@ export function upsertConversation(c: Conversation) {
 }
 export function dropConversation(id: string) { const i = w2.conversations.findIndex((x) => x.id === id); if (i >= 0) w2.conversations.splice(i, 1); }
 export function dropProject(id: string) {
+  archivedKnown.delete(id);
   const i = w2.projects.findIndex((x) => x.id === id); if (i >= 0) w2.projects.splice(i, 1);
   w2.conversations = w2.conversations.filter((c) => c.project_id !== id);
 }
@@ -163,7 +180,7 @@ export const baseKey = (m: ModelRec) => `${m.backend_id ?? ''}:${m.base ?? m.id}
 /** The model's name without its context size: the standard preset's name when this person can see it. */
 export const baseLabel = (m: ModelRec) => (m.context_profile ? w2.models.find((x) => baseKey(x) === baseKey(m) && !x.context_profile)?.label ?? m.base ?? m.label : m.label);
 
-export const ROLE_LABEL: Record<string, string> = { orchestrator: 'Main agent', subagent: 'Agents it starts', research: 'Research', coding: 'Coding', review: 'Review' };
+export const ROLE_LABEL: Record<string, string> = { orchestrator: 'Orchestrator', subagent: 'Agents it starts', research: 'Research', coding: 'Coding', review: 'Review' };
 
 /** The model a role would use: the conversation's choice, else the project's, else the profile's. null = the server decides. */
 export function roleModel(role: string, ...levels: (Record<string, any> | null | undefined)[]): { id: string | null; from: string | null } {

@@ -4,6 +4,7 @@
   // from the preview too; a PDF has no preview here. Everything downloads (the content URL is always an attachment).
   import Icon from '$lib/components/Icon.svelte';
   import Markdown from '$lib/components/Markdown.svelte';
+  import { documentMarkdown } from '$lib/mdfix';
   import { artifact as loadArtifact, artifactContentUrl, artifactPreviewUrl } from '$lib/work2/client';
   import { bytes, day } from '$lib/work2/format';
   import { panel, showTab } from '$lib/work2/panel.svelte';
@@ -69,7 +70,7 @@
       {:else if body?.for === sel.id}
         {#if body.error}<div class="notice bad small pad" role="alert"><div>{body.error}</div></div>
         {:else if !body.text}<p class="small muted pad" role="status">Opening…</p>
-        {:else if h === 'markdown'}<div class="md"><Markdown text={body.text} /></div>
+        {:else if h === 'markdown'}<div class="md"><Markdown text={documentMarkdown(body.text)} /></div>
         {:else}<pre class="code">{body.text}</pre>{/if}
         {#if body.cut}<p class="tiny muted pad">Showing the first 1 MB. Download it for the rest.</p>{/if}
       {/if}
