@@ -16,6 +16,7 @@ import asyncio
 import functools
 import hashlib
 import json
+import re
 import logging
 import random
 import threading
@@ -245,3 +246,37 @@ def backoff(attempt: int) -> float:
 def first_line(text: str, n: int = 120) -> str:
     line = (text or "").strip().splitlines()[0] if (text or "").strip() else ""
     return line[:n]
+
+
+# ---- what an agent is called -------------------------------------------------------------------------------------------------
+_NUM = r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)"
+_ROLE = r"(?:research\s+(?:agent|helper)|research(?:er)?|sub-?agent|agent|helper|worker)"
+_SEP = r"\s*[:\u2013\u2014|-]\s+"
+# "Wave 1", "Batch 2" (never part of a topic); "Phase 3", "Part 2"... only as a label, with a separator or nothing after it
+_SERIES = re.compile(rf"^\(?(?:(?:wave|batch)\s*#?{_NUM}\b\)?(?:{_SEP}|[\s,.]+|$)|"
+                     rf"(?:phase|round|step|stage|part|group|team|track)\s*#?{_NUM}\b\)?(?:{_SEP}|\s*$|\s+(?={_ROLE}\b)))", re.I)
+_LABEL = re.compile(rf"^(?:(?:research\s+)?(?:researcher|sub-?agent|agent|helper|worker)\s*(?:#?{_NUM}\b|[A-H]\b)?|"
+                    rf"research\s+(?:#?{_NUM}|[A-H]))(?:{_SEP}|\s*$)", re.I)
+_AFTER_SERIES = re.compile(rf"^{_ROLE}\b\s*(?:#?{_NUM}\b|[A-H]\b(?=\s*[:\u2013\u2014-]))?\s*[:\u2013\u2014-]?\s*(?:(?:on|for|into|about)\s+)?", re.I)
+_SUFFIX = re.compile(r"(?<!\ba)(?<!\ban)(?<!\bthe)(?<!\bfor)(?<!\bof)(?<!\bas)\s+(?:research\s+(?:agent|helper)|researcher|sub-?agent)\s*$", re.I)
+_OPENING = re.compile(r"^(?:you are [^.\n]*\.\s*)?(?:(?:your (?:task|job|goal) is to|task:|goal:|objective:|please)\s+)?"
+                      r"(?:(?:research|investigate|find out)\s+)?", re.I)
+
+
+def agent_title(title: str, brief: str = "") -> str:
+    """The name a person sees for an agent: what it works on. Labels that only number or type it ("Wave 1 research A:",
+    "Researcher 2 -") are dropped; when nothing is left, the name is the start of its brief."""
+    raw = " ".join((title or "").split())
+    name, cut = raw, _SERIES.sub("", raw, count=1)
+    if cut != raw:
+        name = _AFTER_SERIES.sub("", cut, count=1)
+    name = _SUFFIX.sub("", _LABEL.sub("", name, count=1)).strip(" :-\u2013\u2014|")
+    if not name:
+        text = " ".join(_OPENING.sub("", first_line(brief, 400).strip(), count=1).split())
+        name = re.split(r"(?<=[.!?;:])\s", text, maxsplit=1)[0].rstrip(".!?;:")
+        if len(name) > 60:
+            name = name[:60].rsplit(" ", 1)[0] + "\u2026"
+    if not name:
+        return raw
+    word = name.split(" ", 1)[0]
+    return name[0].upper() + name[1:] if word.islower() else name

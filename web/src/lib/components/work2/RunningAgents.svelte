@@ -41,7 +41,7 @@
       {#if runs.length > 1 || r.conversation_id !== activeId}<p class="conv" title={titleOf(r)}>{titleOf(r)}</p>{/if}
       <ul>
         {#each r.agents ?? [] as a (a.id)}
-          {@const now = doingText(a.status, a.doing ?? {}, helpers(r, a))}
+          {@const now = doingText(a.status, a.doing ?? {}, helpers(r, a), panel.thinking)}
           {@const on = r.conversation_id === activeId && panel.open && panel.tab === 'agents' && panel.agent === a.id}
           <li><button type="button" class="ci row" class:on class:kid={!!a.parent_agent_id} aria-current={on ? 'true' : undefined} onclick={() => open(r, a)} data-running={a.id}>
             <span class="mark"><StatusMark status={a.status} bare /></span>

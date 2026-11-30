@@ -18,6 +18,8 @@ export const panel = $state({
   open: false,
   tab: 'agents' as Tab,
   width: PANEL_DEFAULT,
+  /** what the agents think is shown; hidden, the conversation lists the agents and what each one does */
+  thinking: true,
   /** the agent whose steps and live output are shown */
   agent: null as string | null,
   /** the source to scroll to and mark in Sources */
@@ -39,12 +41,13 @@ export function loadPanel() {
     if (v && typeof v === 'object') {
       if (typeof v.width === 'number') panel.width = clampWidth(v.width);
       if (typeof v.open === 'boolean') panel.open = v.open;
+      if (typeof v.thinking === 'boolean') panel.thinking = v.thinking;
       if (TABS.some((t) => t.id === v.tab)) panel.tab = v.tab;
     }
   } catch { /* storage unavailable or unreadable: defaults */ }
 }
 export function savePanel() {
-  try { localStorage.setItem(key(), JSON.stringify({ width: panel.width, open: panel.open, tab: panel.tab })); } catch { /* storage unavailable */ }
+  try { localStorage.setItem(key(), JSON.stringify({ width: panel.width, open: panel.open, tab: panel.tab, thinking: panel.thinking })); } catch { /* storage unavailable */ }
 }
 export const clampWidth = (w: number) => Math.round(Math.max(PANEL_MIN, Math.min(PANEL_MAX, w)));
 

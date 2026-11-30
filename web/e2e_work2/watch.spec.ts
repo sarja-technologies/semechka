@@ -90,3 +90,42 @@ test('from another page, and on a phone: pick a running agent in the sidebar and
   await shot(page, 'watch-agent-390-light');
   await noOverflow(page);
 });
+
+test('thinking can be hidden: the running agents are a list, each row opens its agent, and the choice is kept', async ({ page, person }) => {
+  await person.profile('Watching', { mode: 'full' });
+  await page.goto('/work');
+  await startConversation(page, '[[watch]] Build the market page');
+  const side = page.getByTestId('running-agents'), dash = page.getByTestId('agent-dash'), toggle = page.getByTestId('thinking-toggle');
+  await expect(side.getByRole('button')).toHaveCount(3, { timeout: 30_000 });
+  await expect(dash).toHaveCount(0);
+
+  await toggle.click();
+  await expect(toggle).toHaveText('Show thinking');
+  await expect(dash.getByRole('button')).toHaveCount(3);
+  await expect(dash.getByRole('button', { name: /Main agent/ })).toContainText('Waiting for 2 agents', { timeout: 20_000 });
+  await expect(dash.getByRole('button', { name: /Write the page/ })).toBeVisible();
+  await expect(page.getByTestId('thinking')).toHaveCount(0);
+  await expect(page.getByTestId('helper')).toHaveCount(0);
+  await expect(page.locator('body')).not.toContainText('The reader wants the total first');   // nor in the sidebar
+  await shot(page, 'dash-1440-light');
+
+  await page.reload();
+  await expect(dash.getByRole('button')).toHaveCount(3);
+  await expect(page.getByTestId('thinking')).toHaveCount(0);
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  const axe = await new AxeBuilder({ page }).include('[data-testid="agent-dash"]').analyze();
+  expect(axe.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target).join(' ')}`)).toEqual([]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(toggle).toBeVisible();
+  await noOverflow(page);
+  await shot(page, 'dash-390-dark');
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  await dash.getByRole('button', { name: /Write the page/ }).click();
+  const detail = page.getByTestId('agent-detail');
+  await expect(detail).toContainText('Write the page');
+  await expect(detail.getByTestId('thinking')).toHaveCount(0);
+  await toggle.click();
+  await expect(dash).toHaveCount(0);
+  await expect(detail.getByTestId('thinking').first()).toContainText('The reader wants the total first.', { timeout: 30_000 });
+});

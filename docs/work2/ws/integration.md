@@ -204,9 +204,10 @@ The differences this section used to list, and the ones the real backend showed 
 
 ## Open engine bugs (for the engine owner; engine files were not edited here)
 
-1. **Stop right after Resume leaves the run stuck.** `POST /runs/{rid}/cancel` within about 100 ms of `/resume` leaves the
+1. **Fixed in 0.22.3.** (A stop that came while an agent saved that it waits for helpers, or retries, was overwritten; the next
+   tick queued the agent and nothing ended it.) **Stop right after Resume leaves the run stuck.** `POST /runs/{rid}/cancel` within about 100 ms of `/resume` leaves the
    lead `queued` and the run `cancelling` for good. Reproduced over HTTP: a message, queue another, pause, wait for
-   paused, resume, cancel 0.1 s later. The browser test waits for the agents to leave Paused before it stops.
+   paused, resume, cancel 0.1 s later. The browser test now stops at once.
 2. **`budget.run.tokens` jumps while agents run in parallel** (`runner.py` around line 818 reads in-memory run counters).
    The finished record is right: it equals the sum of the agents. The web shows the sum, so the screen is right either way.
 3. **The compiled report's "Sources" section renders as one paragraph** (`tools/research.py` `compile_report`: the

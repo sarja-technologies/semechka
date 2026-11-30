@@ -7,9 +7,9 @@ import time
 import pytest
 from sqlalchemy import select
 
-from semechka.work import engine
-from semechka.work.journal import LeaseLost, fenced_update, owned, write
-from semechka.work.models import WkAgent, WkEvent, WkStep, WkTask, WkToolCall, WorkConversation
+from semechka.work import engine, events, runner, runs
+from semechka.work.journal import LeaseLost, agent_title, fenced_update, owned, write
+from semechka.work.models import WkAgent, WkEvent, WkRun, WkStep, WkTask, WkToolCall, WorkConversation
 
 from .conftest import Api, make_user
 from .work2_fakes import Reply, call, calls, last_user, say, tool_results, wait_until, w2  # noqa: F401  (w2 is a fixture)
@@ -312,6 +312,88 @@ def test_cancel_is_tree_wide_and_kills_commands(w2):
     assert {a.status for a in w2.agents(rid)} == {"cancelled"}
     assert tool_calls(w2, rid, "run_command")[0].status == "cancelled"
     assert w2.messages(cid)[-1][0] == "user"                             # nothing mirrored for a cancelled run
+
+
+def finished_events(w, aid):
+    return w.db(lambda s: [e.type for e in s.execute(select(WkEvent).where(WkEvent.agent_id == aid)).scalars()].count("agent_finished"))
+
+
+@pytest.mark.parametrize("save", ["_park_tx", "_retry_tx"])
+def test_a_stop_just_before_an_agent_is_parked_or_requeued_is_kept(w2, monkeypatch, save):
+    """The stop commits after the agent's turn ended and before its next state is saved: that save must not undo it."""
+    real = getattr(runner.AgentRunner, save)
+
+    def stop_first(self, s, *args):
+        a = s.get(WkAgent, self.agent_id)
+        if a.parent_agent_id is None and not a.cancel_requested:
+            out = runs.cancel_tree(self.st, s, s.get(WkRun, a.run_id))
+            s.flush()
+            events.on_commit(self.st, s, lambda: engine.after_api_cancel(self.st, out))
+        return real(self, s, *args)
+    monkeypatch.setattr(runner.AgentRunner, save, stop_first)
+    park = save == "_park_tx"
+    cid = w2.conversation(mode="full")
+    w2.model.script("kid", lambda t, m, tools: Reply(text="never", delay=30))
+    w2.model.script("lead", lambda t, m, tools: Reply(error="transient") if not park else
+                    [call("spawn_agent", title="Kid", brief="[[kid]] think"), call("wait_for")][min(t, 1)])
+    rid = w2.send(cid, "[[lead]] go", **({} if park else {"strategy": "single_agent"}))["run_id"]
+    assert w2.wait_run(rid, timeout=15)["status"] == "cancelled"
+    assert {a.status for a in w2.agents(rid)} == {"cancelled"}
+    assert finished_events(w2, lead_of(w2, rid).id) == 1
+    if park:
+        assert tool_calls(w2, rid, "wait_for")[0].status == "cancelled"      # not delivered as if the wait had ended
+
+
+@pytest.mark.parametrize("status", ["queued", "waiting_children", "paused"])
+def test_a_run_that_was_left_stopping_ends(w2, status):
+    """A run an older version left in 'cancelling' with an agent nobody runs ends with the first tick after a start."""
+    cid = w2.conversation(mode="ask")
+    w2.model.script("lead", lambda t, m, tools: Reply(text="never", delay=30))
+    rid = w2.send(cid, "[[lead]] go", strategy="single_agent")["run_id"]
+    wait_until(lambda: w2.model.calls_for("lead"), what="first turn")
+    w2.crash()
+
+    def stuck(s):
+        run, a = s.get(WkRun, rid), s.execute(select(WkAgent).where(WkAgent.run_id == rid)).scalar_one()
+        run.status, run.cancel_requested = "cancelling", True
+        a.status, a.cancel_requested, a.lease_owner, a.lease_until = status, True, "", 0.0
+        return a.id
+    aid = write(w2.st, stuck)
+    w2.start()
+    assert w2.wait_run(rid, timeout=15)["status"] == "cancelled"
+    assert lead_of(w2, rid).status == "cancelled" and finished_events(w2, aid) == 1
+
+
+def test_an_agent_is_not_claimed_while_its_last_runner_ends(w2):
+    cid = w2.conversation(mode="ask")
+    w2.model.script("lead", lambda t, m, tools: Reply(calls=[("plan_get", {})], delay=0.5) if t == 0 else say("done"))
+    rid = w2.send(cid, "[[lead]] go", strategy="single_agent")["run_id"]
+    wait_until(lambda: w2.model.calls_for("lead"), what="first turn")
+    assert w2.api.post(f"/api/work/v2/runs/{rid}/pause").status_code == 200
+    wait_until(lambda: w2.run(rid)["status"] == "paused" and not w2.sup.runners, what="paused, its runner gone")
+    a = lead_of(w2, rid)
+    w2.sup.runners[a.id] = runner.AgentRunner(w2.sup, a.id, a.lease_epoch)    # it has saved 'paused' but not returned yet
+    assert w2.api.post(f"/api/work/v2/runs/{rid}/resume").status_code == 200
+    time.sleep(1.5)
+    assert lead_of(w2, rid).status == "queued"                                # not 'running' with nothing running it
+    del w2.sup.runners[a.id]
+    w2.sup.kick()
+    assert w2.wait_run(rid)["status"] == "succeeded"
+
+
+@pytest.mark.parametrize("title, brief, name", [
+    ("Wave 1 research A: battery prices in Europe", "", "Battery prices in Europe"),
+    ("Wave 2 research grid storage", "", "Grid storage"),
+    ("Round 2 research agent on pricing", "", "Pricing"),
+    ("Researcher 1", "Research the cost of LFP cells in 2026. Use web_search.", "The cost of LFP cells in 2026"),
+    ("Phase 3: Verify the numbers", "", "Verify the numbers"),
+    ("Phase 2 trials of GLP-1 drugs", "", "Phase 2 trials of GLP-1 drugs"),
+    ("Part 2 of the AI Act", "", "Part 2 of the AI Act"),
+    ("Build a research agent", "", "Build a research agent"),
+    ("iOS 26 changes", "", "iOS 26 changes"),
+])
+def test_an_agent_is_named_after_its_work(title, brief, name):
+    assert agent_title(title, brief) == name
 
 
 def test_pause_and_resume(w2):

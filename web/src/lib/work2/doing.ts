@@ -65,8 +65,9 @@ export function lastWords(s: string | undefined | null, max = 110): string {
   return `…${sp >= 0 && sp < 30 ? cut.slice(sp + 1) : cut}`;
 }
 
-/** One line for one agent. `helpers`: how many of the agents it started are still working. */
-export function doingText(status: string, g: Glance, helpers = 0): string {
+/** One line for one agent. `helpers`: how many of the agents it started are still working. Without `thinking` it says what
+ *  the agent does, never what it thinks (its saved words can be a thought, so they are left out too). */
+export function doingText(status: string, g: Glance, helpers = 0, thinking = true): string {
   switch (status) {
     case 'queued': return 'Waiting to start';
     case 'waiting_approval': return 'Needs your approval';
@@ -76,6 +77,11 @@ export function doingText(status: string, g: Glance, helpers = 0): string {
     case 'cancelling': return 'Stopping';
   }
   const l = g.live;
+  if (!thinking) {
+    if (g.call) return toolTitle(g.call.tool, g.call.args);
+    if (l?.tool) return toolTitle(l.tool, partialArgs(l.args ?? '').args);
+    return lastWords(l?.text) || l?.status || (!l ? 'Working' : l.reasoning ? 'Thinking' : 'Waiting for the model');
+  }
   const words = lastWords(l?.text) || lastWords(l?.reasoning) || l?.status || lastWords(g.said);
   if (words) return words;
   if (g.call) return toolTitle(g.call.tool, g.call.args);

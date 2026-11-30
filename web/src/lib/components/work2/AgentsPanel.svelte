@@ -28,6 +28,8 @@
   function onScroll() { if (box) pinned = box.scrollHeight - box.scrollTop - box.clientHeight < 80; }
   $effect(() => { void sel?.id; untrack(() => { pinned = working; if (!working) tick().then(() => box?.scrollTo({ top: 0 })); }); });
   $effect(() => { void f; void sel; if (working && pinned) tick().then(() => { if (pinned) box?.scrollTo({ top: box.scrollHeight }); }); });
+  // a step that was only a thought leaves nothing to show when thinking is hidden
+  const items = $derived((sel?.items ?? []).filter((it) => panel.thinking || it.k !== 'step' || it.final || it.text.trim()));
   const ms = $derived(sel ? sel.used_wall_ms ?? elapsed(sel.started_at, sel.finished_at, now) : null);
 
   // a finished run's agent steps come from its transcript (they are not in the snapshot)
@@ -69,7 +71,7 @@
         {#if sel.result_summary}<div class="res"><h4>Result</h4><Markdown text={sel.result_summary} /></div>{/if}
 
         <div class="items">
-          {#each joinTools(sel.items, (x) => (x.k === 'tool' && f.tools[x.id] ? x.id : null)) as { row: it, tools } (it.key)}
+          {#each joinTools(items, (x) => (x.k === 'tool' && f.tools[x.id] ? x.id : null)) as { row: it, tools } (it.key)}
             {#if it.k === 'step' && it.final}<details class="fin"><summary><span class="chev"><Icon name="chevdown" size={12} /></span>Wrote the answer</summary><div class="step">
               {#if it.has_reasoning || it.reasoning}<StepReasoning {view} rid={f.run.id} aid={it.agent_id} n={it.n} text={it.reasoning ?? ''} partial={!!it.partial} />{/if}<Markdown text={it.text} /></div></details>
             {:else if it.k === 'step'}<div class="step">{#if it.has_reasoning || it.reasoning}<StepReasoning {view} rid={f.run.id} aid={it.agent_id} n={it.n} text={it.reasoning ?? ''} partial={!!it.partial} />{/if}{#if it.text.trim()}<Markdown text={it.text} />{/if}</div>
@@ -79,7 +81,7 @@
           {/each}
           {#if !sel.items.length && tx?.for === sel.id}
             {#if tx.error}<p class="small err">{tx.error}</p>
-            {:else}{#each tx.steps as s, i (i)}{#if s.kind === 'assistant' && (s.content || s.reasoning)}<div class="step">{#if s.reasoning}<StepReasoning {view} rid={f.run.id} aid={sel.id} n={s.n} text={s.reasoning} />{/if}{#if s.content}<Markdown text={s.content} />{/if}</div>{/if}{/each}{/if}
+            {:else}{#each tx.steps as s, i (i)}{#if s.kind === 'assistant' && (s.content || (s.reasoning && panel.thinking))}<div class="step">{#if s.reasoning}<StepReasoning {view} rid={f.run.id} aid={sel.id} n={s.n} text={s.reasoning} />{/if}{#if s.content}<Markdown text={s.content} />{/if}</div>{/if}{/each}{/if}
           {/if}
           {#if agentActive(sel) && !isDone(f)}
             <LiveTurn {f} a={sel} />

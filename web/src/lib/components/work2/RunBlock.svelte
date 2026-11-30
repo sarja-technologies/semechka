@@ -6,6 +6,7 @@
   import Icon from '$lib/components/Icon.svelte';
   import Markdown from '$lib/components/Markdown.svelte';
   import Actions from './Actions.svelte';
+  import AgentDash from './AgentDash.svelte';
   import AgentVoice from './AgentVoice.svelte';
   import StepReasoning from './StepReasoning.svelte';
   import LiveTurn from './LiveTurn.svelte';
@@ -51,7 +52,7 @@
   type Row = { at: number; i: number; it?: Item; m?: Message };
   const rows = $derived.by<Row[]>(() => {
     // (the final step's words are the answer below; its thought stays here)
-    const r: Row[] = f.timeline.filter((it) => !(it.k === 'step' && it.final && !it.has_reasoning) && !(it.k === 'approval' && !f.approvals[it.id]?.decision))
+    const r: Row[] = f.timeline.filter((it) => !(it.k === 'step' && (it.final || !it.text.trim()) && !(panel.thinking && (it.has_reasoning || it.reasoning))) && !(it.k === 'approval' && !f.approvals[it.id]?.decision))
       .map((it, i) => ({ at: ('ts' in it && it.ts) || 0, i, it }));
     let last = 0;
     for (const row of r) { if (row.at) last = row.at; else row.at = last; }
@@ -122,8 +123,10 @@
   {/each}
 
   {#if !done && leadAgent}
-    <LiveTurn {f} a={leadAgent} />
-    {#if open}{#each helpers as a (a.id)}<AgentVoice {view} {f} {a} />{/each}{/if}
+    {@const list = open && !panel.thinking && f.order.length > 1}
+    <LiveTurn {f} a={leadAgent} status={!list} />
+    {#if list}<AgentDash {f} {now} />
+    {:else if open && panel.thinking}{#each helpers as a (a.id)}<AgentVoice {view} {f} {a} />{/each}{/if}
   {/if}
   {#if st === 'failed' && f.run.error && !open}<p class="note bad"><Icon name="warn" size={13} />{f.run.error}</p>{/if}
 </section>

@@ -56,7 +56,7 @@ def lead_playbook(depth: str = "standard", *, max_sources: int | None = None, ac
         "1. Frame. Restate the question, the audience and what a good answer contains. Establish a taxonomy: 3-8 topics or "
         "sub-questions that together cover it, each with the evidence that would settle it. Note the time frame and any region/language scope.",
         f"2. Plan the work. Quick: do it yourself. Standard/deep: spawn one researcher per topic (up to the parallelism limit) with "
-        f"spawn_agent. Each brief must be distinct and self-contained: the topic, the exact questions, which tools to use "
+        f"spawn_agent, titled after its topic ('Battery prices in Europe', never 'Wave 1 researcher'). Each brief must be distinct and self-contained: the topic, the exact questions, which tools to use "
         f"({'web_search, fetch_url, read_pdf, academic_search' if academic else 'web_search, fetch_url, read_pdf'}), what to "
         "exclude, and the return format (SUBAGENT_RETURN_RULES). Never give two agents the same brief.",
         "3. Gather. Researchers search with several different queries per question, open the best results, follow primary links, "

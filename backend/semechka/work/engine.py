@@ -362,9 +362,11 @@ class Supervisor:
                     fx = self._requeue(s, active[a.run_id], a, crashed=True, reason="lease_expired", handles=out["exec"])
                     if fx:
                         out["effects"].append(fx)
-        # 2. cancelling agents without a runner in this process
+        # 2. agents that were asked to stop and have no runner in this process, whatever state they are in: one that was
+        #    queued or parked after the stop is never claimed, so without this its run stays in 'cancelling'
         for a in agents:
-            if a.status == "cancelling" and a.id not in live:
+            if a.id not in live and a.status not in AGENT_TERMINAL and (
+                    a.status == "cancelling" or a.cancel_requested or active[a.run_id].cancel_requested):
                 self._requeue(s, active[a.run_id], a, crashed=False, reason="cancelled", handles=out["exec"])
         # 3. approvals nobody answered
         cutoff = now - L.approval_timeout_s
@@ -426,7 +428,9 @@ class Supervisor:
                 if a is not None:
                     agents.append(a)
         # 7. claim queued agents within the gates
-        out["start"] = self._claim(s, now, L, active, agents)
+        #    (not one whose last runner is still ending: _spawn would not start another, and the heartbeat would keep the
+        #    lease of an agent that does nothing; its end wakes the pump, and it is claimed then)
+        out["start"] = self._claim(s, now, L, active, [a for a in agents if a.id not in live])
         return out
 
     def _deliver_wait(self, s, run: WkRun, a: WkAgent, rows, timed_out: bool, interrupted: bool = False) -> None:

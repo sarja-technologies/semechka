@@ -3,8 +3,9 @@
   // no separate style. What streamed live is kept
   // when it is whole. Otherwise (its end was still on its way when the step was saved, or the page was reloaded) the saved
   // thought is read from the agent's transcript, and what is already here stays until it arrives. Nothing here is written by the app.
-  import { onMount } from 'svelte';
+  import { untrack } from 'svelte';
   import Markdown from '$lib/components/Markdown.svelte';
+  import { panel } from '$lib/work2/panel.svelte';
   import type { ConvView } from '$lib/work2/conv.svelte';
   let { view, rid, aid, n, text = '', partial = false }: { view: ConvView; rid: string; aid: string; n?: number; text?: string; partial?: boolean } = $props();
   let loaded = $state(''), phase = $state<'' | 'loading' | 'failed'>('');
@@ -13,13 +14,16 @@
     phase = 'loading';
     try { loaded = await view.reasoning(rid, aid, n); phase = ''; } catch { phase = 'failed'; }
   }
-  onMount(() => { if (!text || partial) void load(); });
+  let tried = false;   // read once, and only when it is shown
+  $effect(() => { if (panel.thinking && !tried && (!text || partial)) { tried = true; untrack(() => void load()); } });
 </script>
 
+{#if panel.thinking}
 {#if shown}<div class="thought" data-testid="thinking"><Markdown text={shown} /></div>
 {:else if phase === 'loading'}<p class="tiny muted" role="status">Loading the reasoning…</p>
 {/if}
 {#if phase === 'failed'}<p class="tiny muted">{text ? 'The rest of the reasoning' : 'The reasoning'} could not be loaded. <button type="button" class="linkish" onclick={load}>Try again</button></p>
+{/if}
 {/if}
 
 <style>

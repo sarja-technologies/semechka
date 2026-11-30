@@ -385,7 +385,15 @@ export function roleLabel(role: string, plural = false): string {
 /** The one name an agent has everywhere: the agent the person talks to is the main agent, any other is its task. */
 export function agentName(a: { parent_agent_id?: string | null; title?: string | null; role: string } | null | undefined): string {
   if (!a || !a.parent_agent_id) return 'Main agent';
-  return a.title || roleLabel(a.role);
+  return topic(a.title ?? '') || roleLabel(a.role);
+}
+/** A title without a label that only numbers its agent ("Wave 1 research A: ..."). The server names new agents without one
+ *  (journal.py agent_title); this is for the agents and events saved before it did. */
+function topic(title: string): string {
+  const cut = title.replace(/^\(?(?:wave|batch)\s*#?(?:\d+|one|two|three|four|five|six)\b\)?[\s,.:|–—-]*/i, '');
+  if (cut === title) return title;
+  const name = cut.replace(/^(?:research(?:er)?|sub-?agent|agent|helper|worker)\b\s*(?:#?\d+\b|[A-H]\b(?=\s*[:–—-]))?\s*[:–—-]?\s*/i, '');
+  return /^[a-z]+(?:\s|$)/.test(name) ? name[0].toUpperCase() + name.slice(1) : name;
 }
 
 export type TreeNode = { a: AgentView; kids: TreeNode[] };
@@ -421,12 +429,12 @@ export function runningCall(f: RunFold, a: AgentView): ToolView | null {
   return null;
 }
 /** One line: what this agent says or thinks now (doing.ts). `saved`: its saved words count too (not where they are shown). */
-export function doingNow(f: RunFold, a: AgentView, saved = true): string {
+export function doingNow(f: RunFold, a: AgentView, saved = true, thinking = true): string {
   const call = runningCall(f, a), l = a.live;
   const helpers = f.order.filter((id) => f.agents[id].parent_agent_id === a.id && agentActive(f.agents[id])).length;
   let said = '';
   for (let i = saved ? a.items.length - 1 : -1; i >= 0 && !said; i--) { const it = a.items[i]; if (it.k === 'step') said = it.text.trim() || it.reasoning || ''; }
-  return doingText(a.status, { call, said, live: l.on ? { status: l.status, reasoning: l.reasoning, text: l.text, tool: l.draft?.tool, args: l.draft?.args } : null }, helpers);
+  return doingText(a.status, { call, said, live: l.on ? { status: l.status, reasoning: l.reasoning, text: l.text, tool: l.draft?.tool, args: l.draft?.args } : null }, helpers, thinking);
 }
 
 export const pendingApprovals = (f: RunFold) => Object.values(f.approvals).filter((a) => !a.decision);

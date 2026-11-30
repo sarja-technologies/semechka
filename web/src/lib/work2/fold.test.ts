@@ -322,3 +322,19 @@ test('a streamed thought is final only when it is as long as the saved one; its 
   f = apply(f, [say('An older server', 0), step(3, {})]);
   assert.equal(last(f).partial, true, 'no length: not known to be whole');
 });
+
+test('an agent saved with a numbered label is named after its work', () => {
+  const name = (title: string) => agentName({ title, role: 'research', parent_agent_id: 'L' } as never);
+  assert.equal(name('Wave 1 research A: battery prices'), 'Battery prices');
+  assert.equal(name('Wave 2 Grid storage'), 'Grid storage');
+  assert.equal(name('Wave energy in Scotland'), 'Wave energy in Scotland');
+  assert.equal(name('Phase 2 trials'), 'Phase 2 trials');
+  assert.equal(name('Wave 1'), 'Researcher');
+});
+
+test('with thinking hidden, an agent shows what it does and no thought', () => {
+  const live = { reasoning: 'A private thought', text: '' } as never;
+  assert.equal(doingText('running', { live, said: 'A saved thought' }, 0, false), 'Thinking');
+  assert.equal(doingText('running', { live, said: 'A saved thought', call: { tool: 'web_search', args: { q: 'heat pumps' } } }, 0, false), 'Search the web for "heat pumps"');
+  assert.equal(doingText('running', { said: 'A saved thought' }, 0, false), 'Working');
+});

@@ -131,6 +131,7 @@
       {#if project}<a class="proj" href={`/work/p/${project.id}`} title="Project settings"><Icon name="folder" size={14} /><span>{project.name}</span></a>{/if}
       <span class="grow"></span>
       {#if view.conn === 'retrying'}<span class="tiny muted" role="status">Reconnecting to the run…</span>{/if}
+      {#if allRuns.length}<button class="btn ghost sm" onclick={() => { panel.thinking = !panel.thinking; savePanel(); }} title={panel.thinking ? 'Show the agents as a list, without their thoughts' : 'Show what the agents think'} data-testid="thinking-toggle">{panel.thinking ? 'Hide thinking' : 'Show thinking'}</button>{/if}
       <button class="btn ghost icon sm" aria-pressed={panel.open} onclick={togglePanel} aria-label={panel.open ? 'Close the panel' : 'Open the panel'} title={panel.open ? 'Close the panel' : 'Agents, files, terminal, browser, artifacts and sources'} data-testid="panel-toggle"><Icon name="panel" size={16} /></button>
     </div>
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->

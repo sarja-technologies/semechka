@@ -630,6 +630,9 @@ def _obj(props: dict, required: list[str] | None = None) -> dict:
 
 
 S = {"type": "string"}
+NAME = {"type": "string", "description": "The name the person sees: the topic or outcome in 2 to 6 words, different for each one "
+                                         "('Battery prices in Europe', 'Fix the login test'). No numbers, waves, phases or roles "
+                                         "such as 'Wave 1 researcher'."}
 I = {"type": "integer"}
 B = {"type": "boolean"}
 
@@ -683,14 +686,14 @@ def core_tools() -> list[ToolSpec]:
                                 "other tasks' results must list their keys. Tasks that already started are kept as they "
                                 "are; pending ones not in the list are removed.",
                  _obj({"tasks": {"type": "array", "items": _obj({
-                     "key": S, "title": S, "brief": S,
+                     "key": S, "title": NAME, "brief": S,
                      "role": {"type": "string", "enum": ["subagent", "research", "coding", "review"]},
                      "depends_on": {"type": "array", "items": S}, "model": S, "tools": {"type": "array", "items": S}},
                      ["title", "brief"])}, "notes": S}, ["tasks"]), "orchestrate", _plan_revise, roles={"lead"}, timeout_s=60),
         ToolSpec("spawn_agent", "Start a helper agent for an independent part of the work. Returns at once; collect the result "
                                 "with wait_for. The brief must be self-contained (the helper does not see this conversation). "
                                 "model: a language model id from list_models (it loads on first use); left out, one is chosen.",
-                 _obj({"title": S, "brief": S, "role": {"type": "string", "enum": ["subagent", "research", "coding", "review"]},
+                 _obj({"title": NAME, "brief": S, "role": {"type": "string", "enum": ["subagent", "research", "coding", "review"]},
                        "model": S, "tools": {"type": "array", "items": S}, "key": S,
                        "depends_on": {"type": "array", "items": S}}, ["title", "brief"]),
                  "orchestrate", _spawn_agent, timeout_s=60),

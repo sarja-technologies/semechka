@@ -420,6 +420,11 @@ class AgentRunner:
                 return {"stop": True}
         return {}
 
+    @staticmethod
+    def _stop_asked(run: WkRun, a: WkAgent) -> bool:
+        """A stop was recorded since this turn began. Parking or requeueing the agent now would overwrite it."""
+        return bool(run.cancel_requested or a.cancel_requested or a.status == "cancelling")
+
     def _cancel_rows(self, s, run: WkRun, a: WkAgent) -> None:
         st, handles = self.st, []
         runs._cancel_calls(st, s, run, a, handles)
@@ -647,6 +652,8 @@ class AgentRunner:
         st = self.st
         a = owned(s, self.agent_id, self.epoch)
         run = s.get(WkRun, a.run_id)
+        if self._stop_asked(run, a):
+            return self._cancel_rows(s, run, a)
         cid, spec = self._park
         tc = s.get(WkToolCall, cid)
         if tc is not None:
@@ -955,6 +962,8 @@ class AgentRunner:
     def _retry_tx(self, s, until: float, retries: int, why: str) -> None:
         a = owned(s, self.agent_id, self.epoch)
         run = s.get(WkRun, a.run_id)
+        if self._stop_asked(run, a):
+            return self._cancel_rows(s, run, a)
         a.status, a.lease_owner, a.lease_until = "queued", "", 0.0
         a.waiting_on = {"until": until, "retries": retries}
         runs._ev(self.st, s, run, "agent_status", {"agent": runs.agent_out(a), "reason": "retry",

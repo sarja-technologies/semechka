@@ -100,14 +100,8 @@ test('steer a running lead: send now, queue, pause and resume, then stop (a stop
   await expect(page.getByTestId('activity').first()).toContainText('Paused', { timeout: 30_000 });
   await page.getByRole('button', { name: 'Resume' }).click();
   await expect(page.getByTestId('activity').first()).toContainText(/Working/);
-  // the engine puts the paused agents back in the queue on its next tick. A stop before that leaves the lead queued and the
-  // run stopping for good (an engine race, reproduced by API; reported in docs/work2/ws/integration.md), so a person's
-  // stop is clicked once the agents have left Paused, as it would be by hand
-  await openAgents(page);
-  await expect(page.getByTestId('right-panel').locator('[data-agent]').first()).toBeVisible();
-  await expect(page.getByTestId('right-panel').locator('[data-agent] [data-status="paused"]')).toHaveCount(0);
 
-  // stop: the run ends as stopped, and the server drops what was queued behind it (it says so)
+  // stop, at once (this used to leave some runs in Stopping for good): the run ends as stopped, and the server drops what was queued behind it (it says so)
   await page.getByRole('button', { name: 'Stop the run' }).click();
   await expect(page.getByTestId('activity').first()).toContainText('Stopped', { timeout: 30_000 });
   await expect(page.getByText('Not started: the run it was queued behind was stopped')).toBeVisible();

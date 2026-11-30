@@ -6,20 +6,24 @@
   import { partialArgs } from '$lib/work2/doing';
   import { doingNow, runningCall, type AgentView, type RunFold } from '$lib/work2/fold';
   import { toolTitle } from '$lib/work2/format';
-  let { f, a }: { f: RunFold; a: AgentView } = $props();
+  import { panel } from '$lib/work2/panel.svelte';
+  // `status`: also one line for what it does when it says nothing (not when a list beside it says that)
+  let { f, a, status = true }: { f: RunFold; a: AgentView; status?: boolean } = $props();
 
   const draft = $derived(a.live.draft ? toolTitle(a.live.draft.tool, partialArgs(a.live.draft.args).args) : '');
-  const quiet = $derived(!a.live.reasoning && !a.live.text && !draft);
+  const thought = $derived(panel.thinking ? a.live.reasoning : '');
+  const quiet = $derived(!thought && !a.live.text && !draft);
   // paused, stopping and waiting for approval are already said by the run's line and the approval itself
-  const line = $derived(quiet && !runningCall(f, a) && !['paused', 'cancelling', 'waiting_approval'].includes(a.status) ? doingNow(f, a, false) : '');
+  const line = $derived(quiet && !runningCall(f, a) && !['paused', 'cancelling', 'waiting_approval'].includes(a.status) ? doingNow(f, a, false, panel.thinking) : '');
 </script>
 
 <!-- each model call of each agent gets its own text: a streamed block that is finished is never drawn again -->
 {#key `${a.id}:${a.stepTs}:${a.live.call}`}
-  {#if a.live.reasoning}<div class="words" aria-busy="true" data-testid="thinking"><StreamText text={a.live.reasoning} /></div>{/if}
+  {#if thought}<div class="words" aria-busy="true" data-testid="thinking"><StreamText text={thought} /></div>{/if}
   {#if a.live.text}<div class="words" aria-busy="true" data-testid="live-text"><StreamText text={a.live.text} /></div>{/if}
 {/key}
-{#if draft}<p class="line quiet" data-testid="live-draft"><StatusMark status="running" bare label="The model is writing this" /><span class="t">{draft}</span></p>
+{#if !status}<!-- said by the list -->
+{:else if draft}<p class="line quiet" data-testid="live-draft"><StatusMark status="running" bare label="The model is writing this" /><span class="t">{draft}</span></p>
 {:else if line}<p class="line quiet" data-testid="live-line"><StatusMark status={a.status} bare /><span class="t">{line}</span></p>{/if}
 
 <style>

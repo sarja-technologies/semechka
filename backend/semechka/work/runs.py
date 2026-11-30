@@ -18,8 +18,8 @@ from ..models import User
 from . import deps2, events, gate
 from .contracts import MODE_ORDER, ModelInfo
 from .gate import WorkError
-from .journal import (AGENT_LIVE, AGENT_TERMINAL, CALL_TERMINAL, LEAD_KEY, RUN_TERMINAL, TASK_TERMINAL, Limits, clip, dec,
-                      dec_json, enc, enc_json, first_line, limits, take)
+from .journal import (AGENT_LIVE, AGENT_TERMINAL, CALL_TERMINAL, LEAD_KEY, RUN_TERMINAL, TASK_TERMINAL, Limits, agent_title,
+                      clip, dec, dec_json, enc, enc_json, first_line, limits, take)
 from .models import (WkAgent, WkExecSession, WkInbox, WkPlanVersion, WkRun, WkSource, WkStep, WkTask, WkToolCall,
                      WorkConversation, WorkMessage, WorkProfile, WorkProject)
 from . import policy
@@ -579,7 +579,7 @@ def revise_plan(st, s, run: WkRun, *, tasks: list, notes: str = "", author: str 
         if role not in TASK_ROLES:
             raise WorkError("invalid", f"Task '{key}': role must be one of {', '.join(TASK_ROLES)}.", 422)
         deps = [str(d).strip().lower() for d in (raw.get("depends_on") or []) if str(d).strip()]
-        clean.append({"key": key, "title": title, "brief": brief, "role": role, "depends_on": deps,
+        clean.append({"key": key, "title": agent_title(title, brief), "brief": brief, "role": role, "depends_on": deps,
                       "model": raw.get("model") or None, "tools": [str(t) for t in (raw.get("tools") or [])][:40],
                       "budget": {k: v for k, v in (raw.get("budget") or {}).items() if k in ("tokens", "tool_calls", "steps", "wall_s")}})
     keys = {c["key"] for c in clean} | {k for k, t in existing.items() if k != LEAD_KEY and t.status not in ("cancelled", "skipped")}
@@ -661,6 +661,7 @@ def spawn(st, s, run: WkRun, parent: WkAgent, *, principal, title: str, brief: s
     title, brief = (title or "").strip()[:300], (brief or "").strip()
     if not title or not brief:
         raise WorkError("invalid", "A new agent needs a title and a brief.", 422)
+    title = agent_title(title, brief)
     depth = parent.depth + 1
     if depth > int(b.get("depth", L.max_depth)):
         raise WorkError("depth", f"Delegation depth limit ({b.get('depth', L.max_depth)}) reached: do this part yourself.", 422)
