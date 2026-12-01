@@ -14,8 +14,8 @@
   import { errText } from '$lib/chat/thread.svelte';
   import { gate } from '$lib/work2/gate.svelte'; // ---- work2:web ----
 
-  let { sidebar = true, collapsed = false, ontoggle, onnew, title = '' }:
-    { sidebar?: boolean; collapsed?: boolean; ontoggle: () => void; onnew?: () => void; title?: string } = $props();
+  let { sidebar = true, collapsed = false, ontoggle, onnew, title = '', modeHrefs = {} }:
+    { sidebar?: boolean; collapsed?: boolean; ontoggle: () => void; onnew?: () => void; title?: string; modeHrefs?: Partial<Record<'chat' | 'work', string>> } = $props();
 
   const b = $derived<any>({ ...app.brand, ...(app.me?.ui.brand ?? {}) });
   const show = $derived<string>(b.header_content ?? 'both');
@@ -78,7 +78,9 @@
     {#if tabs.length}
       <nav class="tabs" aria-label="Main">
         {#each tabs as t (t.id)}
-          <a href={t.href} class="tab" class:on={activeTab === t.id} aria-current={activeTab === t.id ? 'page' : undefined} data-nav={t.id}>{t.label}</a>
+          <a href={(t.id === 'chat' || t.id === 'work') && modeHrefs[t.id] ? modeHrefs[t.id] : t.href}
+             class="tab" class:on={activeTab === t.id} class:core={t.id === 'chat' || t.id === 'work'} class:exp={t.id === 'experimental'}
+             aria-current={activeTab === t.id ? 'page' : undefined} data-nav={t.id}>{t.label}</a>
         {/each}
       </nav>
     {/if}
@@ -158,9 +160,11 @@
   .sw { width: 14px; height: 14px; border-radius: 50%; border: 1px solid var(--border-strong); flex: none; }
   .sw[data-sw='system'] { box-shadow: inset -7px 0 0 #141617; }
   .tabs { display: flex; align-items: center; gap: 2px; margin-left: 12px; }
-  .tab { display: inline-flex; align-items: center; min-height: 32px; padding: 0 12px; border-radius: var(--radius-sm); color: var(--fg-2); text-decoration: none; font-size: 14px; font-weight: 500; }
+  .tab { display: inline-flex; align-items: center; min-height: 32px; padding: 0 12px; border-radius: var(--radius-sm); color: var(--fg-2); text-decoration: none; font-size: 14px; font-weight: 500; transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
+  .tab.exp { position: relative; margin-left: 10px; color: var(--fg-muted); }
+  .tab.exp::before { content: ''; position: absolute; left: -6px; top: 7px; bottom: 7px; width: 1px; background: var(--border); pointer-events: none; }
   .tab:hover { background: var(--hover); color: var(--fg); }
-  .tab.on { background: var(--selected); color: var(--fg); }
+  .tab.on { background: var(--selected); color: var(--fg); font-weight: 600; }
   .tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   /* 900px and up: the name, the tabs and the account buttons keep their width; the title takes what is left and a long name ends in an ellipsis past 260px. */
   @media (min-width: 900px) {

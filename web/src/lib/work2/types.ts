@@ -123,6 +123,8 @@ export type Message = {
 };
 
 export type Delivery = 'message' | 'queue' | 'interrupt' | 'redirect';
+export type CancelMode = 'normal' | 'graceful' | 'hard';
+export type UncancellableOp = { agent_id?: string | null; kind?: string; detail: string; ts?: number };
 export type SendResult = { message_id: string; run_id: string; delivered: 'new_run' | 'inbox' | 'queued' };
 
 export const RUN_ACTIVE = ['planning', 'planned', 'running', 'paused', 'wrapping_up', 'cancelling'] as const;
@@ -183,6 +185,9 @@ export type RunRec = {
   budget?: Record<string, number>;
   last_event_id?: number;
   error?: string;
+  cancel_mode?: CancelMode | null;
+  graceful_stop?: boolean;
+  uncancellable_ops?: UncancellableOp[];
   created_at?: number;
   started_at?: number | null;
   finished_at?: number | null;
@@ -217,7 +222,7 @@ export type FindingRec = { id: string; run_id?: string | null; claim: string; st
 export type ArtifactRec = {
   id: string;
   title: string;
-  kind: 'report' | 'document' | 'chart' | 'code' | 'data' | 'html' | 'image' | 'other' | string;
+  kind: 'report' | 'document' | 'presentation' | 'spreadsheet' | 'chart' | 'code' | 'data' | 'html' | 'image' | 'video' | 'audio' | 'pdf' | 'other' | string;
   mime?: string;
   size?: number;
   sha256?: string;
@@ -247,7 +252,7 @@ export type DecisionRec = { id: string; title: string; decision: string; rationa
 export type KnowledgeRec = { id: string; kind: 'file' | 'note' | 'url' | 'research' | string; title: string; filename?: string; mime?: string; size?: number;
   status: 'pending' | 'indexed' | 'failed' | string; error?: string; text_chars?: number; created_at?: number };
 
-export type FileEntry = { path: string; kind: 'file' | 'dir'; size?: number; mtime?: number; mime?: string };
+export type FileEntry = { path: string; kind: 'file' | 'dir'; size?: number; mtime?: number; mime?: string; origin?: 'source' | 'generated' | null };
 
 export type BrowserSession = { id: string; agent_id?: string | null; url: string; title?: string; state?: 'open' | 'closed' | string; updated_at?: number };
 

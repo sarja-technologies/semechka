@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 
 from sqlalchemy import func, select
 
-from . import deps2, events, prompts, runs
+from . import deps2, events, prompts, proto, runs
 from .contracts import ExecUnavailable, LLMEvent, ToolCtx, ToolResult, ToolSpec
 from .gate import WorkError
 from .journal import (ANSWER_EST_S, agent_closing_at, agent_keep, lead_save_keep, run_closing_at, run_keep, clock, AGENT_TERMINAL, at_run_second, end_reserve, finish_plan, lead_end_reserve, run_clock, stage, CALL_TERMINAL, RUN_TOOL_RESERVE, SAVE_CALLS, SAVE_TOOLS, SAVE_TURNS, LeaseLost, args_hash, backoff, clip,
@@ -31,7 +31,7 @@ from .tools import core
 
 log = logging.getLogger("semechka.work")
 
-CANCEL_GRACE_S = 5.0
+CANCEL_GRACE_S = 3.0
 BUSY_POLL_S = 10.0
 BUSY_WAIT_S = 900.0
 STEP_RETRIES = 3
@@ -207,12 +207,15 @@ class AgentRunner:
         self._src_seen: dict[str, set[str]] = {}         # sources a tool already announced itself (research tools do)
 
     # ---- control from the supervisor (same loop) -------------------------------------------------------------------------
-    def request_cancel(self) -> None:
+    def request_cancel(self, *, hard: bool = False) -> None:
         self.cancel_ev.set()
         if self.model_cancel is not None:
             self.model_cancel.set()
         for ev in self.call_cancels.values():
             ev.set()
+        if hard:
+            self._hard_cancel()
+            return
         try:
             asyncio.get_running_loop().call_later(CANCEL_GRACE_S, self._hard_cancel)
         except RuntimeError:
@@ -221,6 +224,14 @@ class AgentRunner:
     def _hard_cancel(self) -> None:
         if self.task is not None and not self.task.done():
             self.task.cancel()
+
+    def request_graceful_stop(self) -> None:
+        self._interrupted = True
+        if self.model_cancel is not None:
+            self.model_cancel.set()
+        for cid, ev in self.call_cancels.items():
+            if self._interruptible.get(cid):
+                ev.set()
 
     def interrupt(self) -> None:
         self._interrupted = True
@@ -239,7 +250,9 @@ class AgentRunner:
         except asyncio.CancelledError:
             if not self.sup.draining:
                 try:
-                    await in_db(write, self.st, self._cancelled_tx)
+                    fx = await in_db(write, self.st, self._cancelled_tx)
+                    if fx:
+                        await self.sup.after_run(fx)
                 except Exception:
                     pass
         except Exception as e:
@@ -273,6 +286,11 @@ class AgentRunner:
                     await self.sup.after_run(fx or {})
                     return
                 continue
+            if (snap.run.budget or {}).get("graceful_stop") and not snap.run.cancel_requested:
+                if await in_db(write, self.st, lambda s: self._park_for_children_tx(s, "graceful stop")):
+                    return
+                await self._graceful_wrap_up(snap)
+                return
             reason = self._wrap_reason or self._budget_reason(snap)
             if reason and await in_db(write, self.st, lambda s: self._park_for_children_tx(s, reason)):
                 return      # 0.22.9 (A1): waiting for live helpers, no model turn, until they end or this agent's stage starts
@@ -420,8 +438,8 @@ class AgentRunner:
         a = owned(s, self.agent_id, self.epoch)
         run = s.get(WkRun, a.run_id)
         if run.cancel_requested or a.cancel_requested or a.status == "cancelling" or self.cancel_ev.is_set():
-            self._cancel_rows(s, run, a)
-            return {"stop": True}
+            fx = self._cancel_rows(s, run, a)
+            return {"stop": True, "effects": fx}
         why = runs.still_allowed(st, s, run)
         if why:
             return {"stop": True, "effects": runs.fail_agent(st, s, run, a, error=why)}
@@ -468,21 +486,22 @@ class AgentRunner:
         """A stop was recorded since this turn began. Parking or requeueing the agent now would overwrite it."""
         return bool(run.cancel_requested or a.cancel_requested or a.status == "cancelling")
 
-    def _cancel_rows(self, s, run: WkRun, a: WkAgent) -> None:
+    def _cancel_rows(self, s, run: WkRun, a: WkAgent) -> dict:
         st, handles = self.st, []
         runs._cancel_calls(st, s, run, a, handles)
         for h in handles:
-            self.sup.background(self.sup.cancel_exec(h))
+            self.sup.background(self.sup.cancel_exec(h, run_id=run.id))
         a.status, a.finished_at, a.error, a.lease_owner = "cancelled", clock(), a.error or "Cancelled.", ""
         runs._ev(st, s, run, "agent_finished", {"agent": runs.agent_out(a)}, agent_id=a.id, task_id=a.task_id)
         t = s.get(WkTask, a.task_id) if a.task_id else None
         if t is not None and t.status not in ("succeeded", "failed", "cancelled", "skipped", "blocked"):
             t.status, t.finished_at, t.last_error = "cancelled", clock(), "Cancelled."
             runs._ev(st, s, run, "task_status", {"task": runs.task_out(st, t, run.org_id)}, task_id=t.id)
+        return runs.maybe_finish_cancelled(st, s, run)
 
-    def _cancelled_tx(self, s) -> None:
+    def _cancelled_tx(self, s) -> dict:
         a = owned(s, self.agent_id, self.epoch)
-        self._cancel_rows(s, s.get(WkRun, a.run_id), a)
+        return self._cancel_rows(s, s.get(WkRun, a.run_id), a)
 
     # ---- load ----------------------------------------------------------------------------------------------------------------
     def _load(self, s) -> Snap:
@@ -704,6 +723,13 @@ class AgentRunner:
         tc = s.get(WkToolCall, cid)
         if tc is None or tc.status != "approved":
             return "skip"
+        if (run.budget or {}).get("graceful_stop"):
+            tc.status, tc.finished_at = "cancelled", clock()
+            tc.result_summary = "Stopped gracefully before starting"
+            tc.result_enc = enc(st, run.org_id, "Graceful stop requested: no new operations are starting.")
+            runs._ev(st, s, run, "tool_result", {"tool_call_id": tc.id, "tool": tc.tool, "status": tc.status,
+                                                 "summary": tc.result_summary, "is_error": False}, agent_id=a.id, task_id=a.task_id)
+            return "skip"
         cap = int((run.budget or {}).get("tool_calls", 300))
         acap = int((a.budget or {}).get("tool_calls", cap))
         ab = dict(a.budget or {})
@@ -756,7 +782,11 @@ class AgentRunner:
                                                  "summary": tc.result_summary, "is_error": True}, agent_id=a.id, task_id=a.task_id)
             return "budget"
         tc.status, tc.started_at = "running", clock()
-        runs._ev(st, s, run, "tool_call", runs.call_event(st, tc, run.org_id), agent_id=a.id, task_id=a.task_id)
+        ev_body = runs.call_event(st, tc, run.org_id)
+        runs._ev(st, s, run, "tool_call", ev_body, agent_id=a.id, task_id=a.task_id)
+        act = _activity_payload(tc.tool, ev_body.get("args") if isinstance(ev_body.get("args"), dict) else {})
+        if act:
+            runs._ev(st, s, run, "activity", {**act, "tool_call_id": tc.id, "tool": tc.tool}, agent_id=a.id, task_id=a.task_id)
         return "ok"
 
     def _handle_tx(self, s, cid: str, handle: str) -> None:
@@ -801,6 +831,14 @@ class AgentRunner:
                 runs._ev(st, s, run, "source_added", {**x, "tool_call_id": tc.id}, agent_id=a.id, task_id=a.task_id)
         for x in tc.artifacts:
             runs._ev(st, s, run, "artifact_added", {**x, "tool_call_id": tc.id}, agent_id=a.id, task_id=a.task_id)
+        if tc.status == "succeeded" and isinstance(data, dict) and data.get("path"):
+            wact = {"write_file": "write", "edit_file": "edit", "delete_file": "delete",
+                    "create_document": "write", "create_spreadsheet": "write", "create_presentation": "write"}.get(tc.tool)
+            if wact:
+                runs._ev(st, s, run, "workspace_changed", {
+                    "action": wact, "path": data["path"], "origin": "generated",
+                    "size": data.get("bytes"), "tool_call_id": tc.id,
+                }, agent_id=a.id, task_id=a.task_id)
 
     def _park_tx(self, s) -> None:
         st = self.st
@@ -1039,7 +1077,10 @@ class AgentRunner:
         settle_tokens(s, run.id, reserved, tin, tout)
         n = a.step_n
         calls = [] if res.interrupted else res.calls
-        text = res.text
+        text = proto.strip_thinking(res.text)
+        for c in calls:
+            if isinstance(c, dict) and "rescued_clean_text" in c:
+                text = proto.strip_thinking(str(c.pop("rescued_clean_text") or ""))
         if not calls and res.finish == "length" and text.strip():
             text += "\n\n[The answer was cut at the model's length limit.]"
         rows: list[WkToolCall] = []
@@ -1361,6 +1402,146 @@ class AgentRunner:
                                       "tokens_out": tout, "tool_calls": [], **turn_speed(res), "has_reasoning": bool(res.reasoning),
                                       "reasoning_units": events.units(res.reasoning)}, agent_id=a.id, task_id=a.task_id)
         return runs.finish_agent(st, s, run, a, text=text, partial=True)
+
+    # ---- graceful stop: safe checkpoint + concise summary ---------------------------------------------------------------
+    async def _graceful_wrap_up(self, snap: Snap) -> None:
+        """Finish current work cleanly after a Graceful Stop request: subagents save a concise checkpoint; the primary
+        orchestrator produces a concise summary of completed and unfinished work and marks the run cancelled."""
+        st = self.st
+        if snap.agent.parent_agent_id is not None:
+            fx = await in_db(write, st, self._graceful_subagent_tx)
+            await self.sup.after_run(fx or {})
+            return
+
+        def gather_info(s):
+            run = s.get(WkRun, snap.run.id)
+            done_calls = [c.result_summary for c in s.execute(
+                select(WkToolCall).where(WkToolCall.run_id == run.id, WkToolCall.status == "succeeded")
+                .order_by(WkToolCall.step_n, WkToolCall.idx)).scalars() if c.result_summary]
+            done_tasks = [f"{t.title}: {t.result_summary or 'completed'}" for t in s.execute(
+                select(WkTask).where(WkTask.run_id == run.id, WkTask.key != "__lead__", WkTask.status == "succeeded")).scalars()]
+            todo_tasks = [t.title for t in s.execute(
+                select(WkTask).where(WkTask.run_id == run.id, WkTask.key != "__lead__", WkTask.status != "succeeded")).scalars()]
+            return (done_tasks + done_calls[-10:]), todo_tasks
+
+        completed, unfinished = await in_db(read, st, gather_info)
+        res = Turn()
+        reserved = 0
+        if snap.info is not None and not snap.run.cancel_requested:
+            prompt_msg = prompts.graceful_stop_wrapup(completed, unfinished)
+            msgs = build_messages(st, snap.run, snap.steps, snap.calls) + [{"role": "user", "content": prompt_msg}]
+            n = min(self._max_tokens(snap), 1024)
+            try:
+                room = await self._room_now()
+                msgs = fit(msgs, tools=None, context=min(snap.info.caps.context or 16384, max(2048, room)), max_tokens=n)
+                reserved = _size(msgs, 0) + n
+                why = await in_db(write, st, lambda s: self._reserve_tx(s, reserved, wrap=True))
+                if why is None:
+                    res = await self._bounded_stream(snap, msgs, None, n)
+                else:
+                    reserved = 0
+            except ContextOverflow:
+                reserved = 0
+        fx = await in_db(write, st, lambda s: self._graceful_lead_tx(s, snap, res, reserved, completed, unfinished))
+        await self.sup.after_run(fx or {})
+
+    def _graceful_subagent_tx(self, s) -> dict:
+        a = owned(s, self.agent_id, self.epoch)
+        run = s.get(WkRun, a.run_id)
+        if run.cancel_requested:
+            return self._cancel_rows(s, run, a)
+        last = self._last_text(s, a)
+        done = [c.result_summary for c in s.execute(select(WkToolCall).where(
+            WkToolCall.agent_id == a.id, WkToolCall.status == "succeeded")).scalars() if c.result_summary]
+        summary = last or ("; ".join(done[-6:]) if done else "Stopped gracefully before completion.")
+        return runs.finish_agent(self.st, s, run, a, text=summary, partial=True)
+
+    def _graceful_lead_tx(self, s, snap: Snap, res: Turn, reserved: int, completed: list[str], unfinished: list[str]) -> dict:
+        st = self.st
+        a = owned(s, self.agent_id, self.epoch)
+        run = s.get(WkRun, a.run_id)
+        tin, tout = self._charged(res, reserved) if reserved else (0, 0)
+        if reserved:
+            settle_tokens(s, run.id, reserved, tin, tout)
+        if run.cancel_requested:
+            self._release(a, tin, tout)
+            return self._cancel_rows(s, run, a)
+        text = proto.strip_thinking(res.text).strip() if res.error is None else ""
+        if not text:
+            parts = ["**Stopped gracefully.**"]
+            if completed:
+                parts.append("\n**Completed:**\n" + "\n".join(f"- {x}" for x in completed[:8]))
+            else:
+                last = self._last_text(s, a)
+                if last:
+                    parts.append("\n" + clip(last, 1500))
+            if unfinished:
+                parts.append("\n**Unfinished:**\n" + "\n".join(f"- {x}" for x in unfinished[:8]))
+            text = "\n".join(parts)
+        n = a.step_n
+        s.add(WkStep(agent_id=a.id, n=n, kind="assistant", content_enc=enc(st, run.org_id, text),
+                     reasoning_enc=enc(st, run.org_id, res.reasoning), tokens_in=tin, tokens_out=tout,
+                     finish_reason="graceful_stop", model_id=(snap.info.id if snap.info else "")[:32], seconds=round(res.seconds, 3)))
+        a.step_n = n + 1
+        self._release(a, tin, tout)
+        a.used_model_calls += 1 if res.text else 0
+        now = clock()
+        a.status, a.finished_at = "cancelled", now
+        a.result_enc, a.result_summary = enc(st, run.org_id, text), clip(text, 590)
+        runs._ev(st, s, run, "step", {"n": n, "text": clip(text, 20000), "finish_reason": "graceful_stop", "tokens_in": tin,
+                                      "tokens_out": tout, "tool_calls": [], **turn_speed(res), "has_reasoning": False,
+                                      "reasoning_units": 0}, agent_id=a.id, task_id=a.task_id)
+        runs._ev(st, s, run, "agent_finished", {"agent": runs.agent_out(a), "reason": "graceful_stop"}, agent_id=a.id, task_id=a.task_id)
+        return runs.finish_run(st, s, run, status="cancelled", result=text, error="Stopped gracefully.", lead=a)
+
+
+def _activity_payload(tool: str, args: dict) -> dict | None:
+    """Structured user-facing activity metadata corresponding to actual tool execution events."""
+    p = str(args.get("path") or "").strip()
+    cmd = str(args.get("command") or "").strip()
+    q = str(args.get("q") or args.get("query") or "").strip()
+    if tool in ("list_files", "search_files"):
+        return {"category": "inspect", "label": f"Inspecting {p or 'workspace files'}"}
+    if tool == "read_file":
+        return {"category": "read_file", "label": f"Reading {p or 'workspace file'}", "path": p}
+    if tool == "write_file":
+        return {"category": "edit", "label": f"Writing {p or 'file'}", "path": p}
+    if tool == "edit_file":
+        return {"category": "edit", "label": f"Editing {p or 'file'}", "path": p}
+    if tool == "delete_file":
+        return {"category": "edit", "label": f"Deleting {p or 'file'}", "path": p}
+    if tool in ("run_command", "run_python", "run_code"):
+        low = cmd.lower()
+        if any(k in low for k in ("pytest", "npm test", "pnpm test", "vitest", "playwright", "cargo test", "go test", "unittest")):
+            return {"category": "test", "label": "Running automated tests"}
+        if any(k in low for k in ("git status", "git log", "git diff", "gh ")):
+            return {"category": "git", "label": "Inspecting repository and Git state"}
+        if any(k in low for k in ("deploy", "systemctl", "/api/health", "curl ")):
+            return {"category": "deploy", "label": "Checking deployment status"}
+        return {"category": "exec", "label": "Running workspace script" if tool != "run_command" else "Running command in workspace"}
+    if tool in ("web_search", "academic_search"):
+        return {"category": "search", "label": f"Searching websites for \"{q[:60]}\"" if q else "Searching websites"}
+    if tool in ("fetch_url", "read_pdf"):
+        return {"category": "read_doc", "label": "Reading web document" if tool == "fetch_url" else "Reading PDF document"}
+    if tool == "search_knowledge":
+        return {"category": "library", "label": "Searching your library"}
+    if tool in ("record_finding", "cross_reference"):
+        return {"category": "compare", "label": "Comparing research findings"}
+    if tool == "compile_report":
+        return {"category": "report", "label": "Compiling structured report"}
+    if tool in ("publish_artifact", "create_document", "create_spreadsheet", "create_presentation"):
+        t = str(args.get("title") or "").strip()
+        return {"category": "artifact", "label": f"Generating deliverable \"{t[:50]}\"" if t else "Generating deliverable"}
+    if tool in ("generate_image", "generate_video"):
+        return {"category": "media", "label": "Generating image" if tool == "generate_image" else "Generating video"}
+    if tool in ("browser_open", "browser_goto", "browser_click", "browser_type", "browser_extract", "browser_screenshot"):
+        return {"category": "browser", "label": "Inspecting page in browser"}
+    if tool == "spawn_agent":
+        t = str(args.get("title") or "").strip()
+        return {"category": "delegate", "label": f"Starting subagent: {t[:60]}" if t else "Starting specialised subagent"}
+    if tool == "plan_revise":
+        return {"category": "plan", "label": "Structuring execution plan"}
+    return None
 
 
 def _usage_of(res: Turn) -> tuple[int, int]:

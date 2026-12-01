@@ -117,7 +117,7 @@
     <div class="mid">
       <h1>{project ? pname : projectId ? 'New conversation in a project' : 'New conversation'}</h1>
       {#if project?.brief}<div class="muted brief"><Markdown text={project.brief} /></div>{/if}
-      <WorkComposer bind:this={composer} onsend={start} knowledgeLabel={project ? `${pname} knowledge` : 'profile knowledge'} placeholder="What should the agents work on?">
+      <WorkComposer bind:this={composer} onsend={start} draftKey={projectId ? `new:${projectId}` : 'new'} knowledgeLabel={project ? `${pname} knowledge` : 'profile knowledge'} placeholder="What would you like to work on?">
         {#snippet controls()}
           <ComposerControls profile={prof} {project} {mode} {overrides} {permission} workspace={project ? pname : 'this conversation'}
             onmode={async (m) => { mode = m; }} onmodels={async (next) => { overrides = next; }} />

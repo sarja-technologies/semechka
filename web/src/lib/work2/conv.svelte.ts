@@ -5,7 +5,7 @@ import * as W from './client';
 import { apply, emptyRun, isDone, seed, type RunFold } from './fold';
 import { follow, type Conn } from './sse';
 import { loadActive, upsertConversation, w2 } from './store.svelte';
-import type { Conversation, Delivery, Message, WorkEvent } from './types';
+import type { CancelMode, Conversation, Delivery, Message, WorkEvent } from './types';
 
 export type Pending = { client_msg_id: string; text: string; kind: Delivery; state: 'sending' | 'failed'; error?: string; files: number };
 const cmid = () => (globalThis.crypto?.randomUUID?.() ?? `c${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`);
@@ -30,9 +30,13 @@ export class ConvView {
   private raf = 0;
   private epoch = 0;
 
-  /** The run a new message would go to: the followed run while it is not finished. */
+  /** The run currently followed while it has not reached a terminal state. */
   get live(): RunFold | null { const f = this.current ? this.runs[this.current] : null; return f && !isDone(f) ? f : null; }
-  get busy() { return !!this.live; }
+  /** True while an execution is actively running or waiting (excluding post-Stop cancelling teardown so composer returns control). */
+  get busy() { const f = this.live; return !!f && f.run.status !== 'cancelling'; }
+  /** True while a stop request is still draining on the backend (Stopping vs Stopped). */
+  get cancelling() { const f = this.live; return !!f && f.run.status === 'cancelling'; }
+  get cancelMode(): CancelMode | null { return (this.live?.run.cancel_mode as CancelMode | undefined) ?? null; }
 
   async open(cid: string) {
     this.close();
@@ -153,8 +157,9 @@ export class ConvView {
    *  uploaded first (they become attachments of this message). Returns false when nothing was sent. */
   async send(text: string, kind: Delivery = 'message', files: { file: File; to: 'conversation' | 'knowledge' }[] = []): Promise<boolean> {
     const cid = this.cid;
-    if (!cid || !text.trim()) return false;
-    const p: Pending = { client_msg_id: cmid(), text: text.trim(), kind: this.busy ? kind : 'message', state: 'sending', files: files.length };
+    const bodyText = text.trim() || (files.length ? `Attached: ${files.map((f) => f.file.name).join(', ')}` : '');
+    if (!cid || !bodyText) return false;
+    const p: Pending = { client_msg_id: cmid(), text: bodyText, kind: this.busy ? kind : 'message', state: 'sending', files: files.length };
     this.pending = [...this.pending, p];
     this.actionError = '';
     try {
@@ -192,7 +197,7 @@ export class ConvView {
     this.actionError = '';
     try { await fn(); return true; } catch (e) { this.actionError = W.errMsg(e); return false; }
   }
-  stop() { const r = this.current; return r ? this.act(() => W.cancelRun(r)) : Promise.resolve(false); }
+  stop(mode: CancelMode = 'normal') { const r = this.current; return r ? this.act(() => W.cancelRun(r, mode)) : Promise.resolve(false); }
   pause() { const r = this.current; return r ? this.act(() => W.pauseRun(r)) : Promise.resolve(false); }
   resume() { const r = this.current; return r ? this.act(() => W.resumeRun(r)) : Promise.resolve(false); }
   approvePlan(rid: string) { return this.act(() => W.approvePlan(rid)); }

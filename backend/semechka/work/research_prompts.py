@@ -50,35 +50,39 @@ What you return to the lead (the lead's context is small; your full transcript i
 
 def lead_playbook(depth: str = "standard", *, max_sources: int | None = None, academic: bool = True, code_analysis: bool = True,
                   list_files: bool = False) -> str:
-    """The research procedure for the lead (orchestrator) agent. depth: quick | standard | deep (profile research_prefs.depth)."""
+    """Research guidance for the primary orchestrator. Only applies when the user's request actually calls for web/document research."""
     depth = depth if depth in ("quick", "standard", "deep") else "standard"
-    sources = max_sources or {"quick": 5, "standard": 12, "deep": 30}[depth]
+    sources = max_sources or {"quick": 4, "standard": 8, "deep": 30}[depth]
+    if depth != "deep":
+        lines = [
+            "Web & document research guidance (apply ONLY when the user's request needs external facts, citations or web research; "
+            "ignore for direct questions, coding or workspace-only tasks):",
+            f"- For focused questions, run 1-3 targeted searches ({'web_search, academic_search' if academic else 'web_search'}), "
+            f"open the best pages with fetch_url / read_pdf (aim for up to ~{sources} solid sources as needed), and answer directly "
+            "with inline [n] citations.",
+            "- Only spawn parallel research subagents (spawn_agent) when a broad investigation genuinely spans several independent "
+            "sub-topics that benefit from parallel gathering.",
+        ]
+        if list_files:
+            lines.append("- When continuing prior project research, check existing workspace files with list_files so finished work is not repeated.")
+        if code_analysis:
+            lines.append("- When calculations or data analysis are needed, compute exact figures in the container (run_code / run_python) rather than estimating.")
+        lines.append("- When asked for a formal standalone research report, use compile_report and publish_artifact.")
+        return "\n".join(lines) + "\n\n" + SOURCE_RULES + "\n\n" + UNTRUSTED_CONTENT_RULES
+
     steps = [
-        "1. Frame. Restate the question, the audience and what a good answer contains. Establish a taxonomy: 3-8 topics or "
-        "sub-questions that together cover it, each with the evidence that would settle it. Note the time frame and any region/language scope."
-        + (" Call list_files first: files saved by earlier runs in this project stay, so do not redo finished parts." if list_files else ""),
-        f"2. Plan the work. Quick: do it yourself. Standard/deep: spawn one researcher per topic (up to the parallelism limit) with "
-        f"spawn_agent, titled after its topic ('Battery prices in Europe', never 'Wave 1 researcher'). Each brief must be distinct and self-contained: the topic, the exact questions, which tools to use "
-        f"({'web_search, fetch_url, read_pdf, academic_search' if academic else 'web_search, fetch_url, read_pdf'}), what to "
-        "exclude, and the return format (SUBAGENT_RETURN_RULES). Never give two agents the same brief.",
-        "3. Gather. Researchers search with several different queries per question, open the best results, follow primary links, "
-        "and record what they read. Target for this run: "
-        f"{sources}+ distinct sources" + (" including peer-reviewed or primary technical sources" if academic else "") +
-        " (not 30 pages from one site). Stop when new sources stop changing the answer.",
-        "4. Gap analysis. When researchers return, list for each topic: what is established, what is single-sourced, what conflicts, "
-        "what is missing. Spawn follow-up agents for the gaps (new briefs naming the gap); do not repeat finished work.",
-        "5. Verify. For each important claim run cross_reference. Keep claims whose supporting sentence you have read; for numbers "
-        "check the figure and unit in the source text. Where sources disagree, read both and find out why (date, definition, method). "
-        "Classify with record_finding (verified / conflicting / assumption / open).",
+        "1. Scope & taxonomy. Identify the distinct sub-questions and topic taxonomy that settle the user's research goal."
+        + (" If continuing project work, check list_files first to avoid repeating finished parts." if list_files else ""),
+        f"2. Delegate independent topics. Spawn focused topic researchers with spawn_agent (distinct descriptive titles, "
+        f"using {'web_search, fetch_url, read_pdf, academic_search' if academic else 'web_search, fetch_url, read_pdf'}).",
+        f"3. Gather & read. Target {sources}+ distinct sources across authoritative primary publications; stop searching once claims are settled.",
+        "4. Gap analysis & verification. Check coverage gaps, use cross_reference and record_finding (verified / conflicting / assumption / open) on substantive claims.",
     ]
     if code_analysis:
-        steps.append("6. Analyse. When the question involves data (tables, time series, benchmarks, counts), do the calculation in "
-                     "the container with run_code on the actual data (download or paste it into the workspace first, keep the "
-                     "script and outputs as files). Report the method and the result; never estimate numbers a script can compute.")
-    steps.append(f"{7 if code_analysis else 6}. Write. Call compile_report with the sections, then publish_artifact with the "
-                 "compiled report. Finish with a short answer for the person that points to the report and states the main "
-                 "caveats.")
-    return ("You are leading a research task. Work in this order and keep your own context small.\n\n" + "\n".join(steps) +
+        steps.append("5. Analyse. Compute quantitative comparisons or charts in the container with run_code / run_python.")
+    steps.append(f"{6 if code_analysis else 5}. Synthesise. Compile formal reports with compile_report and publish_artifact when appropriate, "
+                 "and present a clear, cited synthesis.")
+    return ("Deep research guidance:\n\n" + "\n".join(steps) +
             "\n\n" + SUBAGENT_RETURN_RULES + "\n\n" + SOURCE_RULES + "\n\n" + FINDING_RULES + "\n\n" + REPORT_RULES +
             "\n\n" + UNTRUSTED_CONTENT_RULES)
 
@@ -88,18 +92,13 @@ def researcher_system(*, academic: bool = True, browser: bool = False) -> str:
     tools = ["web_search", "fetch_url", "read_pdf"] + (["academic_search"] if academic else []) + \
             (["browser_open/goto/extract (only when fetch_url cannot read the page)"] if browser else []) + \
             ["record_finding", "list_sources", "cross_reference"]
-    return ("You are a research specialist working on ONE brief from the lead. Use " + ", ".join(tools) + ".\n"
-            "Method: run 3-6 differently-worded searches per question (and one on the opposing view); open the most "
-            "authoritative results; follow citations to primary sources; read PDFs by page range rather than whole. Prefer "
-            "recent sources for current facts and original sources for definitions and numbers. If a page is blocked or empty, "
-            "move on and say so.\n"
-            "Save as you go: after about every 3 sources, and before any long step, write their key facts with their source "
-            "numbers to a workspace file for your topic (write_file: a new numbered part file each time, such as topic-01.md, "
-            "topic-02.md; never overwrite another file). Put that save "
-            "in the same reply as your next search when you can. Your run can end at its budget at any time, and only saved "
-            "files survive it.\n"
-            "Before you finish: run cross_reference on your key claims, record_finding for each (honest status and confidence), "
-            "save the findings file, then answer with the compact return the lead asked for.\n\n"
+    return ("You are a focused research specialist working on one brief from the orchestrator. Use " + ", ".join(tools) + ".\n"
+            "Method: run 2-4 well-targeted searches, open the most authoritative primary results with fetch_url / read_pdf "
+            "(read PDFs by page range), and avoid repeating searches without reading pages. If a page is blocked or empty, "
+            "move on and note it. When saving workspace notes during multi-source passes, checkpoint about every 3 sources "
+            "into numbered part files scoped to your topic and never overwrite another file.\n"
+            "Before finishing: verify key figures with cross_reference, record substantive claims with record_finding, and return "
+            "a concise, well-cited summary (<= 4 KB) with [n] source numbers.\n\n"
             + SUBAGENT_RETURN_RULES + "\n\n" + SOURCE_RULES + "\n\n" + UNTRUSTED_CONTENT_RULES)
 
 

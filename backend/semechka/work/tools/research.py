@@ -65,12 +65,37 @@ def _err(code: str, message: str, **data: Any) -> ToolResult:
 
 
 def _safe(tool: str):
-    """Turn every failure into a ToolResult with a safe message (no URLs with credentials, no stack traces)."""
+    """Turn every failure into a ToolResult with a safe message (no URLs with credentials, no stack traces),
+    and race execution against `ctx.cancel` so active research/browser calls cancel promptly."""
     def deco(fn: Callable[[ToolCtx, dict], Awaitable[ToolResult]]):
         @functools.wraps(fn)
         async def wrapper(ctx: ToolCtx, args: dict) -> ToolResult:
             try:
-                return await fn(ctx, args or {})
+                if ctx.cancel is not None and ctx.cancel.is_set():
+                    return _err("cancelled", f"{tool} was cancelled.")
+                if ctx.cancel is None:
+                    return await fn(ctx, args or {})
+                task = asyncio.ensure_future(fn(ctx, args or {}))
+                cw = asyncio.ensure_future(ctx.cancel.wait())
+                try:
+                    done, _ = await asyncio.wait({task, cw}, return_when=asyncio.FIRST_COMPLETED)
+                    if task not in done:
+                        in_flight = bool(ctx.extra.get("_remote_in_flight"))
+                        task.cancel()
+                        try:
+                            await task
+                        except BaseException:
+                            pass
+                        if in_flight and ctx.run_id:
+                            from .. import runs
+                            await _db(ctx, lambda s: runs.record_uncancellable(
+                                ctx.st, s, ctx.run_id, tool,
+                                "Client request aborted; stateless remote HTTP fetch/search has no host-side cancel endpoint"),
+                                write=True)
+                        return _err("cancelled", f"{tool} was cancelled.")
+                    return task.result()
+                finally:
+                    cw.cancel()
             except UrlRefused as e:
                 return _err(e.code, e.message)
             except ToolFail as e:
@@ -78,6 +103,15 @@ def _safe(tool: str):
             except ExecUnavailable as e:
                 return _err("unavailable", str(e) or "The execution host is not available.")
             except asyncio.CancelledError:
+                if ctx.extra.get("_remote_in_flight") and ctx.run_id:
+                    try:
+                        from .. import runs
+                        await _db(ctx, lambda s: runs.record_uncancellable(
+                            ctx.st, s, ctx.run_id, tool,
+                            "Aborted immediately; stateless remote HTTP request may complete on workhost before socket close"),
+                            write=True)
+                    except Exception:
+                        pass
                 raise
             except Exception as e:  # noqa: BLE001 - the model gets a safe message, the log gets the detail
                 log.warning("research tool %s failed: %s: %s", tool, type(e).__name__, str(e)[:200])
@@ -187,7 +221,11 @@ async def _get_page(ctx: ToolCtx, url: str, *, render: bool = False, via_robots:
             raise ToolFail("robots_disallowed", "The site's robots.txt does not allow automated access to this page. "
                            "Use another source.")
     await W.LIMITER.acquire(host, min_interval=max(delay, ACADEMIC_MIN_INTERVAL.get(host, 0.0)))
-    res = await client.fetch(nurl, max_bytes=MAX_FETCH_BYTES, render=bool(render))
+    ctx.extra["_remote_in_flight"] = True
+    try:
+        res = await client.fetch(nurl, max_bytes=MAX_FETCH_BYTES, render=bool(render))
+    finally:
+        ctx.extra.pop("_remote_in_flight", None)
     status = int(res.get("status") or 0)
     if status >= 400 or status == 0:
         raise ToolFail(f"http_{status}" if status else "no_response",
@@ -259,6 +297,7 @@ def _page_markers(text: str) -> str:
 # ---------------------------------------------------------------------------------------------------------------------------
 
 SEARCH_STREAK_NUDGE = 3
+SEARCH_STREAK_LIMIT = 5
 _READS = {"fetch_url", "read_pdf", "browser_extract", "browser_open", "browser_goto"}
 
 
@@ -291,11 +330,20 @@ async def _web_search(ctx: ToolCtx, a: dict) -> ToolResult:
     def lookup(s):
         return S.cache_get(ctx.st, s, run_id=ctx.run_id, profile_id=ctx.profile_id, tool="search", args=args)
 
+    streak = await _db(ctx, lambda s: _search_streak(s, ctx.agent_id))
+    if streak >= SEARCH_STREAK_LIMIT:
+        raise ToolFail("read_sources_first",
+                       f"You have already run {streak - 1} searches in a row without reading any page. Open the best URLs "
+                       "from your previous search results with fetch_url or read_pdf before running more searches.")
     res = await _db(ctx, lookup)
     if res is None:
         client = _research(ctx)
         await W.LIMITER.acquire("search")
-        res = await client.search(q, categories=cat, time_range=recency, page=page_no)
+        ctx.extra["_remote_in_flight"] = True
+        try:
+            res = await client.search(q, categories=cat, time_range=recency, page=page_no)
+        finally:
+            ctx.extra.pop("_remote_in_flight", None)
         res = {"results": list(res.get("results") or [])[:50], "engines_failed": list(res.get("engines_failed") or [])[:20]}
         await _db(ctx, lambda s: S.cache_put(ctx.st, s, run_id=ctx.run_id, profile_id=ctx.profile_id, tool="search",
                                              args=args, value=res), write=True)

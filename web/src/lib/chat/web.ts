@@ -19,21 +19,44 @@ export function activityText(a: { state: string; query?: string; count?: number 
   return '';
 }
 
-const CITE = /\[(\d{1,3})\]/g;
-export const HAS_CITE = /\[\d{1,3}\]/;
+// Matches [1], [1, 2], [1, 3-5], [2–4] (up to 3-digit source numbers; 4-digit years like [2026] are ignored).
+const CITE = /\[(\d{1,3}(?:\s*(?:[,;]|[-–])\s*\d{1,3})*)\]/g;
+export const HAS_CITE = /\[\d{1,3}(?:\s*(?:[,;]|[-–])\s*\d{1,3})*\]/;
 
-/** Splits text around [n] markers whose source n exists: strings stay as they are, numbers become links.
+function expandCiteSpec(spec: string, have: Set<number>): number[] | null {
+  const nums: number[] = [];
+  for (const part of spec.split(/\s*[,;]\s*/)) {
+    const m = /^(\d{1,3})\s*[-–]\s*(\d{1,3})$/.exec(part);
+    if (m) {
+      const a = Number(m[1]), b = Number(m[2]);
+      if (b < a || b - a > 12) return null;
+      for (let k = a; k <= b; k++) {
+        if (!have.has(k)) return null;
+        if (!nums.includes(k)) nums.push(k);
+      }
+    } else if (/^\d{1,3}$/.test(part)) {
+      const n = Number(part);
+      if (!have.has(n)) return null;
+      if (!nums.includes(n)) nums.push(n);
+    } else {
+      return null;
+    }
+  }
+  return nums.length ? nums : null;
+}
+
+/** Splits text around [n], [a, b] and [a-b] markers whose source numbers exist: strings stay as they are, numbers become links.
  *  Returns null when nothing would change. */
 export function citeParts(text: string, have: Set<number>): (string | number)[] | null {
   if (!have.size || !HAS_CITE.test(text)) return null;
   const out: (string | number)[] = [];
   let last = 0;
   for (const m of text.matchAll(CITE)) {
-    const n = Number(m[1]);
-    if (!have.has(n)) continue;
+    const nums = expandCiteSpec(m[1], have);
+    if (!nums) continue;
     const at = m.index ?? 0;
     if (at > last) out.push(text.slice(last, at));
-    out.push(n);
+    for (const n of nums) out.push(n);
     last = at + m[0].length;
   }
   if (last === 0) return null;

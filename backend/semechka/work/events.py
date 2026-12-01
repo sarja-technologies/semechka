@@ -41,7 +41,7 @@ CACHE_TTL_S = 0.5
 TYPES = frozenset({
     "run_status", "plan_updated", "task_status", "agent_started", "agent_status", "agent_finished", "step", "tool_call",
     "tool_result", "approval_request", "approval_resolved", "inbox_delivered", "budget", "source_added", "artifact_added",
-    "browser_update", "notice", "message",
+    "browser_update", "notice", "message", "activity", "workspace_changed", "answer_section",
 })
 
 
@@ -173,16 +173,19 @@ class Live:
 class Sub:
     """One SSE stream. Lives on the loop that serves the request; producers on any thread reach it via call_soon_threadsafe."""
 
-    def __init__(self, run_id: str, focus: set[str]):
+    def __init__(self, run_id: str, focus: set[str], *, include_reasoning: bool = True):
         self.loop = asyncio.get_running_loop()
         self.run_id = run_id
         self.focus = set(focus)
+        self.include_reasoning = include_reasoning
         self.frames: deque[dict] = deque()
         self.dropped = 0
         self.wake = asyncio.Event()
         self.closed = False
 
-    def wants(self, agent_id: str) -> bool:
+    def wants(self, agent_id: str, kind: str = "") -> bool:
+        if kind == "reasoning" and not self.include_reasoning:
+            return False
         return agent_id in self.focus or ALL in self.focus
 
     def _threadsafe(self, fn, *a) -> None:
@@ -236,24 +239,26 @@ class EventHub:
         self.stats = {"published": 0, "deltas_in": 0, "frames_out": 0}
 
     # -- subscriptions --
-    def subscribe(self, run_id: str, focus: set[str] | None = None) -> Sub:
-        sub = Sub(run_id, focus or set())
+    def subscribe(self, run_id: str, focus: set[str] | None = None, *, include_reasoning: bool = True) -> Sub:
+        sub = Sub(run_id, focus or set(), include_reasoning=include_reasoning)
         with self._lock:
             self._subs.setdefault(run_id, set()).add(sub)
             # the turns in progress, from their first word. Under the same lock: every later delta follows these frames, and
             # one that is still buffered names its offset, so text that is already in them is not shown twice.
             for (rid, aid), lv in self._live.items():
                 if rid == run_id and sub.wants(aid):
-                    sub.frames.extend(self._snapshot(rid, aid, lv))
+                    sub.frames.extend(self._snapshot(rid, aid, lv, include_reasoning=include_reasoning))
             if sub.frames:
                 sub.wake.set()
         return sub
 
     @staticmethod
-    def _snapshot(run_id: str, agent_id: str, lv: Live) -> list[dict]:
+    def _snapshot(run_id: str, agent_id: str, lv: Live, *, include_reasoning: bool = True) -> list[dict]:
         base = {"type": "delta", "run_id": run_id, "agent_id": agent_id, "ts": time.time()}
         out = [{**base, "kind": "begin", "text": lv.status}]
         for kind in LIVE_PARTS:
+            if kind == "reasoning" and not include_reasoning:
+                continue
             if kind == "args" and lv.index >= 0:
                 out.append({**base, "kind": kind, "text": "".join(lv.parts[kind]), "offset": 0, "tool": lv.tool, "index": lv.index})
             elif kind != "args" and lv.parts[kind]:
@@ -263,7 +268,7 @@ class EventHub:
     # -- the model call in progress --
     def _tell(self, run_id: str, agent_id: str, kind: str, text: str) -> None:
         with self._lock:
-            subs = [sb for sb in self._subs.get(run_id, ()) if sb.wants(agent_id)]
+            subs = [sb for sb in self._subs.get(run_id, ()) if sb.wants(agent_id, kind)]
         fr = {"type": "delta", "run_id": run_id, "agent_id": agent_id, "kind": kind, "text": text, "ts": time.time()}
         for sb in subs:
             sb.push(fr)
@@ -369,7 +374,7 @@ class EventHub:
             if lv is not None:
                 extra["offset"] = lv.add(kind, text)
             subs = self._subs.get(run_id)
-            if not subs or not any(sb.wants(agent_id) for sb in subs):
+            if not subs or not any(sb.wants(agent_id, kind) for sb in subs):
                 return  # nobody watches this agent: a page opened later gets the turn so far, then the saved step
             self.stats["deltas_in"] += 1
             buf = self._buf.setdefault(key, [])
@@ -411,7 +416,7 @@ class EventHub:
             if not buf:
                 self._buf.pop(key, None)
             self._last[key] = time.monotonic()
-            subs = [sb for sb in self._subs.get(key[0], ()) if sb.wants(key[1])]
+            subs = [sb for sb in self._subs.get(key[0], ()) if sb.wants(key[1], kind)]
             more = key in self._buf and key not in self._timers
             if more:
                 self._timers.add(key)
@@ -429,15 +434,16 @@ class EventHub:
         key = (run_id, agent_id)
         with self._lock:
             buf = self._buf.pop(key, None)
-            subs = [sb for sb in self._subs.get(run_id, ()) if sb.wants(agent_id)] if buf else []
+            all_subs = list(self._subs.get(run_id, ())) if buf else []
             if buf:
                 self._last[key] = time.monotonic()
         for kind, text, tcid, extra in buf or []:
             fr = {"type": "delta", "run_id": run_id, "agent_id": agent_id, "kind": kind, "text": text, "ts": time.time(), **extra}
             if tcid:
                 fr["tool_call_id"] = tcid
-            for sb in subs:
-                sb.push(fr)
+            for sb in all_subs:
+                if sb.wants(agent_id, kind):
+                    sb.push(fr)
 
 
 def hub(st) -> EventHub:
@@ -463,11 +469,11 @@ def _read(st, run_id: str, org_id: str, after: int) -> tuple[list[dict], str]:
 
 
 async def sse(st, *, run_id: str, org_id: str, since_id: int, focus: set[str],
-              is_disconnected: Callable[[], Awaitable[bool]]) -> AsyncIterator[str]:
+              is_disconnected: Callable[[], Awaitable[bool]], include_reasoning: bool = False) -> AsyncIterator[str]:
     """The run's event stream: durable events after `since_id` (then live), deltas of focused agents, 15 s ping, ends when
     the run is terminal and everything was sent."""
     h = hub(st)
-    sub = h.subscribe(run_id, focus)
+    sub = h.subscribe(run_id, focus, include_reasoning=include_reasoning)
     try:
         yield "retry: 2000\n\n"
         pos, last_send = since_id, time.monotonic()

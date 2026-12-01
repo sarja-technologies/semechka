@@ -185,9 +185,177 @@ def json_protocol_prompt(tools: list[dict]) -> str:
 
 
 def _strip_noise(text: str) -> str:
-    s = re.sub(r"<think>.*?</think>", "", text or "", flags=re.DOTALL)
-    s = re.sub(r"^.*?</think>", "", s, flags=re.DOTALL) if "</think>" in s else s  # an unclosed opening tag before the answer
-    return s.strip()
+    return strip_thinking(text).strip()
+
+
+_THINK_PAIRS: tuple[tuple[str, str], ...] = (
+    ("<think>", "</think>"),
+    ("<thinking>", "</thinking>"),
+    ("<seed:think>", "</seed:think>"),
+    ("<|thought|>", "</|thought|>"),
+)
+_MAX_TAG = max(max(len(o), len(c)) for o, c in _THINK_PAIRS)
+
+
+def strip_thinking(text: str) -> str:
+    """Remove private chain-of-thought blocks (<think>...</think>, unclosed <think>..., or leading ... </think>) from text."""
+    s = text or ""
+    for op, cl in _THINK_PAIRS:
+        s = re.sub(re.escape(op) + r".*?" + re.escape(cl), "", s, flags=re.DOTALL | re.IGNORECASE)
+        low = s.lower()
+        cl_pos, op_pos = low.find(cl.lower()), low.find(op.lower())
+        if cl_pos >= 0 and (op_pos < 0 or cl_pos < op_pos):
+            s = re.sub(r"^.*?" + re.escape(cl), "", s, count=1, flags=re.DOTALL | re.IGNORECASE)
+        if op.lower() in s.lower():
+            s = re.sub(re.escape(op) + r".*$", "", s, flags=re.DOTALL | re.IGNORECASE)
+    return s
+
+
+class ThinkSplitter:
+    """Stateful streaming splitter separating inline <think>...</think> blocks from user-facing text deltas."""
+    __slots__ = ("_buf", "_close")
+
+    def __init__(self) -> None:
+        self._buf = ""
+        self._close = ""
+
+    def feed(self, chunk: str) -> tuple[str, str]:
+        """Consume `chunk` and return (visible_text, reasoning_text)."""
+        if not chunk:
+            return "", ""
+        self._buf += chunk
+        vis: list[str] = []
+        rsn: list[str] = []
+        while self._buf:
+            low = self._buf.lower()
+            if self._close:
+                idx = low.find(self._close)
+                if idx >= 0:
+                    rsn.append(self._buf[:idx])
+                    self._buf = self._buf[idx + len(self._close):]
+                    self._close = ""
+                    continue
+                keep = self._partial_suffix(low, (self._close,))
+                cut = len(self._buf) - keep
+                if cut > 0:
+                    rsn.append(self._buf[:cut])
+                    self._buf = self._buf[cut:]
+                break
+            hit_pos = -1
+            hit_op = hit_cl = ""
+            for op, cl in _THINK_PAIRS:
+                p = low.find(op)
+                if p >= 0 and (hit_pos < 0 or p < hit_pos):
+                    hit_pos, hit_op, hit_cl = p, op, cl
+            if hit_pos >= 0:
+                if hit_pos > 0:
+                    vis.append(self._buf[:hit_pos])
+                self._buf = self._buf[hit_pos + len(hit_op):]
+                self._close = hit_cl
+                continue
+            # Also handle unprefixed leading reasoning closed by </think>
+            orphan_pos = -1
+            orphan_cl = ""
+            for _op, cl in _THINK_PAIRS:
+                p = low.find(cl)
+                if p >= 0 and (orphan_pos < 0 or p < orphan_pos):
+                    orphan_pos, orphan_cl = p, cl
+            if orphan_pos >= 0 and not vis:
+                rsn.append(self._buf[:orphan_pos])
+                self._buf = self._buf[orphan_pos + len(orphan_cl):]
+                continue
+            keep = self._partial_suffix(low, tuple(op for op, _ in _THINK_PAIRS))
+            cut = len(self._buf) - keep
+            if cut > 0:
+                vis.append(self._buf[:cut])
+                self._buf = self._buf[cut:]
+            break
+        return "".join(vis), "".join(rsn)
+
+    def finish(self) -> tuple[str, str]:
+        rem, in_think = self._buf, bool(self._close)
+        self._buf = ""
+        self._close = ""
+        if not rem:
+            return "", ""
+        return ("", rem) if in_think else (rem, "")
+
+    @staticmethod
+    def _partial_suffix(low: str, tags: tuple[str, ...]) -> int:
+        best = 0
+        limit = min(len(low), _MAX_TAG - 1)
+        for k in range(1, limit + 1):
+            tail = low[-k:]
+            if any(t.startswith(tail) for t in tags):
+                best = k
+        return best
+
+
+def rescue_tool_calls(text: str, index: dict[str, dict]) -> tuple[list[dict], str]:
+    """Rescue structured tool calls emitted as <tool_call>{...}</tool_call> or standalone JSON in `text` when a native-tool
+    model writes raw tool JSON instead of structured `tool_calls`. Returns (calls, cleaned_text)."""
+    if not text or not index:
+        return [], text
+    s = strip_thinking(text)
+    calls: list[dict] = []
+    # 1. Explicit <tool_call>...</tool_call> tags (Qwen / Hermes / Mistral convention)
+    tag_re = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL | re.IGNORECASE)
+    matches = list(tag_re.finditer(s))
+    if matches:
+        cleaned = s
+        for i, m in enumerate(matches[:16]):
+            try:
+                obj = json.loads(m.group(1))
+            except ValueError:
+                fixed = _close_open_brackets(m.group(1).strip())
+                try:
+                    obj = json.loads(fixed) if fixed else None
+                except ValueError:
+                    obj = None
+            if not isinstance(obj, dict):
+                continue
+            name = obj.get("name") or obj.get("tool")
+            raw_args = obj.get("arguments", obj.get("args", obj.get("parameters", {})))
+            args, why = check_call(index, name, raw_args)
+            if not why and isinstance(name, str) and args is not None:
+                calls.append({"id": f"rescued_{i}", "name": name, "arguments": json.dumps(args, ensure_ascii=False)})
+        if calls:
+            cleaned = tag_re.sub("", cleaned).strip()
+            return calls, cleaned
+
+    # 2. Whole-message (or trailing fenced) JSON tool call object
+    stripped = s.strip()
+    fenced = re.fullmatch(r"(.*?)(?:```(?:json)?\s*(\{.*\})\s*```)\s*", stripped, flags=re.DOTALL)
+    cand = fenced.group(2).strip() if fenced else (stripped if stripped.startswith("{") else "")
+    prefix = fenced.group(1).strip() if fenced else ""
+    if cand:
+        try:
+            obj = json.loads(cand)
+        except ValueError:
+            fixed = _close_open_brackets(cand)
+            try:
+                obj = json.loads(fixed) if fixed else None
+            except ValueError:
+                obj = None
+        if isinstance(obj, dict):
+            raw_list = obj.get("tool_calls") if isinstance(obj.get("tool_calls"), list) else [obj]
+            parsed: list[dict] = []
+            ok_all = bool(raw_list)
+            for i, item in enumerate(raw_list[:16]):
+                if not isinstance(item, dict):
+                    ok_all = False
+                    break
+                fn = item.get("function") if isinstance(item.get("function"), dict) else item
+                name = fn.get("name") or fn.get("tool")
+                raw_args = fn.get("arguments", fn.get("args", fn.get("parameters", {})))
+                args, why = check_call(index, name, raw_args)
+                if why or not isinstance(name, str) or args is None:
+                    ok_all = False
+                    break
+                parsed.append({"id": f"rescued_{i}", "name": name, "arguments": json.dumps(args, ensure_ascii=False)})
+            if ok_all and parsed:
+                return parsed, prefix
+    return [], s
 
 
 def _close_open_brackets(s: str) -> str | None:

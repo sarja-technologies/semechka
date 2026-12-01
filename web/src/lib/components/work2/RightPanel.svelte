@@ -1,17 +1,22 @@
 <script lang="ts">
-  // The panel beside a Work conversation: one list (Agents, Artifacts, Files, Terminal, Browser, Sources) and one full view at a
-  // time, with a single Back. Drag its left edge (or use the arrow keys on it) to resize; the width and open state are remembered
-  // per person in this browser. Below 900 px it is a full-screen sheet. Closing it only hides it.
+  // Resizable, collapsible Work sidebar with three switchable primary views:
+  // 1. Artifacts (all generated deliverables with direct preview, open and download)
+  // 2. Files (genuine workspace file explorer with search, icons, sizes, upload, file/ZIP download, context menus, provenance)
+  // 3. Agents (primary orchestrator + subagents with task, model, live activity, duration, status and stop controls)
+  // Contextual views (Sources, Terminal, Browser) open from citations or command links with a clean Back button.
   import { onMount, tick, untrack } from 'svelte';
   import Icon from '$lib/components/Icon.svelte';
-  import SidebarList from './SidebarList.svelte';
   import FilesPanel from './FilesPanel.svelte';
   import TerminalPanel from './TerminalPanel.svelte';
   import BrowserPanel from './BrowserPanel.svelte';
   import ArtifactsPanel from './ArtifactsPanel.svelte';
+  import AgentsPanel from './AgentsPanel.svelte';
   import SourcesPanel from './SourcesPanel.svelte';
-  import { PANEL_MAX, PANEL_MIN, VIEW_TITLE, backOne, clampWidth, closePanel, panel, resetView, savePanel } from '$lib/work2/panel.svelte';
-  import type { RunFold } from '$lib/work2/fold';
+  import {
+    PANEL_MAX, PANEL_MIN, PRIMARY_TABS, VIEW_TITLE, backOne, clampWidth, closePanel, isPrimaryTab,
+    panel, resetView, savePanel, selectPrimaryTab, showTab, type PrimaryTab
+  } from '$lib/work2/panel.svelte';
+  import { activeAgents, type RunFold } from '$lib/work2/fold';
   import type { ConvView } from '$lib/work2/conv.svelte';
   import type { WsOwner } from '$lib/work2/client';
   import type { ArtifactRec, SourceRec } from '$lib/work2/types';
@@ -19,22 +24,17 @@
   let { view, f, runs, owner, ownerLabel, projectId, now, filesKey = 0 }:
     { view: ConvView; f: RunFold | null; runs: RunFold[]; owner: WsOwner; ownerLabel: string; projectId: string | null; now: number; filesKey?: number } = $props();
 
-  // every artifact of the chat, newest first: the list and any opened artifact always find it
   const artifacts = $derived.by<ArtifactRec[]>(() => {
     const seen = new Set<string>(), out: ArtifactRec[] = [];
     for (const r of runs) for (const a of r.artifacts) if (!seen.has(a.id)) { seen.add(a.id); out.push(a); }
     return out.reverse();
   });
-  // the Artifacts view can be limited to one run (an answer's Files link). A limit counts only while that run is one of this
-  // chat's runs: a limit left from another chat is ignored, so it can never hide this chat's artifacts
   const limitRun = $derived(panel.artifactRun && runs.some((r) => r.run.id === panel.artifactRun) ? panel.artifactRun : null);
   const shownArtifacts = $derived.by<ArtifactRec[]>(() => {
     const r = limitRun ? runs.find((x) => x.run.id === limitRun) : undefined;
     return r ? r.artifacts.slice().reverse() : artifacts;
   });
-  // the chat's run whose agent chat is open in the main column (the same run and agent WorkConversation shows)
   const chatRun = $derived<RunFold | null>(panel.agent ? ((panel.run ? view.runs[panel.run] : view.current ? view.runs[view.current] : undefined) ?? null) : null);
-  // the sources of the run in view; a finished run that was not replayed falls back to its answer's citations
   const sources = $derived.by<SourceRec[]>(() => {
     if (!f) return [];
     if (f.sources.length) return f.sources;
@@ -42,42 +42,43 @@
     return (msg?.citations ?? []).filter((c) => c.url).map((c) => ({ id: c.source_id ?? `c${c.n}`, n: c.n, url: c.url!, title: c.title }));
   });
 
-  // the list shows what the runs did, so a finished run's events are loaded once, when the panel is open
   $effect(() => {
     const run = f;
     if (run && panel.open && !run.lastId && run.run.status) untrack(() => view.replay(run.run.id));
   });
 
-  // a freshly opened panel shows its list, unless a link (a citation, a file, "N agents") chose a view on purpose
-  if (!panel.fromLink) resetView();
+  const defaultTab = (): PrimaryTab => (artifacts.length > 0 ? 'artifacts' : f && f.order.length > 1 ? 'agents' : 'files');
+  if (!panel.fromLink) resetView(defaultTab());
   panel.fromLink = false;
-  // a chat switch leaves no item of the previous chat open
+
   const ownerKey = $derived(JSON.stringify(owner));
   let seenOwner = untrack(() => ownerKey);
   $effect(() => {
     const k = ownerKey;
-    if (k !== seenOwner) { seenOwner = k; memo.clear(); untrack(resetView); }
+    if (k !== seenOwner) {
+      seenOwner = k;
+      memo.clear();
+      panel.userPickedTab = false;
+      untrack(() => resetView(defaultTab()));
+    }
   });
 
-  // ---- the one scrolling box, and where each view left it ------------------------------------------------------------------
-  const full = $derived(panel.tab && panel.tab !== 'agents' ? panel.tab : null);
-  const item = $derived(full === 'files' ? panel.file : full === 'artifacts' ? panel.artifact : null);
-  const viewKey = $derived(full ? `${full}|${item ?? ''}` : 'list');
-  const title = $derived(full ? VIEW_TITLE[full] : '');
+  const activeTab = $derived(panel.tab ?? panel.primary);
+  const contextual = $derived(!isPrimaryTab(activeTab));
+  const item = $derived(activeTab === 'files' ? panel.file : activeTab === 'artifacts' ? panel.artifact : null);
+  const showBack = $derived(contextual || !!item);
+  const viewKey = $derived(`${activeTab}|${item ?? ''}`);
+  const subTitle = $derived(contextual ? VIEW_TITLE[activeTab] : '');
+
+  const hasBrowser = $derived(runs.some((r) => Object.keys(r.browser).length > 0));
+  const agentCount = $derived(f?.order.length ?? 0);
+  const runningAgentCount = $derived(f ? activeAgents(f).length : 0);
+
   let body: HTMLDivElement | undefined = $state();
   const memo = new Map<string, number>();
-  // a view is restored at the position it was left at; the Agents section is brought into view
   function restore(el: HTMLElement, k: string) {
-    void tick().then(() => {
-      const agents = k === 'list' && panel.tab === 'agents' ? el.querySelector<HTMLElement>('[data-section="agents"]') : null;
-      el.scrollTop = agents ? agents.offsetTop : (memo.get(k) ?? 0);
-    });
+    void tick().then(() => { el.scrollTop = memo.get(k) ?? 0; });
   }
-  $effect(() => {
-    if (panel.tab !== 'agents') return;
-    untrack(() => { void tick().then(() => { const a = body?.querySelector<HTMLElement>('[data-section="agents"]'); if (body && a) body.scrollTop = a.offsetTop; }); });
-  });
-  // Back returns the focus to the row the view was opened from
   function focusRow(row: string | null) {
     const el = row ? [...(body?.querySelectorAll<HTMLElement>('[data-row]') ?? [])].find((x) => x.dataset.row === row) : undefined;
     (el ?? body?.querySelector<HTMLElement>('button'))?.focus();
@@ -89,7 +90,7 @@
   }
 
   // ---- resize --------------------------------------------------------------------------------------------------------------
-  const maxNow = () => Math.max(PANEL_MIN, Math.min(PANEL_MAX, (typeof innerWidth === 'number' ? innerWidth : 1440) - 580));
+  const maxNow = () => Math.max(PANEL_MIN, Math.min(PANEL_MAX, (typeof innerWidth === 'number' ? innerWidth : 1440) - 520));
   function setW(w: number) { panel.width = Math.min(clampWidth(w), maxNow()); }
   function startResize(e: PointerEvent) {
     const el = e.currentTarget as HTMLElement; el.setPointerCapture(e.pointerId);
@@ -104,8 +105,7 @@
     else if (e.key === 'Home') setW(PANEL_MAX); else if (e.key === 'End') setW(PANEL_MIN); else return;
     e.preventDefault(); savePanel();
   }
-  // below 900 px the panel covers the page: it takes the focus when it opens, so Escape and Tab work in it, and gives it back
-  // when it closes (unless something else has the focus by then)
+
   let aside: HTMLElement | undefined = $state(), toChat: HTMLButtonElement | undefined = $state();
   onMount(() => {
     if (!matchMedia('(max-width: 899px)').matches) return;
@@ -120,27 +120,68 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<aside class="rp" bind:this={aside} style:--pw="{panel.width}px" aria-label="Work details" data-testid="right-panel" onkeydown={key}>
+<aside class="rp" bind:this={aside} style:--pw="{panel.width}px" aria-label="Work sidebar" data-testid="right-panel" onkeydown={key}>
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div class="grip" role="separator" aria-orientation="vertical" aria-label="Resize the panel" aria-valuemin={PANEL_MIN} aria-valuemax={PANEL_MAX} aria-valuenow={panel.width}
     aria-valuetext={`${panel.width} pixels wide`} tabindex="0" onpointerdown={startResize} onkeydown={resizeKey} data-testid="panel-grip"></div>
+
   <div class="hd">
-    {#if full}
-      <button class="btn ghost sm back" onclick={back} data-testid="panel-back"><Icon name="chevleft" size={14} /> Back</button>
-      <h2 class="ttl">{title}</h2>
-    {/if}
+    <div class="seg" role="tablist" aria-label="Workspace views">
+      {#each PRIMARY_TABS as t (t.id)}
+        {@const on = (contextual ? panel.primary : activeTab) === t.id && !contextual}
+        <button
+          type="button"
+          role="tab"
+          aria-selected={on}
+          class="seg-btn"
+          class:on
+          data-panel-tab={t.id}
+          onclick={() => selectPrimaryTab(t.id)}
+        >
+          <Icon name={t.icon} size={13} />
+          <span>{t.label}</span>
+          {#if t.id === 'artifacts' && artifacts.length > 0}<span class="cnt">{artifacts.length}</span>{/if}
+          {#if t.id === 'agents' && agentCount > 0}
+            <span class="cnt" class:live={runningAgentCount > 0}>{agentCount}</span>
+          {/if}
+        </button>
+      {/each}
+    </div>
     <span class="gap"></span>
     <button class="btn ghost sm to-chat" bind:this={toChat} onclick={closePanel} data-testid="panel-to-chat">Back to chat</button>
-    <button class="btn ghost icon sm close-x" onclick={closePanel} aria-label="Close the panel" title="Close the panel (the work goes on)"><Icon name="x" size={16} /></button>
+    <button class="btn ghost icon sm close-x" onclick={closePanel} aria-label="Close the panel" title="Collapse sidebar"><Icon name="x" size={16} /></button>
   </div>
+
+  {#if !showBack}
+    <div class="ctxbar" aria-label="More views">
+      {#if sources.length}<button type="button" class="ctx" data-panel-ctx="sources" onclick={() => showTab('sources')}><Icon name="link" size={12} /> Sources ({sources.length})</button>{/if}
+      <button type="button" class="ctx" data-panel-ctx="terminal" onclick={() => showTab('terminal')}><Icon name="terminal" size={12} /> Terminal</button>
+      {#if hasBrowser}<button type="button" class="ctx" data-panel-ctx="browser" onclick={() => showTab('browser')}><Icon name="globe" size={12} /> Browser</button>{/if}
+    </div>
+  {/if}
+
+  {#if showBack}
+    <div class="subhd">
+      <button class="btn ghost sm back" onclick={back} data-testid="panel-back"><Icon name="chevleft" size={14} /> Back</button>
+      {#if subTitle}<h2 class="ttl">{subTitle}</h2>{/if}
+    </div>
+  {/if}
+
   {#key viewKey}
     <div class="body" bind:this={body} use:restore={viewKey} onscroll={(e) => memo.set(viewKey, e.currentTarget.scrollTop)} data-testid="panel-body">
-      {#if !full}<SidebarList {f} {runs} {owner} {artifacts} {sources} {filesKey} {chatRun} />
-      {:else if full === 'files'}<FilesPanel {owner} label={ownerLabel} refreshKey={filesKey} />
-      {:else if full === 'terminal'}<TerminalPanel {owner} {runs} />
-      {:else if full === 'browser'}<BrowserPanel {f} />
-      {:else if full === 'artifacts'}<ArtifactsPanel {artifacts} shown={shownArtifacts} limited={limitRun !== null} />
-      {:else}<SourcesPanel {sources} {projectId} runIds={runs.map((r) => r.run.id)} loading={!!f && !f.lastId && !sources.length && !!f.run.status} />{/if}
+      {#if activeTab === 'artifacts'}
+        <ArtifactsPanel {artifacts} shown={shownArtifacts} limited={limitRun !== null} />
+      {:else if activeTab === 'files'}
+        <FilesPanel {owner} label={ownerLabel} refreshKey={filesKey} />
+      {:else if activeTab === 'agents'}
+        <AgentsPanel {view} {f} {chatRun} {now} />
+      {:else if activeTab === 'terminal'}
+        <TerminalPanel {owner} {runs} />
+      {:else if activeTab === 'browser'}
+        <BrowserPanel {f} />
+      {:else}
+        <SourcesPanel {sources} {projectId} runIds={runs.map((r) => r.run.id)} loading={!!f && !f.lastId && !sources.length && !!f.run.status} />
+      {/if}
     </div>
   {/key}
 </aside>
@@ -150,17 +191,56 @@
   .grip { position: absolute; left: -3px; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 3; touch-action: none; }
   .grip:hover { background: var(--border-strong); }
   .grip:focus-visible { background: var(--accent); outline: none; }
-  .hd { display: flex; align-items: center; gap: 4px; height: 40px; padding: 0 6px; border-bottom: 1px solid var(--border); box-sizing: border-box; flex: none; }
+  .hd { display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 4px 8px; border-bottom: 1px solid var(--border); box-sizing: border-box; flex: none; }
+  .seg { display: inline-flex; align-items: center; gap: 2px; padding: 3px; border-radius: var(--radius-sm); background: var(--bg-2); min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  .seg::-webkit-scrollbar { display: none; }
+  .seg-btn {
+    all: unset;
+    box-sizing: border-box;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 28px;
+    padding: 0 9px;
+    border-radius: calc(var(--radius-sm) - 2px);
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--fg-2);
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+  }
+  .seg-btn:hover { color: var(--fg); }
+  .seg-btn.on { background: var(--card-bg); color: var(--fg); font-weight: 600; box-shadow: var(--shadow-sm); }
+  .seg-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .cnt {
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    padding: 0 5px;
+    line-height: 16px;
+    border-radius: 999px;
+    background: var(--hover);
+    color: var(--fg-muted);
+  }
+  .seg-btn.on .cnt { background: var(--bg-2); color: var(--fg-2); }
+  .cnt.live { background: var(--info-soft); color: var(--info); font-weight: 600; }
+  .ctxbar { display: flex; flex-wrap: wrap; gap: 2px 4px; padding: 3px 8px; border-bottom: 1px solid var(--border); flex: none; }
+  .ctx { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 7px; border-radius: var(--radius-sm); font-size: 12px; color: var(--fg-muted); cursor: pointer; }
+  .ctx:hover { background: var(--hover); color: var(--fg); }
+  .ctx:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .subhd { display: flex; align-items: center; gap: 6px; min-height: 36px; padding: 2px 8px; border-bottom: 1px solid var(--border); flex: none; }
   .gap { flex: 1; min-width: 0; }
-  .ttl { margin: 0 4px; min-width: 0; max-width: 100%; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ttl { margin: 0 4px; min-width: 0; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .to-chat { display: none; }
   .body { position: relative; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; display: flex; flex-direction: column; }
   .body > :global(*) { flex: none; min-width: 0; }
   @media (max-width: 899px) {
     .rp { position: fixed; inset: 0; z-index: 65; width: auto; border-left: 0; min-width: 0; }
     .grip { display: none; }
-    .hd { height: 48px; padding-top: env(safe-area-inset-top); }
-    .to-chat { display: inline-flex; }
+    .hd { min-height: 50px; padding-top: env(safe-area-inset-top); gap: 4px; padding-inline: 6px; }
+    .seg-btn { padding: 0 7px; gap: 4px; font-size: 12px; }
+    .to-chat { display: inline-flex; padding-inline: 8px; }
     .close-x { display: none; }
   }
+  @media (pointer: coarse) { .seg-btn { height: 34px; padding: 0 11px; } }
 </style>

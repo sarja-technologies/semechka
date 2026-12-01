@@ -32,8 +32,12 @@
     imajutsu: 'M4 5h16v14H4zM4 15l5-5 4 4 3-3 4 4M17.5 8.5h.01M9 9.5l1-2 1 2 2 1-2 1-1 2-1-2-2-1z',
     eraser: 'M8 20h12M5.5 15.5l9-9a2 2 0 012.8 0l1.7 1.7a2 2 0 010 2.8L11 19H8l-2.5-2.5a1.4 1.4 0 010-1z', boxsel: 'M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3M10 5h4M10 19h4M4 10v4M20 10v4',
     move: 'M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3', redo: 'M15 14l5-5-5-5M20 9H10a6 6 0 000 12h3', compare: 'M12 3v18M4 6h5v12H4zM15 6h5v12h-5z', brush: 'M14 4l6 6-8 8H6v-6zM4 20h5',
-    // ---- work2:web ---- Work (0.22.0) panel and source links
-    link: 'M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1', panel: 'M3 4h18v16H3zM15 4v16', chevleft: 'M15 6l-6 6 6 6'
+    // ---- work2:web ---- Work (0.22.0 / 0.23.0) panel, source links and deliverable file icons
+    link: 'M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1', panel: 'M3 4h18v16H3zM15 4v16', chevleft: 'M15 6l-6 6 6 6',
+    spreadsheet: 'M4 4h16v16H4zM4 9h16M4 14h16M10 4v16M15 4v16',
+    presentation: 'M3 4h18v12H3zM8 20l4-4 4 4M12 16v4M7 9h10M7 12h6',
+    archive: 'M4 4h16v4H4zM5 8h14v12H5zM10 12h4',
+    pdf: 'M6 3h9l4 4v14H6zM14 3v5h5M9 14h6M9 17h4'
   };
 </script>
 <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden={label ? undefined : 'true'} role={label ? 'img' : undefined} aria-label={label || undefined}><path d={P[name] ?? P.info} /></svg>

@@ -417,8 +417,96 @@ CSP_INTERACTIVE = ("sandbox allow-scripts; default-src 'none'; script-src 'unsaf
 def _fname(title: str, mime: str) -> str:
     base = "".join(c if c.isalnum() or c in "-_. " else "_" for c in (title or "artifact"))[:80].strip() or "artifact"
     ext = {"text/html": ".html", "text/markdown": ".md", "application/json": ".json", "text/plain": ".txt", "text/csv": ".csv",
-           "application/pdf": ".pdf", "image/png": ".png", "image/jpeg": ".jpg", "image/svg+xml": ".svg"}.get(mime, "")
+           "application/pdf": ".pdf", "image/png": ".png", "image/jpeg": ".jpg", "image/svg+xml": ".svg",
+           "video/mp4": ".mp4", "video/webm": ".webm", "audio/mpeg": ".mp3", "audio/wav": ".wav",
+           "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+           "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx"}.get(mime, "")
     return base if base.lower().endswith(ext) else base + ext
+
+
+def _office_preview_html(mime: str, title: str, data: bytes) -> str | None:
+    """Render DOCX, XLSX, or PPTX artifacts into clean, self-contained HTML for sandboxed preview."""
+    import html as _html
+    import io as _io
+    esc = _html.escape
+    css = ("body{font:14px/1.55 system-ui,-apple-system,sans-serif;margin:16px;color:#171717;background:#fafaf9}"
+           "@media(prefers-color-scheme:dark){body{color:#ececec;background:#191919}th{background:#222 !important}"
+           "td,th,.slide{border-color:#2d2d2d !important}.slide{background:#212121 !important}}"
+           "h1,h2,h3{margin:0.8em 0 0.4em;line-height:1.25}p{margin:0 0 0.65em}"
+           "table{border-collapse:collapse;width:100%;margin:0.8em 0;font-size:13px}"
+           "th,td{border:1px solid #e5e5e3;padding:6px 10px;text-align:left;vertical-align:top}"
+           "th{background:#f1f1f0;font-weight:600}"
+           ".tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;font-weight:600;font-size:13px}"
+           ".slide{border:1px solid #e5e5e3;border-radius:10px;padding:14px 18px;margin:0 0 12px;background:#fff}"
+           ".slide-num{font-size:11px;opacity:0.65;text-transform:uppercase;letter-spacing:0.04em}")
+    try:
+        if mime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
+            from docx import Document
+            doc = Document(_io.BytesIO(data))
+            parts = [f"<h1>{esc(title)}</h1>"] if title else []
+            for p in doc.paragraphs[:400]:
+                txt = p.text.strip()
+                if not txt:
+                    continue
+                st_name = (p.style.name or "").lower() if p.style else ""
+                if "heading 1" in st_name or st_name == "title":
+                    parts.append(f"<h2>{esc(txt)}</h2>")
+                elif "heading" in st_name:
+                    parts.append(f"<h3>{esc(txt)}</h3>")
+                elif "list" in st_name:
+                    parts.append(f"<p>• {esc(txt)}</p>")
+                else:
+                    parts.append(f"<p>{esc(txt)}</p>")
+            for tbl in doc.tables[:40]:
+                rows_html = []
+                for ri, row in enumerate(tbl.rows[:150]):
+                    tag = "th" if ri == 0 else "td"
+                    cells = "".join(f"<{tag}>{esc(c.text.strip())}</{tag}>" for c in row.cells[:30])
+                    rows_html.append(f"<tr>{cells}</tr>")
+                parts.append(f"<table>{''.join(rows_html)}</table>")
+            return f"<!doctype html><html><head><meta charset='utf-8'><style>{css}</style></head><body>{''.join(parts)}</body></html>"
+
+        if mime == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":
+            from openpyxl import load_workbook
+            wb = load_workbook(_io.BytesIO(data), read_only=True, data_only=True)
+            parts = []
+            for name in wb.sheetnames[:15]:
+                ws = wb[name]
+                parts.append(f"<h2>{esc(name)}</h2>")
+                rows_html = []
+                for ri, row in enumerate(ws.iter_rows(values_only=True)):
+                    if ri >= 200:
+                        break
+                    tag = "th" if ri == 0 else "td"
+                    cells = "".join(f"<{tag}>{esc('' if v is None else str(v))}</{tag}>" for v in list(row)[:40])
+                    rows_html.append(f"<tr>{cells}</tr>")
+                parts.append(f"<table>{''.join(rows_html)}</table>" if rows_html else "<p><em>Empty sheet</em></p>")
+            wb.close()
+            return f"<!doctype html><html><head><meta charset='utf-8'><style>{css}</style></head><body>{''.join(parts)}</body></html>"
+
+        if mime == "application/vnd.openxmlformats-officedocument.presentationml.presentation":
+            from pptx import Presentation
+            prs = Presentation(_io.BytesIO(data))
+            parts = []
+            for idx, slide in enumerate(prs.slides, 1):
+                if idx > 80:
+                    break
+                stitle = slide.shapes.title.text.strip() if slide.shapes.title and slide.shapes.title.text else f"Slide {idx}"
+                lines = []
+                for sh in slide.shapes:
+                    if sh == slide.shapes.title or not getattr(sh, "has_text_frame", False):
+                        continue
+                    for para in sh.text_frame.paragraphs:
+                        t = para.text.strip()
+                        if t:
+                            lines.append(f"<li>{esc(t)}</li>")
+                ul = f"<ul>{''.join(lines)}</ul>" if lines else ""
+                parts.append(f"<section class='slide'><div class='slide-num'>Slide {idx}</div><h3>{esc(stitle)}</h3>{ul}</section>")
+            return f"<!doctype html><html><head><meta charset='utf-8'><style>{css}</style></head><body>{''.join(parts)}</body></html>"
+    except Exception:
+        return None
+    return None
 
 
 @router.get("/artifacts/{aid}")
@@ -450,6 +538,14 @@ def artifact_preview(aid: str, interactive: int = 0, ctx: Ctx = Depends(current)
         return Response(data, media_type=mime, headers={**_HEAD, "Content-Security-Policy": "sandbox; default-src 'none'"})
     if mime == "image/svg+xml":
         return Response(data, media_type=mime, headers={**_HEAD, "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'"})
+    if mime == "application/pdf":
+        return Response(data, media_type="application/pdf", headers={**_HEAD, "Content-Disposition": "inline"})
+    if mime.startswith("video/") or mime.startswith("audio/"):
+        return Response(data, media_type=mime, headers={**_HEAD, "Content-Security-Policy": "sandbox; default-src 'none'; media-src 'self' data: blob:"})
+    office_html = _office_preview_html(mime, a.title, data)
+    if office_html is not None:
+        return Response(office_html.encode("utf-8"), media_type="text/html; charset=utf-8",
+                        headers={**_HEAD, "Content-Security-Policy": CSP_STATIC})
     if mime.startswith("text/") or mime in _TEXTY:
         return Response(data, media_type="text/plain; charset=utf-8", headers={**_HEAD, "Content-Security-Policy": "sandbox; default-src 'none'"})
     raise WorkError("no_preview", "This kind of file has no preview here. Download it instead.", 415).http()

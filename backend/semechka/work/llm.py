@@ -301,9 +301,11 @@ class RouterModelClient:
             if ticket.state == "waiting":
                 cw = asyncio.ensure_future(cancel.wait())
                 updates = ticket.updates()
+                nxt = None
                 try:
                     while True:
                         nxt = asyncio.ensure_future(updates.__anext__())
+                        nxt.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
                         done, _ = await asyncio.wait({nxt, cw}, return_when=asyncio.FIRST_COMPLETED)
                         if nxt not in done:
                             nxt.cancel()
@@ -318,13 +320,33 @@ class RouterModelClient:
                         yield LLMEvent("status", text=f"Waiting for a free model slot (position {w.get('position')})")
                 finally:
                     cw.cancel()
-                    with contextlib.suppress(Exception):
+                    if nxt is not None and not nxt.done():
+                        nxt.cancel()
+                        with contextlib.suppress(BaseException):
+                            await nxt
+                    with contextlib.suppress(BaseException):
                         await updates.aclose()
             if plan.exclusive:  # an engine with one chat model slot: never switch it under another client's reply
                 from .. import lifecycle_svc
+                cw = asyncio.ensure_future(cancel.wait())
+                slot_gen = lifecycle_svc.wait_for_chat_slot(plan.adapter, plan.engine_id, plan.want_ctx,
+                                                            time.monotonic() + plan.queue["max_wait"])
+                nxt = None
                 try:
-                    async for _ in lifecycle_svc.wait_for_chat_slot(plan.adapter, plan.engine_id, plan.want_ctx,
-                                                                    time.monotonic() + plan.queue["max_wait"]):
+                    while True:
+                        nxt = asyncio.ensure_future(slot_gen.__anext__())
+                        nxt.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+                        done, _ = await asyncio.wait({nxt, cw}, return_when=asyncio.FIRST_COMPLETED)
+                        if nxt not in done:
+                            nxt.cancel()
+                            with contextlib.suppress(BaseException):
+                                await nxt
+                            yield LLMEvent("done", finish_reason="cancelled")
+                            return
+                        try:
+                            nxt.result()
+                        except StopAsyncIteration:
+                            break
                         if cancel.is_set():
                             yield LLMEvent("done", finish_reason="cancelled")
                             return
@@ -333,6 +355,14 @@ class RouterModelClient:
                     return
                 except AdapterError:
                     pass  # the call itself reports the engine's state
+                finally:
+                    cw.cancel()
+                    if nxt is not None and not nxt.done():
+                        nxt.cancel()
+                        with contextlib.suppress(BaseException):
+                            await nxt
+                    with contextlib.suppress(BaseException):
+                        await slot_gen.aclose()
             # ---- one call, plus at most one repair turn ----
             for attempt in range(2):
                 out = {"text": [], "reasoning": [], "calls": [], "finish": None, "error": None}
@@ -391,6 +421,11 @@ class RouterModelClient:
                     yield LLMEvent("error", text=f"The model did not follow the tool protocol: {why}", error_kind="bad_output")
                     return
                 # native tools / plain text
+                if not out["calls"] and index and schema is None:
+                    rescued, cleaned_text = proto.rescue_tool_calls(text, index)
+                    if rescued:
+                        out["calls"] = rescued
+                        out["rescued_clean_text"] = cleaned_text
                 if out["calls"]:
                     for c in out["calls"]:
                         args, why = proto.check_call(index, c.get("name"), c.get("arguments"))
@@ -400,6 +435,8 @@ class RouterModelClient:
                             tc["error"] = why
                         elif not _is_json(tc["arguments"]):
                             tc["arguments"] = json.dumps(args, ensure_ascii=False)  # repaired (closed brackets)
+                        if "rescued_clean_text" in out:
+                            tc["rescued_clean_text"] = out["rescued_clean_text"]
                         yield LLMEvent("tool_call", tool_call=tc)
                     yield _usage_event(have_usage, usage_in, usage_out, t_start, ttft, attempt, speed)
                     yield LLMEvent("done", finish_reason="tool_calls")
@@ -437,12 +474,15 @@ class RouterModelClient:
                     out: dict) -> AsyncIterator[LLMEvent]:
         """One adapter stream, raced against `cancel` and the operator's abort. Fills `out`; yields live events."""
         out["started_at"] = time.monotonic()
+        splitter = proto.ThinkSplitter()
         agen = plan.adapter.chat_stream(plan.real_id, msgs, params)
         cw = asyncio.ensure_future(cancel.wait())
         aw = asyncio.ensure_future(ticket.abort.wait())
+        nxt = None
         try:
             while True:
                 nxt = asyncio.ensure_future(agen.__anext__())
+                nxt.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
                 done, _ = await asyncio.wait({nxt, cw, aw}, return_when=asyncio.FIRST_COMPLETED)
                 if nxt not in done:
                     nxt.cancel()
@@ -456,7 +496,7 @@ class RouterModelClient:
                 try:
                     ev = nxt.result()
                 except StopAsyncIteration:
-                    return
+                    break
                 except AdapterError as e:
                     out["error"] = LLMEvent("error", text=str(e)[:400], error_kind=classify(e))
                     return
@@ -466,16 +506,21 @@ class RouterModelClient:
                         out["first_at"] = time.monotonic()
                     if ev.get("content") or ev.get("reasoning"):
                         out["last_at"] = time.monotonic()
-                    if ev.get("content"):
-                        out["text"].append(ev["content"])
-                        if live:
-                            yield LLMEvent("text", text=ev["content"])
-                        elif not out.get("said"):   # held back until it is checked: say that something is being written
-                            out["said"] = True
-                            yield LLMEvent("status", text="Writing its next step")
                     if ev.get("reasoning"):
                         out["reasoning"].append(ev["reasoning"])
                         yield LLMEvent("reasoning", text=ev["reasoning"])
+                    if ev.get("content"):
+                        vis, rsn = splitter.feed(ev["content"])
+                        if rsn:
+                            out["reasoning"].append(rsn)
+                            yield LLMEvent("reasoning", text=rsn)
+                        if vis:
+                            out["text"].append(vis)
+                            if live:
+                                yield LLMEvent("text", text=vis)
+                            elif not out.get("said"):   # held back until it is checked: say that something is being written
+                                out["said"] = True
+                                yield LLMEvent("status", text="Writing its next step")
                 elif t == "tool_delta":
                     out.setdefault("first_at", time.monotonic())
                     out["last_at"] = time.monotonic()
@@ -491,6 +536,14 @@ class RouterModelClient:
                 elif t == "done":
                     out["finish"], out["usage"] = ev.get("finish_reason"), ev.get("usage")
                     out["timings"] = ev.get("timings")  # the server's own speed figures for this call, when it sends them
+            vis_rem, rsn_rem = splitter.finish()
+            if rsn_rem:
+                out["reasoning"].append(rsn_rem)
+                yield LLMEvent("reasoning", text=rsn_rem)
+            if vis_rem:
+                out["text"].append(vis_rem)
+                if live:
+                    yield LLMEvent("text", text=vis_rem)
         except httpx.HTTPError as e:  # a transport error that escaped the adapter
             out["error"] = LLMEvent("error", text=f"The model service stopped answering: {str(e)[:200]}", error_kind="transient")
         except Exception as e:  # noqa: BLE001  (an adapter bug must end this call with an error event, not crash the agent)
@@ -499,6 +552,12 @@ class RouterModelClient:
         finally:
             cw.cancel()
             aw.cancel()
+            if nxt is not None and not nxt.done():
+                nxt.cancel()
+                with contextlib.suppress(BaseException):
+                    await nxt
+            with contextlib.suppress(BaseException):
+                await agen.aclose()
             with contextlib.suppress(Exception):
                 await agen.aclose()
 

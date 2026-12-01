@@ -26,9 +26,38 @@
   const brand = $derived<any>({ ...app.brand, ...(app.me?.ui.brand ?? {}) });
   // ---- work2:web ----
   const isWork = $derived(path === '/work' || path.startsWith('/work/'));
+  const isChat = $derived(path === '/chat' || path.startsWith('/chat/'));
   const hasWorkSidebar = $derived(flags.sidebar !== false && isWork && gate.enabled);
   const workId = $derived(path.startsWith('/work/c/') ? page.params.cid ?? null : null);
   function newWork(project?: string | null) { goto(`/work?new=${Date.now()}${project ? `&project=${encodeURIComponent(project)}` : ''}`); }
+
+  // Remember the active conversation in Chat and Work so switching modes preserves conversation, workspace and execution state.
+  let lastChatHref = $state(''), lastWorkHref = $state('');
+  $effect(() => {
+    const uid = app.me?.user.id;
+    if (!uid) return;
+    untrack(() => {
+      try {
+        lastChatHref = sessionStorage.getItem(`sem.last.chat.${uid}`) ?? '';
+        lastWorkHref = sessionStorage.getItem(`sem.last.work.${uid}`) ?? '';
+      } catch { /* sessionStorage unavailable */ }
+    });
+  });
+  $effect(() => {
+    const uid = app.me?.user.id, p = path;
+    if (!uid) return;
+    if (p.startsWith('/chat/')) {
+      lastChatHref = p;
+      try { sessionStorage.setItem(`sem.last.chat.${uid}`, p); } catch { /* ignore */ }
+    } else if (p.startsWith('/work/c/') || p.startsWith('/work/p/')) {
+      lastWorkHref = p;
+      try { sessionStorage.setItem(`sem.last.work.${uid}`, p); } catch { /* ignore */ }
+    }
+  });
+  const modeHrefs = $derived({
+    chat: !isChat && lastChatHref ? lastChatHref : '/chat',
+    work: !isWork && lastWorkHref ? lastWorkHref : '/work'
+  });
 
   // collapsed on wide screens: the person's last choice, else the administrator's default
   let collapsed = $state(false);
@@ -67,7 +96,7 @@
       const t = e.target as HTMLElement;
       if (t.matches('input, textarea, select, [contenteditable]') || mod || e.altKey) return;
       if (e.key === '/') { const s = document.querySelector<HTMLElement>('[data-search]'); if (s) { e.preventDefault(); if (collapsed) toggle(); s.focus(); } }
-      else if (gkey) { gkey = false; if (e.key === 'c') goto('/chat'); else if (e.key === 'a' && app.me?.admin) goto('/admin'); else if (e.key === 'u') goto('/usage'); }
+      else if (gkey) { gkey = false; if (e.key === 'c') goto(modeHrefs.chat); else if (e.key === 'w' && gate.enabled) goto(modeHrefs.work); else if (e.key === 'a' && app.me?.admin) goto('/admin'); else if (e.key === 'u') goto('/usage'); }
       else if (e.key === 'g') { gkey = true; setTimeout(() => (gkey = false), 900); }
     };
     addEventListener('keydown', keys);
@@ -82,9 +111,9 @@
     {#if hasWorkSidebar && !collapsed}<WorkSidebar activeId={workId} onnew={newWork} oncollapse={toggle} />
     {:else if hasWorkSidebar}<div class="mobile-only"><WorkSidebar activeId={workId} onnew={newWork} oncollapse={toggle} /></div>{/if}
     <div class="col">
-      <AppHeader sidebar={hasSidebar || hasWorkSidebar} {collapsed} ontoggle={toggle} onnew={isWork ? () => newWork() : newChat} title={plainTitle(isWork ? w2.title : list.title)} />
+      <AppHeader sidebar={hasSidebar || hasWorkSidebar} {collapsed} ontoggle={toggle} onnew={isWork ? () => newWork() : newChat} title={plainTitle(isWork ? w2.title : list.title)} {modeHrefs} />
       <main id="main" tabindex="-1">{@render children()}</main>
-      <BottomNav />
+      <BottomNav {modeHrefs} />
       {#if brand.footer_text || brand.powered_by}
         <footer class="tiny muted">
           {#if brand.footer_text}<span>{brand.footer_text}</span>{/if}

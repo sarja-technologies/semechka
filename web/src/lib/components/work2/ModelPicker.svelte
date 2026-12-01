@@ -100,7 +100,7 @@
   {/if}
   {#if note}<p class="small err">{note}</p>{/if}
   {#if liveModel && chosen && liveModel !== chosen.label}<p class="small">The work running now keeps using {liveModel}. Your choice applies to the next run.</p>{/if}
-  {#if scope === 'conversation'}<p class="small muted">It chooses and loads the other models it needs: helpers, pictures and videos.</p>{/if}
+  {#if scope === 'conversation'}<p class="small muted">Acts as the primary agent and orchestrator; subagents use this model by default.</p>{/if}
   {#if err}<p class="small err" role="alert">{err}</p>{/if}
 </div>
 

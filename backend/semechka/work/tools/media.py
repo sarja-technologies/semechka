@@ -144,25 +144,35 @@ async def _generate(ctx: ToolCtx, args: dict, kind: str) -> ToolResult:
     ctx.emit("delta", {"kind": "stdout", "text": f"{kind.capitalize()} queued with {model_name} ({jid}).\n"})
     deadline = time.monotonic() + (IMAGE_WAIT_S if kind == "image" else VIDEO_WAIT_S)
     last = ""
-    while True:
-        def q(s):
-            j = s.get(MediaJob, jid)
-            return (j.status, j.progress_text or "", j.error or "") if j is not None else ("missing", "", "")
-        status, text, err = await in_db(read, ctx.st, q)
-        if status == "completed":
-            break
-        if status in ("failed", "cancelled", "missing"):
-            raise ToolError(f"The {kind} job {jid} {status}" + (f": {err}" if err else "."))
-        if text and text != last:
-            ctx.emit("delta", {"kind": "stdout", "text": f"{kind.capitalize()}: {text}\n"})
-            last = text
-        if ctx.cancel.is_set():
+    try:
+        while True:
+            def q(s):
+                j = s.get(MediaJob, jid)
+                return (j.status, j.progress_text or "", j.error or "") if j is not None else ("missing", "", "")
+            status, text, err = await in_db(read, ctx.st, q)
+            if status == "completed":
+                break
+            if status in ("failed", "cancelled", "missing"):
+                raise ToolError(f"The {kind} job {jid} {status}" + (f": {err}" if err else "."))
+            if text and text != last:
+                ctx.emit("delta", {"kind": "stdout", "text": f"{kind.capitalize()}: {text}\n"})
+                last = text
+            if ctx.cancel.is_set():
+                await media_svc.cancel(ctx.st, jid)
+                raise ToolError(f"Cancelled; the {kind} job {jid} was cancelled too.")
+            if time.monotonic() > deadline:
+                raise ToolError(f"The {kind} job {jid} is still running after the time limit; it continues in the person's "
+                                f"{'Images' if kind == 'image' else 'Videos'} list.")
+            try:
+                await asyncio.wait_for(ctx.cancel.wait(), timeout=POLL_S)
+            except asyncio.TimeoutError:
+                pass
+    except asyncio.CancelledError:
+        try:
             await media_svc.cancel(ctx.st, jid)
-            raise ToolError(f"Cancelled; the {kind} job {jid} was cancelled too.")
-        if time.monotonic() > deadline:
-            raise ToolError(f"The {kind} job {jid} is still running after the time limit; it continues in the person's "
-                            f"{'Images' if kind == 'image' else 'Videos'} list.")
-        await asyncio.sleep(POLL_S)
+        except Exception:
+            pass
+        raise
 
     def assets(s):
         rows = list(s.execute(select(MediaAsset).where(MediaAsset.job_id == jid, MediaAsset.kind == kind)

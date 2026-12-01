@@ -290,6 +290,55 @@ def live_markdown_lead(turn: int, msgs: list[dict], tools: list[str]) -> dict:
     return {"content": LIVE_MD_ANSWER, "reasoning": LIVE_MD_THOUGHT, "chars": True, "word_delay": LIVE_MD_DELAY}
 
 
+def simple_lead(turn: int, msgs: list[dict], tools: list[str]) -> dict:
+    """[[simple]]: direct conversational answer with math, nested lists, code and inline <think> tags (never leaked)."""
+    return _say(
+        "<think>INTERNAL_PRIVATE_CHAIN_NEVER_SHOW</think>"
+        "## Gaussian Integral & Complexity\n\n"
+        "For inline energy $E = mc^2$, the closed-form Gaussian integral is:\n\n"
+        "$$\n\\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}\n$$\n\n"
+        "- Primary properties:\n"
+        "  - Converges rapidly for $x > 3$\n"
+        "  - Keeps currency like $10 to $20 untouched\n\n"
+        "```python\ndef gaussian(x: float) -> float:\n    return 2.718281828 ** (-(x * x))\n```\n",
+        reasoning="PRIVATE_REASONING_FIELD_NEVER_SHOW",
+    )
+
+
+def repo_lead(turn: int, msgs: list[dict], tools: list[str]) -> dict:
+    """[[repo]]: repository inspection, tool failure recovery, code modification and automated testing."""
+    done = [n for (n, _a, _r) in history(msgs)]
+    if "list_files" not in done:
+        return call("list_files")
+    if done.count("read_file") == 0:
+        return call("read_file", path="missing_config.toml")  # deliberate tool error -> agent recovers cleanly
+    if "write_file" not in done:
+        return call("write_file", path="src/calc.py", content="def add(a: int, b: int) -> int:\n    return a + b\n")
+    if "edit_file" not in done:
+        return call("edit_file", path="src/calc.py", old_text="return a + b", new_text="return int(a) + int(b)")
+    if "run_command" not in done:
+        return call("run_command", command="pytest -q tests/")
+    return _say("Inspected the workspace, recovered from missing `missing_config.toml`, updated `src/calc.py`, and ran `pytest -q tests/`.")
+
+
+def deliverables_lead(turn: int, msgs: list[dict], tools: list[str]) -> dict:
+    """[[deliverables]]: progressive section publishing + DOCX, XLSX and PPTX artifact generation."""
+    done = [n for (n, _a, _r) in history(msgs)]
+    if "publish_section" in tools and "publish_section" not in done:
+        return call("publish_section", heading="Executive Summary", content="Preparing the three board deliverables now.")
+    if "create_document" not in done:
+        return call("create_document", title="Q4 Executive Brief", path="deliverables/brief.docx",
+                    blocks=[{"type": "heading", "text": "Overview", "level": 1},
+                            {"type": "paragraph", "text": "ARR reached 4.2M EUR with 99.98% uptime."}])
+    if "create_spreadsheet" not in done:
+        return call("create_spreadsheet", title="Q4 Financial Model", path="deliverables/model.xlsx",
+                    sheets={"Summary": [["Metric", "Q3", "Q4"], ["ARR", 3600000, 4200000]]})
+    if "create_presentation" not in done:
+        return call("create_presentation", title="Q4 Board Deck", path="deliverables/deck.pptx",
+                    slides=[{"title": "Key Highlights", "bullets": ["ARR +16.7% QoQ", "Work 0.23.0 shipped"]}])
+    return _say("Generated the Word brief, Excel financial model, and PowerPoint board deck.")
+
+
 def install(script: base.Script) -> None:
     """Make `script` answer untagged messages with the web run and route [[web:<key>]] researchers."""
     script.on("", web_lead)
@@ -297,6 +346,9 @@ def install(script: base.Script) -> None:
     script.on("watch", watch_lead)
     script.on("markdown", markdown_lead)
     script.on("livemd", live_markdown_lead)
+    script.on("simple", simple_lead)
+    script.on("repo", repo_lead)
+    script.on("deliverables", deliverables_lead)
     for k in ("page", "check"):
         script.on(f"watch:{k}", watch_sub)
     for k in ("alpha", "beta", "gamma"):

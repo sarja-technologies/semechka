@@ -241,7 +241,7 @@ test('tool rows: a Markdown file an agent wrote renders as a document; CSV, HTML
   await openConversation(page, r.cid);
   await openRun(page);
   // the orchestrator's thinking comes between its steps, so its three files and its command are in separate action groups
-  const group = page.locator('[data-testid="actions"]:has([data-tool="write_file"])').first();
+  const group = page.locator('[data-testid="actions"]:has([data-tool="write_file"])').last();
   await openActions(group);
   const writes = group.locator('.tr[data-tool="write_file"]');
   await expect(writes).toHaveCount(3);

@@ -23,9 +23,11 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import os
 import re
 import shutil
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, runtime_checkable
@@ -158,3 +160,72 @@ def get_storage(st) -> StorageProvider:
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
         prov = st.__dict__["work2_storage"] = LocalStorage(root, st.vault)
     return prov
+
+
+# ---- workspace file provenance (source vs generated) ----------------------------------------------------------------------
+_ORIGIN_LOCK = threading.Lock()
+
+
+def _origin_file(st, workspace_id: str) -> tuple[Path, str, str]:
+    root = st.cfg.data_dir / "work2" / "ws_origins"
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    purp = "work2:ws_origins"
+    addr = hmac.new(st.vault.key_for(purp), workspace_id.encode("utf-8"), hashlib.sha256).hexdigest()
+    return root / f"{addr}.enc", purp, addr
+
+
+def ws_origins(st, workspace_id: str) -> dict[str, str]:
+    """Return {path: 'source' | 'generated'} recorded for `workspace_id`."""
+    if not workspace_id or not getattr(st, "cfg", None) or not getattr(st, "vault", None):
+        return {}
+    with _ORIGIN_LOCK:
+        p, purp, addr = _origin_file(st, workspace_id)
+        if not p.is_file():
+            return {}
+        try:
+            raw = st.vault.decrypt_bytes(p.read_bytes(), purp, addr)
+            data = json.loads(raw.decode("utf-8"))
+            return {str(k): str(v) for k, v in data.items() if v in ("source", "generated")} if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+
+def ws_mark_origin(st, workspace_id: str, path: str, origin: str | None) -> None:
+    """Record or remove (`origin=None`) provenance ('source' | 'generated') for a workspace-relative path."""
+    if not workspace_id or not path or not getattr(st, "cfg", None) or not getattr(st, "vault", None):
+        return
+    with _ORIGIN_LOCK:
+        p, purp, addr = _origin_file(st, workspace_id)
+        cur: dict[str, str] = {}
+        if p.is_file():
+            try:
+                raw = st.vault.decrypt_bytes(p.read_bytes(), purp, addr)
+                loaded = json.loads(raw.decode("utf-8"))
+                if isinstance(loaded, dict):
+                    cur = {str(k): str(v) for k, v in loaded.items() if v in ("source", "generated")}
+            except Exception:
+                cur = {}
+        if origin is None:
+            cur.pop(path, None)
+        elif origin in ("source", "generated"):
+            cur[path] = origin
+            if len(cur) > 10000:
+                for old_k in list(cur.keys())[:len(cur) - 10000]:
+                    cur.pop(old_k, None)
+        blob = st.vault.encrypt_bytes(json.dumps(cur, separators=(",", ":")).encode("utf-8"), purp, addr)
+        tmp = p.with_name(p.name + ".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(blob)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, p)
+
+
+def file_origin(origins: dict[str, str], path: str) -> str:
+    """Resolve provenance for `path` ('source' for user uploads, 'generated' for agent outputs)."""
+    if path in origins:
+        return origins[path]
+    if path == "uploads" or path.startswith("uploads/"):
+        return "source"
+    return "generated"

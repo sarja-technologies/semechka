@@ -18,7 +18,10 @@ export function firstRows<T>(rows: T[], n = FIRST_ROWS): { shown: T[]; more: boo
   return { shown: rows.slice(0, n), more: rows.length > n };
 }
 
-export const KIND_LABEL: Record<string, string> = { report: 'Report', document: 'Document', chart: 'Chart', code: 'Code', data: 'Data', html: 'Web page', image: 'Picture', other: 'File' };
+export const KIND_LABEL: Record<string, string> = {
+  report: 'Report', document: 'Document', presentation: 'Presentation', spreadsheet: 'Spreadsheet',
+  chart: 'Chart', code: 'Code', data: 'Data', html: 'Web page', image: 'Image', video: 'Video', audio: 'Audio', pdf: 'PDF', other: 'File'
+};
 export const kindLabel = (kind: string | undefined | null) => KIND_LABEL[kind ?? ''] ?? KIND_LABEL.other;
 
 /** A page or source title as a person reads it: the paragraph mark (¶) is removed first, then the Markdown marks. A web address

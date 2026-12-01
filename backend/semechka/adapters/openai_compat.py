@@ -89,6 +89,8 @@ class OpenAICompatAdapter(Adapter):
                 body["parallel_tool_calls"] = params["parallel_tool_calls"]
         if isinstance(params.get("response_format"), dict):
             body["response_format"] = params["response_format"]
+        if params.get("reasoning_effort") in ("low", "medium", "high"):
+            body["reasoning_effort"] = params["reasoning_effort"]
         calls: dict[int, dict] = {}
         usage = timings = finish = None
         provenance = None

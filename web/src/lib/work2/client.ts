@@ -2,7 +2,7 @@
 // unsafe methods and one ApiError shape ({status, code, message}) for every failure.
 import { get, post, patch, del, qs, sendForm, upload, ApiError } from '../api';
 import type {
-  ArtifactRec, BrowserSession, Conversation, DecisionRec, Delivery, FileEntry, FindingRec, KnowledgeRec, MemoryRec, Message,
+  ArtifactRec, BrowserSession, CancelMode, Conversation, DecisionRec, Delivery, FileEntry, FindingRec, KnowledgeRec, MemoryRec, Message,
   ModelLogo, ModelRec, Profile, Project, RunRec, SendResult, SourceRec, Status
 } from './types';
 
@@ -89,7 +89,7 @@ export const activeRuns = async () => items<RunRec>(await get(`${BASE}/runs?acti
 export const run = (rid: string) => get<RunRec>(`${BASE}/runs/${e(rid)}`);
 export const runEventsUrl = (rid: string) => `${BASE}/runs/${e(rid)}/events`;
 export const transcript = (rid: string, aid: string) => get<{ steps: any[]; tool_calls: any[] }>(`${BASE}/runs/${e(rid)}/agents/${e(aid)}/transcript`);
-export const cancelRun = (rid: string) => post<RunRec>(`${BASE}/runs/${e(rid)}/cancel`);
+export const cancelRun = (rid: string, mode: CancelMode = 'normal') => post<RunRec>(`${BASE}/runs/${e(rid)}/cancel`, { mode });
 export const pauseRun = (rid: string) => post<RunRec>(`${BASE}/runs/${e(rid)}/pause`);
 export const resumeRun = (rid: string) => post<RunRec>(`${BASE}/runs/${e(rid)}/resume`);
 export const revisePlan = (rid: string, tasks: unknown[]) => post<RunRec>(`${BASE}/runs/${e(rid)}/plan`, { tasks });
@@ -103,7 +103,9 @@ export const screenshotUrl = (bid: string, v?: number | string) => `${BASE}/brow
 // ---- workspace (a project's, or a standalone conversation's `conv:<cid>`) --------------------------------------------------
 export type WsOwner = { project: string } | { conversation: string };
 export const wsBase = (o: WsOwner) => ('project' in o ? `${BASE}/projects/${e(o.project)}/workspace` : `${BASE}/conversations/${e(o.conversation)}/workspace`);
-export const wsTree = async (o: WsOwner, path = '') => items<FileEntry>(await get(`${wsBase(o)}/tree${qs({ path })}`), 'entries');
+export const wsTree = async (o: WsOwner, path = '', depth = 1) => items<FileEntry>(await get(`${wsBase(o)}/tree${qs({ path, ...(depth > 1 ? { depth } : {}) })}`), 'entries');
+export const wsSearch = async (o: WsOwner, q: string) => items<FileEntry>(await get(`${wsBase(o)}/search${qs({ q })}`), 'entries');
+export const wsZipUrl = (o: WsOwner, path = '') => `${wsBase(o)}/zip${qs({ path })}`;
 /** A workspace file. The server answers every file as an application/octet-stream attachment: a link to it downloads it,
  *  and a page shows it only from a typed copy (wsBlobUrl). */
 export const wsFileUrl = (o: WsOwner, path: string) => `${wsBase(o)}/file${qs({ path })}`;

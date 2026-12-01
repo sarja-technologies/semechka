@@ -57,16 +57,34 @@ const LANG: Record<string, string> = {
 };
 export const langFor = (path: string) => LANG[(path.split('.').pop() ?? '').toLowerCase()] ?? '';
 
-export type ViewKind = 'text' | 'markdown' | 'image' | 'pdf' | 'csv' | 'html' | 'binary';
+export type ViewKind = 'text' | 'markdown' | 'image' | 'video' | 'audio' | 'pdf' | 'csv' | 'html' | 'binary';
 export function viewKind(path: string, mime = ''): ViewKind {
   const ext = (path.split('.').pop() ?? '').toLowerCase();
   if (mime.startsWith('image/') || ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'svg'].includes(ext)) return 'image';
+  if (mime.startsWith('video/') || ['mp4', 'webm', 'mov', 'm4v'].includes(ext)) return 'video';
+  if (mime.startsWith('audio/') || ['mp3', 'wav', 'ogg', 'm4a', 'flac'].includes(ext)) return 'audio';
   if (mime === 'application/pdf' || ext === 'pdf') return 'pdf';
   if (ext === 'md' || ext === 'markdown' || mime === 'text/markdown') return 'markdown';
   if (ext === 'csv' || ext === 'tsv' || mime === 'text/csv') return 'csv';
   if (ext === 'html' || ext === 'htm' || mime === 'text/html') return 'html';
   if (mime.startsWith('text/') || mime === 'application/json' || LANG[ext] || ['txt', 'log', 'toml', 'ini', 'cfg', 'conf', 'env', 'lock', 'gitignore', 'dockerfile', 'r', 'java', 'kt', 'rb', 'php', 'cpp', 'hpp', 'cs', 'swift', 'lua', 'pl', 'tex', 'bib'].includes(ext) || !ext) return 'text';
   return 'binary';
+}
+
+/** Icon name (Icon.svelte) for a workspace entry or deliverable file. */
+export function fileIcon(path: string, kind: 'file' | 'dir' = 'file', mime = ''): string {
+  if (kind === 'dir') return 'folder';
+  const ext = (path.split('.').pop() ?? '').toLowerCase();
+  if (mime.startsWith('image/') || ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'svg'].includes(ext)) return 'image';
+  if (mime.startsWith('video/') || ['mp4', 'webm', 'mov', 'm4v', 'mkv'].includes(ext)) return 'video';
+  if (mime.startsWith('audio/') || ['mp3', 'wav', 'ogg', 'm4a', 'flac'].includes(ext)) return 'audio';
+  if (mime === 'application/pdf' || ext === 'pdf') return 'pdf';
+  if (['xlsx', 'xls', 'csv', 'tsv', 'ods'].includes(ext) || mime.includes('spreadsheet') || mime === 'text/csv') return 'spreadsheet';
+  if (['pptx', 'ppt', 'odp'].includes(ext) || mime.includes('presentation')) return 'presentation';
+  if (['docx', 'doc', 'odt', 'rtf', 'md', 'markdown', 'txt'].includes(ext) || mime.includes('wordprocessing')) return 'log';
+  if (['zip', 'tar', 'gz', 'tgz', 'bz2', 'xz', '7z'].includes(ext)) return 'archive';
+  if (LANG[ext] || ['java', 'kt', 'rb', 'php', 'cpp', 'hpp', 'cs', 'swift', 'dockerfile', 'toml', 'ini'].includes(ext)) return 'code';
+  return 'file';
 }
 
 /** A small CSV parser for previews (quoted fields, commas or tabs). Caps rows so a large file never freezes the page. */
@@ -149,13 +167,21 @@ export function toolTitle(tool: string, args?: Record<string, unknown> | null): 
     case 'cross_reference': return 'Cross-check the sources';
     case 'compile_report': return a.title ? `Compile the report "${named(a.title)}"` : 'Compile the report';
     case 'list_files': return p ? `List the files in ${p}` : 'List the workspace files';
+    case 'search_files': return q ? `Search workspace files for "${q}"` : 'Search workspace files';
     case 'read_file': return p ? `Read ${p}` : 'Read a file';
     case 'write_file': return p ? `Write ${p}` : 'Write a file';
     case 'edit_file': return p ? `Edit ${p}` : 'Edit a file';
     case 'delete_file': return p ? `Delete ${p}` : 'Delete a file';
     case 'run_command': return a.command ? `$ ${clipArg(a.command, 120)}` : 'Run a command';
-    case 'run_python': return 'Run Python code';
+    case 'run_python': case 'run_code': return 'Run Python code';
     case 'publish_artifact': return a.title ? `Publish "${p && (a.title === a.path || a.title === p.split('/').pop()) ? clipArg(a.title, 80) : named(a.title)}"` : 'Publish an artifact';
+    case 'publish_section': return a.heading ? `Publish section "${named(a.heading)}"` : 'Publish answer section';
+    case 'create_document': return a.title ? `Create document "${named(a.title)}"` : 'Create Word document';
+    case 'create_spreadsheet': return a.title ? `Create spreadsheet "${named(a.title)}"` : 'Create Excel spreadsheet';
+    case 'create_presentation': return a.title ? `Create presentation "${named(a.title)}"` : 'Create PowerPoint presentation';
+    case 'generate_image': return a.prompt ? `Generate image: ${named(a.prompt, 64)}` : 'Generate image';
+    case 'generate_video': return a.prompt ? `Generate video: ${named(a.prompt, 64)}` : 'Generate video';
+    case 'list_models': return 'Check available models';
     case 'remember': return a.text ? `Remember: ${named(a.text)}` : 'Save to memory';
     case 'propose_decision': return a.title ? `Propose a decision: ${named(a.title)}` : 'Propose a decision';
     case 'plan_get': return 'Read the plan';

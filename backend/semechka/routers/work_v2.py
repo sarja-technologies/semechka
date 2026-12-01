@@ -11,17 +11,19 @@ from __future__ import annotations
 import asyncio
 import base64
 import hmac
+import io
 import json
+import zipfile
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from .. import audit
 from ..deps import Ctx, abegin_write, current, require
-from ..work import deps2, engine, events, policy, runs
+from ..work import deps2, engine, events, policy, runs, storage
 from ..work import settings as wsettings
 from ..work import profiles as P
 from ..work.contracts import ExecUnavailable
@@ -216,9 +218,9 @@ def get_run(rid: str, ctx: Ctx = Depends(current)):
 
 @router.get("/runs/{rid}/events")
 async def run_events(rid: str, request: Request, since: int = Query(0, ge=0), focus: str = Query("", max_length=400),
-                     ctx: Ctx = Depends(current)):
+                     include_reasoning: int = Query(0, ge=0, le=1), ctx: Ctx = Depends(current)):
     """SSE: durable events after `since` (or Last-Event-ID), then live; `delta` frames only for the focused agent ids
-    (`focus=*`: every agent of this run). A turn already in progress is sent from its first word."""
+    (`focus=*`: every agent of this run). Internal reasoning deltas are excluded unless `include_reasoning=1`."""
     r = run(runs.run_for, ctx.s, ctx.user.id, rid)
     want = {x for x in focus.split(",") if x.strip()}
     if events.ALL in want:
@@ -233,7 +235,7 @@ async def run_events(rid: str, request: Request, since: int = Query(0, ge=0), fo
     st, org_id = ctx.st, r.org_id
     ctx.s.commit()  # a stream must not hold a connection
     return StreamingResponse(events.sse(st, run_id=rid, org_id=org_id, since_id=last, focus=want,
-                                        is_disconnected=request.is_disconnected),
+                                        is_disconnected=request.is_disconnected, include_reasoning=bool(include_reasoning)),
                              media_type="text/event-stream", headers=SSE_HEADERS)
 
 
@@ -245,14 +247,20 @@ def transcript(rid: str, aid: str, ctx: Ctx = Depends(current)):
     return runs.transcript(ctx.st, ctx.s, r, a)
 
 
+class CancelIn(BaseModel):
+    mode: Literal["normal", "graceful", "hard"] = "normal"
+
+
 @router.post("/runs/{rid}/cancel")
-def cancel_run(rid: str, ctx: Ctx = Depends(current)):
+def cancel_run(rid: str, body: CancelIn | None = Body(default=None), ctx: Ctx = Depends(current)):
     st = ctx.st
+    mode = body.mode if body is not None else "normal"
     r = run(runs.run_for, ctx.s, ctx.user.id, rid)
     if r.status in runs.RUN_TERMINAL:
         return runs.run_out(r)
-    out = runs.cancel_tree(st, ctx.s, r, reason="Cancelled by you.", by=ctx.user.id)
-    _audit(ctx, "work.run.cancel", rid, r.org_id, live=len(out["live"]))
+    reason = {"normal": "Cancelled by you.", "graceful": "Stopped gracefully by you.", "hard": "Hard-stopped by you."}[mode]
+    out = runs.cancel_tree(st, ctx.s, r, reason=reason, by=ctx.user.id, mode=mode)
+    _audit(ctx, "work.run.cancel", rid, r.org_id, live=len(out["live"]), mode=mode)
     events.on_commit(st, ctx.s, lambda: engine.after_api_cancel(st, out))
     return runs.run_out(r)
 
@@ -378,11 +386,72 @@ async def ws_tree(kind: Literal["projects", "conversations"], oid: str, path: st
     ws, _org, _prj = _workspace(ctx, kind, oid)
     be = _backend(ctx)
     p = _path(path)
+    st = ctx.st
     ctx.s.commit()
     await _host(be.ensure_workspace(ws))
     rows = await _host(be.list_files(ws, p, depth=depth))
-    return {"path": p, "entries": [{"path": e.path, "kind": e.kind, "size": e.size, "mtime": e.mtime}
+    origins = await asyncio.to_thread(storage.ws_origins, st, ws)
+    return {"path": p, "entries": [{"path": e.path, "kind": e.kind, "size": e.size, "mtime": e.mtime,
+                                    "origin": storage.file_origin(origins, e.path) if e.kind == "file" else None}
                                    for e in sorted(rows, key=lambda e: e.path)[:5000]], "truncated": len(rows) > 5000}
+
+
+@router.get("/{kind}/{oid}/workspace/search")
+async def ws_search(kind: Literal["projects", "conversations"], oid: str, q: str = Query("", max_length=300),
+                    ctx: Ctx = Depends(current)):
+    ws, _org, _prj = _workspace(ctx, kind, oid)
+    be = _backend(ctx)
+    needle = q.strip().lower()
+    st = ctx.st
+    ctx.s.commit()
+    await _host(be.ensure_workspace(ws))
+    rows = await _host(be.list_files(ws, "", depth=6))
+    origins = await asyncio.to_thread(storage.ws_origins, st, ws)
+    matched = [e for e in sorted(rows, key=lambda e: e.path) if not needle or needle in e.path.lower()][:500]
+    return {"query": q.strip(), "entries": [{"path": e.path, "kind": e.kind, "size": e.size, "mtime": e.mtime,
+                                             "origin": storage.file_origin(origins, e.path) if e.kind == "file" else None}
+                                            for e in matched]}
+
+
+@router.get("/{kind}/{oid}/workspace/zip")
+async def ws_zip(kind: Literal["projects", "conversations"], oid: str, path: str = Query("", max_length=1000),
+                 ctx: Ctx = Depends(current)):
+    """Download a workspace directory (or the entire workspace when path='') as a ZIP archive."""
+    ws, _org, _prj = _workspace(ctx, kind, oid)
+    be = _backend(ctx)
+    p = _path(path)
+    cap = min(128_000_000, max(16_000_000, limits(ctx.st, ctx.s).upload_max_mb * 1_000_000))
+    ctx.s.commit()
+    await _host(be.ensure_workspace(ws))
+    rows = await _host(be.list_files(ws, p, depth=6))
+    files = [e for e in sorted(rows, key=lambda e: e.path) if e.kind == "file"]
+    total = 0
+    pairs: list[tuple[str, bytes]] = []
+    prefix = (p + "/") if p else ""
+    for e in files[:2000]:
+        if e.size > 64_000_000 or total + e.size > cap:
+            raise _err("too_large", "This folder exceeds the ZIP download size limit.", 413)
+        data = await _host(be.read_file(ws, e.path, max_bytes=min(64_000_000, cap - total + 1)))
+        total += len(data)
+        if total > cap:
+            raise _err("too_large", "This folder exceeds the ZIP download size limit.", 413)
+        rel = e.path[len(prefix):] if prefix and e.path.startswith(prefix) else e.path
+        pairs.append((rel or e.path.rsplit("/", 1)[-1], data))
+
+    def build_zip() -> bytes:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            if not pairs:
+                zf.writestr(".empty", b"")
+            for arc, raw in pairs:
+                zf.writestr(arc, raw)
+        return buf.getvalue()
+
+    archive = await asyncio.to_thread(build_zip)
+    base_raw = p.rsplit("/", 1)[-1] if p else f"workspace-{oid[:12]}"
+    safe_name = "".join(c if c.isalnum() or c in "-_." else "_" for c in base_raw).strip("_.") or "workspace"
+    return Response(archive, media_type="application/zip",
+                    headers={**NO_STORE, "Content-Disposition": f'attachment; filename="{safe_name}.zip"'})
 
 
 @router.get("/{kind}/{oid}/workspace/file")
@@ -404,11 +473,12 @@ async def ws_read(kind: Literal["projects", "conversations"], oid: str, path: st
 @router.put("/{kind}/{oid}/workspace/file")
 async def ws_write(kind: Literal["projects", "conversations"], oid: str, request: Request, path: str = Query(..., max_length=1000),
                    ctx: Ctx = Depends(current)):
-    """Upload: the raw request body, or a multipart form with one 'file' field."""
-    ws, org, _prj = _workspace(ctx, kind, oid)
+    """Upload: the raw request body, or a multipart form with one 'file' field. Recorded with origin='source'."""
+    ws, org, prj = _workspace(ctx, kind, oid)
     be = _backend(ctx)
     p = _path(path, root=False)
     cap = limits(ctx.st, ctx.s).upload_max_mb * 1_000_000
+    st = ctx.st
     ctx.s.commit()
     if (request.headers.get("content-type") or "").startswith("multipart/form-data"):
         form = await request.form(max_files=1)
@@ -427,21 +497,32 @@ async def ws_write(kind: Literal["projects", "conversations"], oid: str, request
         raise _err("too_large", f"Uploads are limited to {cap // 1_000_000} MB.", 413)
     await _host(be.ensure_workspace(ws))
     await _host(be.write_file(ws, p, data))
+    await asyncio.to_thread(storage.ws_mark_origin, st, ws, p, "source")
     await abegin_write(ctx)
     _audit(ctx, "work.workspace.upload", f"{kind}/{oid}", org, path=p, bytes=len(data))
+    q_runs = select(WkRun).where(WkRun.status.not_in(runs.RUN_TERMINAL))
+    q_runs = q_runs.where(WkRun.project_id == prj) if prj else q_runs.where(WkRun.conversation_id == oid)
+    for r in ctx.s.execute(q_runs).scalars():
+        runs._ev(st, ctx.s, r, "workspace_changed", {"action": "upload", "path": p, "origin": "source", "size": len(data)})
     return {"path": p, "size": len(data)}
 
 
 @router.delete("/{kind}/{oid}/workspace/file")
 async def ws_delete(kind: Literal["projects", "conversations"], oid: str, path: str = Query(..., max_length=1000),
                     ctx: Ctx = Depends(current)):
-    ws, org, _prj = _workspace(ctx, kind, oid)
+    ws, org, prj = _workspace(ctx, kind, oid)
     be = _backend(ctx)
     p = _path(path, root=False)
+    st = ctx.st
     ctx.s.commit()
     await _host(be.delete_file(ws, p))
+    await asyncio.to_thread(storage.ws_mark_origin, st, ws, p, None)
     await abegin_write(ctx)
     _audit(ctx, "work.workspace.delete", f"{kind}/{oid}", org, path=p)
+    q_runs = select(WkRun).where(WkRun.status.not_in(runs.RUN_TERMINAL))
+    q_runs = q_runs.where(WkRun.project_id == prj) if prj else q_runs.where(WkRun.conversation_id == oid)
+    for r in ctx.s.execute(q_runs).scalars():
+        runs._ev(st, ctx.s, r, "workspace_changed", {"action": "delete", "path": p, "origin": None})
     return {"path": p, "deleted": True}
 
 

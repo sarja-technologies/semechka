@@ -1,6 +1,7 @@
 import DOMPurify from 'dompurify';
 import { citeParts, HAS_CITE } from './chat/web';
-import { prepareMarkdown, protectUserText } from './mdfix';
+import { extractMath, injectMathHtml } from './math';
+import { prepareMarkdown } from './mdfix';
 import { makeAnswerMarked, makeTypedMarked, markdownHtml, typedHtml } from './markdown-setup';
 import hljs from 'highlight.js/lib/core';
 import js from 'highlight.js/lib/languages/javascript';
@@ -15,18 +16,40 @@ import rust from 'highlight.js/lib/languages/rust';
 import go from 'highlight.js/lib/languages/go';
 import yaml from 'highlight.js/lib/languages/yaml';
 import c from 'highlight.js/lib/languages/c';
-for (const [n, l] of Object.entries({ javascript: js, typescript: ts, python: py, bash, json, css, xml, sql, rust, go, yaml, c })) hljs.registerLanguage(n, l);
-hljs.registerAliases(['js', 'jsx'], { languageName: 'javascript' });
+import cpp from 'highlight.js/lib/languages/cpp';
+import java from 'highlight.js/lib/languages/java';
+import csharp from 'highlight.js/lib/languages/csharp';
+import ruby from 'highlight.js/lib/languages/ruby';
+import php from 'highlight.js/lib/languages/php';
+import swift from 'highlight.js/lib/languages/swift';
+import kotlin from 'highlight.js/lib/languages/kotlin';
+import diff from 'highlight.js/lib/languages/diff';
+import dockerfile from 'highlight.js/lib/languages/dockerfile';
+import ini from 'highlight.js/lib/languages/ini';
+import mdLang from 'highlight.js/lib/languages/markdown';
+for (const [n, l] of Object.entries({
+  javascript: js, typescript: ts, python: py, bash, json, css, xml, sql, rust, go, yaml, c,
+  cpp, java, csharp, ruby, php, swift, kotlin, diff, dockerfile, ini, markdown: mdLang
+})) hljs.registerLanguage(n, l);
+hljs.registerAliases(['js', 'jsx', 'mjs', 'cjs'], { languageName: 'javascript' });
 hljs.registerAliases(['ts', 'tsx'], { languageName: 'typescript' });
 hljs.registerAliases(['sh', 'shell', 'zsh'], { languageName: 'bash' });
-hljs.registerAliases(['html', 'svg'], { languageName: 'xml' });
+hljs.registerAliases(['html', 'svg', 'svelte'], { languageName: 'xml' });
 hljs.registerAliases(['py'], { languageName: 'python' });
+hljs.registerAliases(['cc', 'cxx', 'hpp', 'h++'], { languageName: 'cpp' });
+hljs.registerAliases(['cs', 'dotnet'], { languageName: 'csharp' });
+hljs.registerAliases(['rb'], { languageName: 'ruby' });
+hljs.registerAliases(['kt', 'kts'], { languageName: 'kotlin' });
+hljs.registerAliases(['patch'], { languageName: 'diff' });
+hljs.registerAliases(['docker'], { languageName: 'dockerfile' });
+hljs.registerAliases(['toml', 'conf', 'cfg'], { languageName: 'ini' });
+hljs.registerAliases(['md'], { languageName: 'markdown' });
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 // lenientBold (mdfix.ts): a bold run the built-in rule refuses, read the same way.
 const renderer = {
     code({ text, lang }: { text: string; lang?: string }) {
-      const l = (lang || '').split(/\s/)[0];
+      const l = (lang || '').split(/\s/)[0].toLowerCase();
       const body = l && hljs.getLanguage(l) ? hljs.highlight(text, { language: l, ignoreIllegals: true }).value : esc(text);
       // The Copy button is wired by event delegation in Markdown.svelte; it copies the code's text content.
       return `<div class="codeblock"><div class="codehead"><span class="lang">${l ? esc(l) : 'text'}</span><button type="button" class="copy-code">Copy</button></div><pre><code class="hljs${l ? ' language-' + esc(l) : ''}">${body}</code></pre></div>`;
@@ -42,8 +65,11 @@ DOMPurify.addHook('afterSanitizeAttributes', (node: Element) => {
 });
 
 export function renderMarkdown(src: string): string {
-  const html = markdownHtml(md, src || '');
-  return DOMPurify.sanitize(html, { USE_PROFILES: { html: true }, FORBID_TAGS: ['style', 'form', 'input', 'img', 'iframe'], FORBID_ATTR: ['style'] });
+  const prepped = prepareMarkdown(src || '');
+  const { text: masked, math } = extractMath(prepped);
+  const html = md.parse(masked, { async: false }) as string;
+  const clean = DOMPurify.sanitize(html, { USE_PROFILES: { html: true }, FORBID_TAGS: ['style', 'form', 'input', 'img', 'iframe'], FORBID_ATTR: ['style'] });
+  return math.length ? injectMathHtml(clean, math) : clean;
 }
 
 /** What a person typed, as Markdown: formatting they wrote shows; everything else is shown as typed (protectUserText). */

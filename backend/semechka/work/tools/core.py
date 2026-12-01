@@ -19,7 +19,7 @@ import time
 
 from sqlalchemy import select
 
-from .. import deps2, runs
+from .. import deps2, runs, storage
 from ..contracts import ArtifactRef, ExecUnavailable, ToolCtx, ToolResult, ToolSpec
 from ..journal import (clock, AGENT_TERMINAL, TASK_TERMINAL, Limits, clip, dec, first_line, in_db, owned, read,
                        at_run_second, run_in, stage, write)
@@ -187,6 +187,7 @@ async def _write_file(ctx: ToolCtx, args: dict) -> ToolResult:
                         "with a command.")
     await _refuse_other_agents_file(ctx, path, "write")
     await be.write_file(ctx.workspace_id, path, data)
+    await run_in("tool", lambda: storage.ws_mark_origin(ctx.st, ctx.workspace_id, path, "generated"))
     return ToolResult(content=f"Wrote {path} ({len(data)} bytes, {content.count(chr(10)) + (1 if content else 0)} lines).",
                       summary=f"Wrote {path}", data={"path": path, "bytes": len(data)})
 
@@ -210,12 +211,14 @@ async def _edit_file(ctx: ToolCtx, args: dict) -> ToolResult:
     if n > 1 and not args.get("replace_all"):
         raise ToolError(f"old_text appears {n} times in {path}. Add surrounding lines to make it unique, or set replace_all.")
     out = text.replace(old, new) if args.get("replace_all") else text.replace(old, new, 1)
-    if len(out.encode("utf-8")) > WRITE_MAX_BYTES:
+    encoded = out.encode("utf-8")
+    if len(encoded) > WRITE_MAX_BYTES:
         raise ToolError("The edited file would be larger than the write limit.")
-    await be.write_file(ctx.workspace_id, path, out.encode("utf-8"))
+    await be.write_file(ctx.workspace_id, path, encoded)
+    await run_in("tool", lambda: storage.ws_mark_origin(ctx.st, ctx.workspace_id, path, "generated"))
     count = n if args.get("replace_all") else 1
     return ToolResult(content=f"Edited {path}: {count} replacement{'s' if count != 1 else ''}.", summary=f"Edited {path}",
-                      data={"path": path, "replacements": count})
+                      data={"path": path, "replacements": count, "bytes": len(encoded)})
 
 
 async def _delete_file(ctx: ToolCtx, args: dict) -> ToolResult:
@@ -228,7 +231,25 @@ async def _delete_file(ctx: ToolCtx, args: dict) -> ToolResult:
         if ctx.resumed:
             return ToolResult(content=f"{path} is already deleted.", summary=f"Deleted {path}", data={"path": path})
         raise ToolError(f"There is no file '{path}' in the workspace.") from None
+    await run_in("tool", lambda: storage.ws_mark_origin(ctx.st, ctx.workspace_id, path, None))
     return ToolResult(content=f"Deleted {path}.", summary=f"Deleted {path}", data={"path": path})
+
+
+async def _search_files(ctx: ToolCtx, args: dict) -> ToolResult:
+    be = _be(ctx)
+    q = str(args.get("query") or "").strip().lower()
+    if not q:
+        raise ToolError("query must not be empty.")
+    path = norm_path(args.get("path"))
+    try:
+        rows = await be.list_files(ctx.workspace_id, path, depth=6)
+    except FileNotFoundError:
+        rows = []
+    hits = [e for e in sorted(rows, key=lambda e: e.path) if q in e.path.lower()][:200]
+    lines = [f"{e.path}/" if e.kind == "dir" else f"{e.path}  ({e.size} bytes)" for e in hits]
+    return ToolResult(content="\n".join(lines) if lines else f"No files matching '{q}' in /work.",
+                      summary=f"Searched workspace for '{q[:50]}' ({len(hits)} matches)",
+                      data={"query": q, "matches": [{"path": e.path, "kind": e.kind, "size": e.size} for e in hits]})
 
 
 # ---- commands ----------------------------------------------------------------------------------------------------------------
@@ -411,6 +432,140 @@ async def _publish_artifact(ctx: ToolCtx, args: dict) -> ToolResult:
                               "Artifacts panel; mention it in your answer.",
                       summary=f"Published {t}" + ("" if new else " (already published)"),
                       artifacts=[ArtifactRef(artifact_id=aid, title=t, kind=k)], data={"artifact_id": aid, "bytes": len(data)})
+
+
+async def _publish_section(ctx: ToolCtx, args: dict) -> ToolResult:
+    """Publish a completed section of the response mid-run while execution continues."""
+    heading = str(args.get("heading") or "").strip()[:200]
+    body = str(args.get("content") or "").strip()
+    if not body:
+        raise ToolError("content must be non-empty Markdown for the published section.")
+    section_md = (f"## {heading}\n\n{body}" if heading and not body.lstrip().startswith("#") else body)[:20000]
+
+    def tx(s, run, a):
+        runs._ev(ctx.st, s, run, "answer_section", {"heading": heading, "text": section_md}, agent_id=a.id, task_id=a.task_id)
+        return len(section_md)
+    chars = await _fenced(ctx, tx)
+    return ToolResult(content=f"Published section{' \"' + heading + '\"' if heading else ''} ({chars} chars) to the conversation.",
+                      summary=f"Published section {heading or '(untitled)'}", data={"heading": heading, "chars": chars})
+
+
+def _safe_filename(title: str, ext: str, explicit_path: str | None) -> str:
+    if explicit_path and str(explicit_path).strip():
+        p = norm_path(str(explicit_path), allow_root=False)
+        return p if p.lower().endswith(ext) else p + ext
+    slug = "".join(c if c.isalnum() or c in "-_ " else "" for c in (title or "deliverable")).strip().replace(" ", "-")[:60] or "deliverable"
+    return f"{slug.lower()}{ext}"
+
+
+async def _save_generated_deliverable(ctx: ToolCtx, *, title: str, kind: str, mime: str, ext: str, path_arg: str | None,
+                                      data: bytes) -> ToolResult:
+    rel = _safe_filename(title, ext, path_arg)
+    saved_ws = None
+    if ctx.exec is not None and ctx.workspace_id:
+        await _refuse_other_agents_file(ctx, rel, "write")
+        await ctx.exec.ensure_workspace(ctx.workspace_id)
+        await ctx.exec.write_file(ctx.workspace_id, rel, data)
+        await run_in("tool", lambda: storage.ws_mark_origin(ctx.st, ctx.workspace_id, rel, "generated"))
+        saved_ws = rel
+    digest = hashlib.sha256(data).hexdigest()
+    prof_mod = deps2.profiles(ctx.st)
+
+    def tx(s, run, a):
+        old = s.execute(select(WorkArtifact2).where(WorkArtifact2.run_id == run.id, WorkArtifact2.sha256 == digest,
+                                                    WorkArtifact2.title == title)).scalars().first()
+        if old is not None:
+            return old.id, old.title, old.kind
+        row = prof_mod.save_artifact(ctx.st, s, org_id=run.org_id, owner_user_id=run.user_id, profile_id=run.profile_id,
+                                     project_id=run.project_id, run_id=run.id, conversation_id=run.conversation_id,
+                                     title=title, kind=kind, mime=mime, data=data, workspace_path=saved_ws)
+        return row.id, row.title, row.kind
+
+    aid, t, k = await _fenced(ctx, tx)
+    where = f" (saved to /work/{saved_ws} and Artifacts)" if saved_ws else " (published to Artifacts)"
+    return ToolResult(content=f"Generated {t}{where} (artifact {aid}, {len(data)} bytes).",
+                      summary=f"Created {t} ({ext.lstrip('.')})",
+                      artifacts=[ArtifactRef(artifact_id=aid, title=t, kind=k)],
+                      data={"artifact_id": aid, "path": saved_ws or "", "bytes": len(data)})
+
+
+async def _create_document(ctx: ToolCtx, args: dict) -> ToolResult:
+    from ... import docgen_svc
+    title = str(args.get("title") or "").strip()[:200]
+    if not title:
+        raise ToolError("title is required.")
+    blocks = args.get("blocks") or args.get("sections") or args.get("content") or args.get("markdown")
+    if isinstance(blocks, str):
+        try:
+            blocks = json.loads(blocks)
+        except ValueError:
+            blocks = [{"type": "paragraph", "text": p.strip()} for p in blocks.split("\n\n") if p.strip()] or [{"type": "paragraph", "text": blocks}]
+    if isinstance(blocks, list):
+        norm: list[dict] = []
+        for item in blocks:
+            if isinstance(item, str):
+                norm.append({"type": "paragraph", "text": item})
+            elif isinstance(item, dict) and "type" not in item:
+                if item.get("heading") or item.get("title"):
+                    norm.append({"type": "heading", "text": item.get("heading") or item.get("title"), "level": item.get("level", 1)})
+                body = item.get("text") or item.get("markdown") or item.get("content")
+                if body:
+                    norm.append({"type": "paragraph", "text": body})
+                if isinstance(item.get("bullets") or item.get("items"), list):
+                    norm.append({"type": "bullets", "items": item.get("bullets") or item.get("items")})
+            else:
+                norm.append(item)
+        blocks = norm
+    try:
+        data = await run_in("tool", lambda: docgen_svc.make_docx(title, blocks))
+    except docgen_svc.DocError as e:
+        raise ToolError(str(e)) from None
+    return await _save_generated_deliverable(
+        ctx, title=title, kind="document",
+        mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ext=".docx", path_arg=args.get("path"), data=data)
+
+
+async def _create_spreadsheet(ctx: ToolCtx, args: dict) -> ToolResult:
+    from ... import docgen_svc
+    title = str(args.get("title") or "").strip()[:200]
+    if not title:
+        raise ToolError("title is required.")
+    sheets = args.get("sheets")
+    if isinstance(sheets, str):
+        try:
+            sheets = json.loads(sheets)
+        except ValueError:
+            raise ToolError("sheets must be an object mapping sheet names to row arrays.") from None
+    try:
+        data = await run_in("tool", lambda: docgen_svc.make_xlsx(sheets))
+    except docgen_svc.DocError as e:
+        raise ToolError(str(e)) from None
+    return await _save_generated_deliverable(
+        ctx, title=title, kind="data",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ext=".xlsx", path_arg=args.get("path"), data=data)
+
+
+async def _create_presentation(ctx: ToolCtx, args: dict) -> ToolResult:
+    from ... import docgen_svc
+    title = str(args.get("title") or "").strip()[:200]
+    if not title:
+        raise ToolError("title is required.")
+    slides = args.get("slides")
+    if isinstance(slides, str):
+        try:
+            slides = json.loads(slides)
+        except ValueError:
+            raise ToolError("slides must be an array of {title, bullets, notes} objects.") from None
+    try:
+        data = await run_in("tool", lambda: docgen_svc.make_pptx(title, slides))
+    except docgen_svc.DocError as e:
+        raise ToolError(str(e)) from None
+    return await _save_generated_deliverable(
+        ctx, title=title, kind="document",
+        mime="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        ext=".pptx", path_arg=args.get("path"), data=data)
 
 
 async def _search_knowledge(ctx: ToolCtx, args: dict) -> ToolResult:
@@ -661,6 +816,8 @@ def core_tools() -> list[ToolSpec]:
     return [
         ToolSpec("list_files", "List files and folders in the project workspace (/work). path is relative; depth 1-4.",
                  _obj({"path": S, "depth": I}), "read", _list_files, requires=ws, timeout_s=60),
+        ToolSpec("search_files", "Search workspace file and folder paths matching query across /work.",
+                 _obj({"query": S, "path": S}, ["query"]), "read", _search_files, requires=ws, timeout_s=60),
         ToolSpec("read_file", "Read a text file from the workspace, optionally a line range (start_line, end_line, 1-based).",
                  _obj({"path": S, "start_line": I, "end_line": I, "max_chars": I}, ["path"]), "read", _read_file, requires=ws,
                  timeout_s=60),
@@ -688,6 +845,21 @@ def core_tools() -> list[ToolSpec]:
                                                                        "image", "other"]},
                        "path": S, "content": S, "report_id": S, "mime": S}, ["title"]), "propose", _publish_artifact,
                  timeout_s=300),
+        ToolSpec("publish_section", "Publish a completed Markdown section of your response to the conversation while continuing "
+                                    "multi-step execution.",
+                 _obj({"heading": S, "content": S}, ["content"]), "propose", _publish_section, roles={"lead"}, timeout_s=30),
+        ToolSpec("create_document", "Generate a formatted Word (.docx) document deliverable from structured blocks "
+                                    "({type: 'heading'|'paragraph'|'bullets'|'numbered'|'table'|'source_list', ...}) and publish it.",
+                 _obj({"title": S, "path": S, "blocks": {"type": "array", "items": {"type": "object"}}}, ["title", "blocks"]),
+                 "write", _create_document, timeout_s=120),
+        ToolSpec("create_spreadsheet", "Generate an Excel (.xlsx) spreadsheet deliverable from {sheet_name: [[row_values, ...]]} "
+                                       "and publish it.",
+                 _obj({"title": S, "path": S, "sheets": {"type": "object"}}, ["title", "sheets"]),
+                 "write", _create_spreadsheet, timeout_s=120),
+        ToolSpec("create_presentation", "Generate a PowerPoint (.pptx) presentation deliverable from slides "
+                                        "([{title, bullets, notes}]) and publish it.",
+                 _obj({"title": S, "path": S, "slides": {"type": "array", "items": {"type": "object"}}}, ["title", "slides"]),
+                 "write", _create_presentation, timeout_s=120),
         ToolSpec("search_knowledge", "Search the profile's knowledge, memories, decisions and findings (and the project's).",
                  _obj({"query": S, "max_tokens": I}, ["query"]), "read", _search_knowledge, requires={"knowledge"}, timeout_s=120),
         ToolSpec("remember", "Propose a memory for this profile (the person reviews it): a durable fact, preference, context or "

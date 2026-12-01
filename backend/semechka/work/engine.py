@@ -119,16 +119,28 @@ class Supervisor:
         return sem
 
     # ---- in-process control (callable from any thread) -------------------------------------------------------------------
-    def cancel_agents(self, ids) -> None:
+    def cancel_agents(self, ids, *, hard: bool = False) -> None:
         ids = list(ids or [])
         if ids and self.loop is not None and not self.loop.is_closed():
-            self.loop.call_soon_threadsafe(self._cancel_local, ids)
+            self.loop.call_soon_threadsafe(self._cancel_local, ids, hard)
 
-    def _cancel_local(self, ids) -> None:
+    def _cancel_local(self, ids, hard: bool = False) -> None:
         for aid in ids:
             r = self.runners.get(aid)
             if r is not None:
-                r.request_cancel()
+                r.request_cancel(hard=hard)
+        self.kick()
+
+    def graceful_agents(self, ids) -> None:
+        ids = list(ids or [])
+        if ids and self.loop is not None and not self.loop.is_closed():
+            self.loop.call_soon_threadsafe(self._graceful_local, ids)
+
+    def _graceful_local(self, ids) -> None:
+        for aid in ids:
+            r = self.runners.get(aid)
+            if r is not None:
+                r.request_graceful_stop()
         self.kick()
 
     def interrupt(self, agent_id: str | None) -> None:
@@ -162,7 +174,7 @@ class Supervisor:
     async def research(self):
         return await in_db(read, self.st, lambda s: deps2.research_client(self.st, s))
 
-    async def cancel_exec(self, handle: str) -> None:
+    async def cancel_exec(self, handle: str, *, run_id: str | None = None) -> None:
         """Kill a command through its exec handle '<backend>:<exec id>' (the workhost kills the process group)."""
         try:
             be = await self.backend()
@@ -172,8 +184,14 @@ class Supervisor:
             if name != be.name:
                 return
             await be.exec_cancel(exec_id)
-        except Exception:
+        except Exception as e:
             log.warning("work2: cancelling command %s failed", handle, exc_info=True)
+            if run_id:
+                try:
+                    await in_db(write, self.st, lambda s: runs.record_uncancellable(
+                        self.st, s, run_id, "run_command", f"Exec handle {handle[:40]} could not be cancelled ({type(e).__name__})"))
+                except Exception:
+                    pass
 
     async def after_run(self, effects: dict) -> None:
         """Side effects of a finished run: stop leftover agents and commands, schedule memory proposals (best effort)."""
@@ -696,14 +714,21 @@ def interrupt(st, agent_id: str | None) -> None:
 
 
 def after_api_cancel(st, out: dict) -> None:
-    """After a cancel committed: stop live runners, kill their commands (the supervisor does it on its loop)."""
+    """After a cancel committed: stop live runners, kill their commands, and close containers immediately on hard stop."""
     sup = get(st)
     if sup is None:
         return
-    sup.cancel_agents(out.get("live") or [])
-    if out.get("exec") and sup.loop is not None and not sup.loop.is_closed():
-        for h in out["exec"]:
-            asyncio.run_coroutine_threadsafe(sup.cancel_exec(h), sup.loop)
+    hard = bool(out.get("hard"))
+    rid = out.get("run_id")
+    if out.get("live"):
+        sup.cancel_agents(out["live"], hard=hard)
+    if out.get("graceful"):
+        sup.graceful_agents(out["graceful"])
+    if sup.loop is not None and not sup.loop.is_closed():
+        for h in out.get("exec") or []:
+            asyncio.run_coroutine_threadsafe(sup.cancel_exec(h, run_id=rid), sup.loop)
+        if out.get("close_sessions"):
+            asyncio.run_coroutine_threadsafe(sup._close_sessions(out["close_sessions"]), sup.loop)
     sup.kick()
 
 

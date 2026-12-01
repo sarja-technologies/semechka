@@ -161,15 +161,18 @@ export async function startConversation(page: Page, text: string) {
 export const mobile = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true };
 /** The run's agents, from the button on its line (the panel never opens on its own). */
 export async function openAgents(page: Page) { await page.getByRole('button', { name: /^\d+ agents$/ }).first().click({ timeout: 45_000 }); }
-/** Open a full view of the right panel from its heading in the list (the heading is the button that opens it). "Agents"
- *  goes back to the list. Back is pressed until the list shows, then the heading is pressed. */
+/** Open a view of the Work sidebar: Agents, Files and Artifacts are the three switchable tabs; Sources, Terminal and Browser are
+ *  opened from the quiet row under them (and Back returns to the tab that was open). */
 export async function openTab(panel: Locator, name: string) {
   const back = panel.getByTestId('panel-back');
   for (let i = 0; i < 3 && (await back.count()); i++) { await back.click(); await panel.page().waitForTimeout(50); }
-  if (name === 'Agents') { await expect(panel.locator('section[data-section="agents"]')).toBeVisible(); return; }
-  await panel.getByRole('heading', { name, exact: true, level: 2 }).getByRole('button', { name, exact: true }).click();
+  if (['Agents', 'Files', 'Artifacts'].includes(name)) {
+    await panel.getByRole('tab', { name: new RegExp(`^${name}`) }).click();
+    await expect(panel.getByRole('tab', { name: new RegExp(`^${name}`), selected: true })).toBeVisible();
+    return;
+  }
+  await panel.locator(`[data-panel-ctx="${name.toLowerCase()}"]`).click();
   await expect(panel.getByTestId('panel-back')).toBeVisible();
-  await expect(panel.getByRole('heading', { name, exact: true, level: 2 })).toBeVisible();
 }
 /** The document itself never scrolls, sideways or down: the app fills the screen and only its panes scroll. */
 export async function noOverflow(page: Page) {

@@ -194,8 +194,8 @@ def mode_state(s, p: perms.Principal, st, mode: str) -> dict:
         return {"enabled": False, "reason": "Turned off by your administrator.", "code": "disabled"}
     if not p.can(f"mode.{mode}"):
         return {"enabled": False, "reason": "Your group has no access.", "code": "forbidden"}
-    if mode == "work":  # the Work Mode feature switch is separate from the mode switch: both must be on
-        if not st.settings.deployment(s, "work.enabled"):
+    if mode == "work":  # the Work Mode feature switch is separate from the mode switch: either Work v2 or legacy Work must be on
+        if not (st.settings.deployment(s, "work2.enabled") or st.settings.deployment(s, "work.enabled")):
             return {"enabled": False, "reason": "Work Mode is not switched on for this server.", "code": "disabled"}
     if mode in ("image", "video"):  # media block: implemented exactly when a media-capable backend is connected
         from . import media_svc

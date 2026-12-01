@@ -5,11 +5,27 @@
 // reconnect or a full replay from since=0 never duplicates anything); ephemeral `delta` frames only ever touch the live buffers
 // that the next complete `step` / `tool_result` replaces. Updates are immutable (the store keeps the fold in $state.raw), and a
 // batch that changes nothing returns the very same object.
-import type { AgentRec, ArtifactRec, BrowserSession, Message, RunRec, SourceRec, TaskRec, WorkEvent } from './types';
+import type { AgentRec, ArtifactRec, BrowserSession, CancelMode, Message, RunRec, SourceRec, TaskRec, UncancellableOp, WorkEvent } from './types';
 import { doingText } from './doing.ts';
 import { plainWords, toolTitle } from './format.ts';
 
 export const OUTPUT_CAP = 64 * 1024;
+
+/** Strip any inline <think>...</think> or <thinking>...</thinking> tags from text as a client-side privacy safeguard. */
+export function stripThink(raw: string): string {
+  if (!raw || !raw.includes('<')) return raw;
+  let s = raw;
+  for (const [op, cl] of [['<think>', '</think>'], ['<thinking>', '</thinking>'], ['<seed:think>', '</seed:think>'], ['<|thought|>', '</|thought|>']]) {
+    const pairRe = new RegExp(op.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '[\\s\\S]*?' + cl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+    s = s.replace(pairRe, '');
+    const low = s.toLowerCase();
+    const clPos = low.indexOf(cl), opPos = low.indexOf(op);
+    if (clPos >= 0 && (opPos < 0 || clPos < opPos)) s = s.slice(clPos + cl.length);
+    const remOp = s.toLowerCase().indexOf(op);
+    if (remOp >= 0) s = s.slice(0, remOp);
+  }
+  return s;
+}
 
 export type ToolView = {
   id: string; agent_id: string; tool: string; title: string; effect?: string; args?: Record<string, unknown> | null;
@@ -26,8 +42,13 @@ export type Item =
       /** the model's real speed for this reply, when its step event carried one (older steps have none) */ tps?: number; tps_source?: string }
   | { k: 'tool'; key: string; id: string; agent_id: string }
   | { k: 'approval'; key: string; id: string; agent_id: string }
+  | { k: 'activity'; key: string; phase: string; label: string; detail?: string; agent_id?: string | null; ts?: number }
+  | { k: 'section'; key: string; id: string; heading: string; markdown: string; agent_id?: string | null; ts?: number }
   | { k: 'notice'; key: string; text: string; level: string; agent_id?: string | null; ts?: number }
   | { k: 'inbox'; key: string; kind: string; text?: string; agent_id?: string | null; ts?: number };
+
+export type SectionView = { id: string; heading: string; markdown: string; agent_id?: string | null; ts?: number };
+export type ActivityEventView = { key: string; phase: string; label: string; detail?: string; agent_id?: string | null; ts?: number };
 /** The model call in progress (`on`; `call` counts the attempts at this step) and what it has produced so far; `draft` is a tool call the model is still writing.
  *  `gap`: a piece was missed, so the saved step's own text is read instead of keeping this one. */
 export type Live = { text: string; reasoning: string; on: boolean; call: number; status: string; draft: { tool: string; index: number; args: string } | null; gap: boolean };
@@ -42,12 +63,18 @@ export type RunFold = {
   agents: Record<string, AgentView>;
   order: string[];
   tools: Record<string, ToolView>;
+  /** Every tool call ID across orchestrator and subagents in arrival order, for accurate run-level activity grouping. */
+  allToolOrder: string[];
   approvals: Record<string, ApprovalView>;
   /** the lead's steps and tool calls, every agent's approvals and run notices, in arrival order */
   timeline: Item[];
   tasks: TaskRec[];
   sources: SourceRec[];
   artifacts: ArtifactRec[];
+  sections: SectionView[];
+  activities: ActivityEventView[];
+  uncancellable: UncancellableOp[];
+  wsRev: number;
   browser: Record<string, BrowserView>;
   final: Message | null;
   delivered: string[];
@@ -61,7 +88,10 @@ const WAITING = new Set(['waiting_approval', 'waiting_children', 'waiting_input'
 export const agentActive = (a: { status: string }) => a.status === 'running' || a.status === 'cancelling' || WAITING.has(a.status);
 
 export function emptyRun(id: string): RunFold {
-  return { run: { id }, lastId: 0, agents: {}, order: [], tools: {}, approvals: {}, timeline: [], tasks: [], sources: [], artifacts: [], browser: {}, final: null, delivered: [], queued: [] };
+  return {
+    run: { id }, lastId: 0, agents: {}, order: [], tools: {}, allToolOrder: [], approvals: {}, timeline: [], tasks: [],
+    sources: [], artifacts: [], sections: [], activities: [], uncancellable: [], wsRev: 0, browser: {}, final: null, delivered: [], queued: []
+  };
 }
 
 /** The lead is the root of the tree: no parent (depth 0). With several roots the first one started is the lead. */
@@ -111,7 +141,10 @@ function addArtifact(d: RunFold, raw: unknown, ts: number) {
 }
 
 export function seed(f: RunFold, r: RunRec): RunFold {
-  const d: RunFold = { ...f, run: { ...f.run, ...stripRun(r) }, agents: { ...f.agents }, order: f.order.slice(), approvals: { ...f.approvals }, artifacts: f.artifacts.slice() };
+  const d: RunFold = {
+    ...f, run: { ...f.run, ...stripRun(r) }, agents: { ...f.agents }, order: f.order.slice(), approvals: { ...f.approvals },
+    artifacts: f.artifacts.slice(), uncancellable: Array.isArray(r.uncancellable_ops) ? r.uncancellable_ops.slice() : f.uncancellable.slice()
+  };
   // the run's saved artifacts from its snapshot: listed without replaying its events
   for (const x of r.artifacts ?? []) addArtifact(d, x, num(r.finished_at) ?? 0);
   if (num(r.used_tokens_in) !== undefined || num(r.used_tokens_out) !== undefined) d.run.used_tokens = (r.used_tokens_in ?? 0) + (r.used_tokens_out ?? 0);
@@ -165,8 +198,12 @@ const isLead = (d: RunFold, agent: string | null | undefined) => !agent || !d.ag
 /** Apply a batch of events. Returns `f` itself when nothing in the batch was new. */
 export function apply(f: RunFold, events: WorkEvent[]): RunFold {
   let d: RunFold | null = null;
-  const draft = () => (d ??= { ...f, run: { ...f.run }, agents: { ...f.agents }, order: f.order.slice(), tools: { ...f.tools }, approvals: { ...f.approvals },
-    timeline: f.timeline.slice(), tasks: f.tasks.slice(), sources: f.sources.slice(), artifacts: f.artifacts.slice(), browser: { ...f.browser }, delivered: f.delivered.slice(), queued: f.queued.slice() });
+  const draft = () => (d ??= {
+    ...f, run: { ...f.run }, agents: { ...f.agents }, order: f.order.slice(), tools: { ...f.tools }, allToolOrder: f.allToolOrder.slice(),
+    approvals: { ...f.approvals }, timeline: f.timeline.slice(), tasks: f.tasks.slice(), sources: f.sources.slice(), artifacts: f.artifacts.slice(),
+    sections: f.sections.slice(), activities: f.activities.slice(), uncancellable: f.uncancellable.slice(), wsRev: f.wsRev,
+    browser: { ...f.browser }, delivered: f.delivered.slice(), queued: f.queued.slice()
+  });
   let last = f.lastId;
   for (const ev of events) {
     if (!ev || !ev.type) continue;
@@ -205,7 +242,7 @@ function delta(d: RunFold, ev: WorkEvent): boolean {
     const tool = str(ev.tool), index = num(ev.index) ?? 0, cur = live.draft;
     live.draft = { tool, index, args: add(cur && cur.tool === tool && cur.index === index ? cur.args : '') };
   } else if (kind === 'reasoning') live.reasoning = add(live.reasoning);
-  else live.text = add(live.text);
+  else live.text = stripThink(add(live.text));
   a.live = live;
   return true;
 }
@@ -220,7 +257,11 @@ function durable(d: RunFold, ev: WorkEvent) {
       const snap = num((d.run as Record<string, unknown>).last_event_id), eid = num(ev.id);
       const stale = DONE.has(str(d.run.status)) && !DONE.has(s) && snap !== undefined && eid !== undefined && eid <= snap;
       if (s && !stale) d.run.status = s;
-      for (const k of ['error', 'title'] as const) if (ev[k] !== undefined) (d.run as any)[k] = ev[k];
+      for (const k of ['error', 'title', 'cancel_mode', 'graceful_stop'] as const) if (ev[k] !== undefined) (d.run as any)[k] = ev[k];
+      if (Array.isArray(ev.uncancellable_ops)) {
+        d.run.uncancellable_ops = ev.uncancellable_ops as UncancellableOp[];
+        d.uncancellable = ev.uncancellable_ops as UncancellableOp[];
+      }
       for (const k of ['started_at', 'finished_at'] as const) if (num(ev[k]) !== undefined) (d.run as any)[k] = ev[k];
       if (s === 'cancelling' || DONE.has(s)) for (const id of Object.keys(d.approvals)) if (!d.approvals[id].decision) d.approvals[id] = { ...d.approvals[id], decision: 'cancelled' };
       if (s === 'cancelling') return;
@@ -260,18 +301,15 @@ function durable(d: RunFold, ev: WorkEvent) {
     }
     case 'step': {
       const a = touchAgent(d, agent);
-      const text = str(ev.text ?? ev.content);
-      // the step event says how long its reasoning is but does not carry it. Its last words can still be on their way (they
-      // arrive after this event and are dropped above), so what streamed live is final only when it has that length; otherwise
-      // it stays on screen until the saved reasoning has been read from the agent's transcript
+      const text = stripThink(str(ev.text ?? ev.content));
       const reasoning = str(ev.reasoning) || (a && !a.live.gap ? a.live.reasoning : '');
       const has = !!ev.has_reasoning || !!reasoning;
       const partial = !!reasoning && !ev.reasoning && num(ev.reasoning_units) !== reasoning.length;
       if (a) { a.live = emptyLive(); a.stepTs = ts ?? a.stepTs; }
       if (!text.trim() && !has) return;   // a step that only called tools, without a thought: its calls say it all
       const tps = num(ev.tokens_per_s), tps_source = typeof ev.tps_source === 'string' ? ev.tps_source : undefined;
-    pushItem(d, { k: 'step', key: `s${ev.id ?? `${agent}:${ev.n}`}`, agent_id: agent ?? '', n: num(ev.n), text, reasoning: reasoning || undefined, has_reasoning: has, partial: partial || undefined, final: !!ev.final, ts,
-      ...(tps !== undefined && tps > 0 ? { tps, tps_source } : {}) }, isLead(d, agent));
+      pushItem(d, { k: 'step', key: `s${ev.id ?? `${agent}:${ev.n}`}`, agent_id: agent ?? '', n: num(ev.n), text, reasoning: reasoning || undefined, has_reasoning: has, partial: partial || undefined, final: !!ev.final, ts,
+        ...(tps !== undefined && tps > 0 ? { tps, tps_source } : {}) }, isLead(d, agent));
       return;
     }
     case 'tool_call': {
@@ -282,6 +320,7 @@ function durable(d: RunFold, ev: WorkEvent) {
       const tool = str(ev.tool ?? ev.call?.tool) || cur.tool, args = ev.args ?? ev.call?.args ?? cur.args ?? null;
       d.tools[id] = { ...cur, tool, title: str(ev.title) || cur.title || toolTitle(tool, args), effect: ev.effect ?? ev.call?.effect ?? cur.effect,
         args, status: str(ev.status) || (cur.status === 'requested' ? 'running' : cur.status), risk: ev.risk || cur.risk || undefined, ts: cur.ts ?? ts };
+      if (!d.allToolOrder.includes(id)) d.allToolOrder.push(id);
       if (!known) pushItem(d, { k: 'tool', key: `t${id}`, id, agent_id: agent ?? '' }, isLead(d, agent));
       return;
     }
@@ -293,6 +332,8 @@ function durable(d: RunFold, ev: WorkEvent) {
       const out = ev.output ?? ev.output_tail;
       d.tools[id] = { ...cur, status: str(ev.status) || (ev.error ? 'failed' : 'succeeded'), summary: ev.summary ?? cur.summary, error: ev.error ?? cur.error,
         seconds: num(ev.seconds) ?? cur.seconds, exit_code: ev.exit_code ?? cur.exit_code, output: typeof out === 'string' ? capTail(out) : cur.output, diff: ev.diff ?? cur.diff };
+      if (!d.allToolOrder.includes(id)) d.allToolOrder.push(id);
+      if (/^(write_file|edit_file|delete_file|create_document|create_spreadsheet|create_presentation|compile_report)$/.test(d.tools[id].tool)) d.wsRev += 1;
       if (!known) pushItem(d, { k: 'tool', key: `t${id}`, id, agent_id: agent ?? '' }, isLead(d, agent));
       return;
     }
@@ -352,6 +393,32 @@ function durable(d: RunFold, ev: WorkEvent) {
     }
     case 'artifact_added': {
       addArtifact(d, ev.artifact ?? ev, ts ?? 0);
+      d.wsRev += 1;
+      return;
+    }
+    case 'workspace_changed': {
+      d.wsRev += 1;
+      return;
+    }
+    case 'activity': {
+      const label = str(ev.label ?? ev.text);
+      if (!label) return;
+      const key = `act${ev.id ?? d.activities.length}`;
+      const rec: ActivityEventView = { key, phase: str(ev.phase) || 'work', label, detail: str(ev.detail) || undefined, agent_id: agent, ts };
+      d.activities.push(rec);
+      pushItem(d, { k: 'activity', ...rec }, isLead(d, agent));
+      return;
+    }
+    case 'answer_section': {
+      const id = str(ev.section_id ?? ev.id ?? `sec-${d.sections.length + 1}`);
+      const heading = str(ev.heading);
+      const markdown = stripThink(str(ev.markdown ?? ev.content));
+      if (!markdown.trim() && !heading.trim()) return;
+      const sec: SectionView = { id, heading, markdown, agent_id: agent, ts };
+      const idx = d.sections.findIndex((x) => x.id === id);
+      if (idx >= 0) d.sections[idx] = sec; else d.sections.push(sec);
+      const key = `sec:${id}`;
+      if (!d.timeline.some((x) => x.key === key)) pushItem(d, { k: 'section', key, ...sec }, isLead(d, agent));
       return;
     }
     case 'browser_update': {
@@ -368,18 +435,24 @@ function durable(d: RunFold, ev: WorkEvent) {
     case 'notice': {
       // the server confirms each message sent while the run works; a queued one waits for the next run
       if (ev.kind === 'message_received' && ev.delivery === 'queue' && ev.message_id && !d.queued.includes(str(ev.message_id))) d.queued.push(str(ev.message_id));
+      if (ev.kind === 'uncancellable_op') {
+        const detail = str(ev.detail ?? ev.text ?? ev.message);
+        if (detail && !d.uncancellable.some((u) => u.detail === detail)) d.uncancellable.push({ agent_id: agent, kind: str(ev.tool ?? ev.op_kind) || undefined, detail, ts });
+      }
       const text = str(ev.text ?? ev.message);
       if (text) pushItem(d, { k: 'notice', key: `n${ev.id ?? d.timeline.length}`, text, level: str(ev.level) || 'info', agent_id: agent, ts }, isLead(d, agent));
       return;
     }
     case 'message': {
       const m = (ev.message ?? ev) as Message & Record<string, any>;
-      const content = str(m.content ?? m.text);
+      const content = stripThink(str(m.content ?? m.text));
       d.final = { id: str(m.message_id ?? m.id) || `final-${d.run.id}`, role: 'assistant', content, run_id: d.run.id, citations: m.citations ?? [], attachments: m.attachments ?? [], created_at: num(m.created_at) ?? ts };
+      const norm = (s: string) => s.replace(/\s+/g, ' ').trim();
+      const nc = norm(content);
       // the lead's last complete step is the same text: it is the answer now, not a step
       for (let i = d.timeline.length - 1; i >= 0; i--) {
         const it = d.timeline[i];
-        if (it.k === 'step' && it.text.trim() && it.text.trim() === content.trim()) { d.timeline[i] = { ...it, final: true }; break; }
+        if (it.k === 'step' && it.text.trim() && (it.text.trim() === content.trim() || (nc.length > 0 && nc.startsWith(norm(it.text))))) { d.timeline[i] = { ...it, final: true }; break; }
       }
       // the speed of the reply that wrote this answer (backend/semechka/work/runs.py answer_speed); absent when none was measured
       const sp = ev.answer_speed as { tokens_per_s?: unknown; tps_source?: unknown } | undefined;
@@ -388,7 +461,7 @@ function durable(d: RunFold, ev: WorkEvent) {
       if (lead) {
         // the agent's own steps mark the answer too (the agent chat shows it as the answer, with its speed)
         const a = touchAgent(d, lead)!; a.live = emptyLive();
-        const i = a.items.findLastIndex((it) => it.k === 'step' && it.text.trim() !== '' && it.text.trim() === content.trim());
+        const i = a.items.findLastIndex((it) => it.k === 'step' && it.text.trim() !== '' && (it.text.trim() === content.trim() || (nc.length > 0 && nc.startsWith(norm(it.text)))));
         if (i >= 0) { const it = a.items[i]; a.items = a.items.map((x, j) => (j === i ? { ...it, final: true } : x)); }
       }
       return;

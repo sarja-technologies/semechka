@@ -63,8 +63,13 @@ class OllamaAdapter(Adapter):
 
     async def chat_stream(self, model, messages, params):
         opts = {dst: params[src] for src, dst in _OPTS.items() if params.get(src) is not None}
-        body = {"model": model, "messages": messages, "stream": True, "options": opts}
+        body: dict = {"model": model, "messages": messages, "stream": True, "options": opts}
+        if params.get("tools"):
+            body["tools"] = params["tools"]
+        if isinstance(params.get("thinking"), bool):
+            body["think"] = params["thinking"]
         finish = usage = timings = None
+        calls: list[dict] = []
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(600, connect=10)) as c:
                 async with c.stream("POST", self.base_url + "/api/chat", json=body) as r:
@@ -81,8 +86,14 @@ class OllamaAdapter(Adapter):
                         if msg.get("content") or msg.get("thinking"):
                             yield {"type": "delta", "content": msg.get("content", ""),
                                    "reasoning": msg.get("thinking", "")}
+                        for idx, tc in enumerate(msg.get("tool_calls") or []):
+                            fn = tc.get("function") or {}
+                            raw_args = fn.get("arguments")
+                            arg_str = raw_args if isinstance(raw_args, str) else json.dumps(raw_args or {}, ensure_ascii=False)
+                            calls.append({"id": tc.get("id") or f"ollama_{len(calls)}_{idx}",
+                                          "name": fn.get("name") or "", "arguments": arg_str})
                         if j.get("done"):
-                            finish = j.get("done_reason")
+                            finish = "tool_calls" if calls else j.get("done_reason")
                             usage = {"prompt_tokens": j.get("prompt_eval_count"),
                                      "completion_tokens": j.get("eval_count")}
                             if j.get("eval_duration"):
@@ -93,6 +104,8 @@ class OllamaAdapter(Adapter):
             raise
         except httpx.HTTPError as e:
             raise AdapterError(f"Backend unreachable: {_short(e)}") from e
+        if calls:
+            yield {"type": "tool_calls", "calls": calls}
         yield {"type": "done", "finish_reason": finish, "usage": usage, "timings": timings}
 
     async def load(self, model: str) -> None:
