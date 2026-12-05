@@ -14,6 +14,18 @@ from .base import Adapter, AdapterError, DiscoveredModel, Manifest
 
 _SAMPLING = ("temperature", "top_p", "max_tokens", "seed", "presence_penalty", "frequency_penalty", "stop")
 _EXTRA = ("top_k", "min_p", "repeat_penalty")  # accepted by llama.cpp / vLLM
+EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")
+
+
+def _clean_efforts(raw) -> list[str]:
+    if not isinstance(raw, (list, tuple)):
+        return []
+    out: list[str] = []
+    for item in raw:
+        s = str(item).strip().lower()
+        if s in EFFORTS and s not in out:
+            out.append(s)
+    return out
 
 
 def _headers(key):
@@ -65,6 +77,18 @@ class OpenAICompatAdapter(Adapter):
             if m.get("max_model_len"):  # vLLM
                 meta["context"] = int(m["max_model_len"])
             meta["owned_by"] = m.get("owned_by") or None
+            efforts = _clean_efforts(m.get("effort_levels")) or _clean_efforts(mm.get("effort_levels"))
+            if efforts:
+                meta["effort_levels"] = efforts
+                meta["reasoning"] = True
+            elif isinstance(m.get("reasoning"), bool):
+                meta["reasoning"] = m["reasoning"]
+            elif isinstance(mm.get("reasoning"), bool):
+                meta["reasoning"] = mm["reasoning"]
+            elif isinstance(m.get("supported_parameters"), list) and (
+                "reasoning" in m["supported_parameters"] or "include_reasoning" in m["supported_parameters"]
+            ):
+                meta["reasoning"] = True
             # Yaob systems (docs/YAOB.md): the runtime display name and identity record. Absent elsewhere.
             meta.update(yaob.discovered_meta(m))
             meta = {k: v for k, v in meta.items() if v is not None}
@@ -89,8 +113,17 @@ class OpenAICompatAdapter(Adapter):
                 body["parallel_tool_calls"] = params["parallel_tool_calls"]
         if isinstance(params.get("response_format"), dict):
             body["response_format"] = params["response_format"]
-        if params.get("reasoning_effort") in ("low", "medium", "high"):
-            body["reasoning_effort"] = params["reasoning_effort"]
+        effort = str(params.get("reasoning_effort") or "").strip().lower()
+        if effort in EFFORTS and params.get("thinking") is not False:
+            body["reasoning_effort"] = effort
+        if isinstance(params.get("thinking"), bool) and (
+            self.options.get("supports_enable_thinking") or self.options.get("reasoning_param") == "enable_thinking"
+        ):
+            body["chat_template_kwargs"] = {"enable_thinking": params["thinking"]}
+        if isinstance(params.get("extra_body"), dict):
+            for k, v in params["extra_body"].items():
+                if k not in ("model", "messages", "stream") and k not in body and v is not None:
+                    body[k] = v
         calls: dict[int, dict] = {}
         usage = timings = finish = None
         provenance = None

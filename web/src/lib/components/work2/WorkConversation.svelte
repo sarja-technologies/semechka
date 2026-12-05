@@ -14,7 +14,6 @@
   import ComposerControls from './ComposerControls.svelte';
   import { follow, type Follow } from '$lib/work2/follow';
   import RightPanel from './RightPanel.svelte';
-  import AgentChat from './AgentChat.svelte';
   import { ConvView } from '$lib/work2/conv.svelte';
   import { answerSpeed, emptyRun, isDone, leadId, savedArtifacts, stripThink, type RunFold } from '$lib/work2/fold';
   import { backToConversation, loadPanel, openAgent, panel, resetView, savePanel, selectPrimaryTab, showTab, takeAsked } from '$lib/work2/panel.svelte';
@@ -26,7 +25,7 @@
   import { toast } from '$lib/toast.svelte';
   import type { ArtifactRec, CancelMode, Delivery, Message } from '$lib/work2/types';
 
-  let { cid }: { cid: string } = $props();
+  let { cid, highlightMsgId = null }: { cid: string; highlightMsgId?: string | null } = $props();
   const view = new ConvView();
   onDestroy(() => view.close());
 
@@ -92,18 +91,36 @@
   const runOf = (rid: string): RunFold => view.runs[rid] ?? emptyRun(rid);
   const artifactsOf = (rid: string | null): number => (rid ? savedArtifacts(view.runs[rid]) : 0);
   const runArtifactList = (rid: string | null): ArtifactRec[] => (rid ? (view.runs[rid]?.artifacts ?? []) : []);
+  const unrenderedArtifactList = (rid: string | null): ArtifactRec[] => {
+    if (!rid) return [];
+    const f = view.runs[rid];
+    const arts = f?.artifacts ?? [];
+    if (!f?.timeline.length) return arts;
+    const shown = new Set(f.timeline.filter((it) => it.k === 'artifact').map((it) => it.artifact.id));
+    return arts.filter((a) => !shown.has(a.id));
+  };
 
-  async function openArtifacts(rid: string | null, artifactId: string | null = null) {
+  async function openArtifacts(rid: string | null, artifactId: string | null = null, deep = false) {
     if (rid && !view.runs[rid]) await view.loadRun(rid);
-    showTab('artifacts', { run: rid, artifact: artifactId });
+    showTab('artifacts', { run: rid, artifact: artifactId, ...(deep ? { deep: true } : {}) });
+  }
+
+  function promptForRun(rid: string | null): Message | null {
+    if (!rid) return null;
+    return view.messages.find((m) => m.role === 'user' && m.run_id === rid) ?? null;
+  }
+
+  async function regenerate(rid: string) {
+    if (view.busy || view.cancelling) return;
+    const prompt = promptForRun(rid);
+    if (!prompt?.content.trim()) return;
+    fol?.stick();
+    backToConversation();
+    await view.send(prompt.content, 'message', []);
   }
 
   const allRuns = $derived(Object.values(view.runs));
   const totalArtifacts = $derived(allRuns.reduce((n, r) => n + r.artifacts.length, 0));
-  const chatRun = $derived<RunFold | null>(panel.agent ? ((panel.run ? view.runs[panel.run] : view.current ? view.runs[view.current] : undefined) ?? null) : null);
-  const chatAgent = $derived(chatRun && panel.agent && chatRun.agents[panel.agent]?.parent_agent_id ? chatRun.agents[panel.agent] : null);
-  $effect(() => { const rid = panel.run; if (panel.agent && rid && !view.runs[rid]) untrack(() => { void view.loadRun(rid); }); });
-  $effect(() => { const r = chatRun; if (chatAgent && r && isDone(r) && !r.lastId) untrack(() => view.replay(r.run.id)); });
   const shownRun = $derived((panel.run && view.runs[panel.run]) || (view.current && view.runs[view.current]) || allRuns[allRuns.length - 1] || null);
 
   let now = $state(Date.now() / 1000);
@@ -123,10 +140,27 @@
     fol = f;
     return () => { f.destroy(); if (fol === f) fol = null; };
   });
-  let viewKey = '';
+
+  let flashMsgId = $state<string | null>(null);
+  let lastScrolledMsg = '';
   $effect(() => {
-    const key = chatAgent && chatRun ? `${chatRun.run.id}:${chatAgent.id}` : '';
-    untrack(() => { if (key !== viewKey) { viewKey = key; fol?.stick(); } });
+    const targetId = highlightMsgId;
+    const ready = view.phase === 'ready';
+    const msgCount = rows.length;
+    if (!targetId || !ready || !scroller || msgCount === 0) return;
+    if (lastScrolledMsg === `${cid}:${targetId}`) return;
+    const els = scroller.querySelectorAll<HTMLElement>('[data-msg]');
+    let el: HTMLElement | null = null;
+    for (const node of els) {
+      if (node.getAttribute('data-msg') === targetId) { el = node; break; }
+    }
+    if (!el) return;
+    lastScrolledMsg = `${cid}:${targetId}`;
+    const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    el.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
+    flashMsgId = targetId;
+    const timer = setTimeout(() => { if (flashMsgId === targetId) flashMsgId = null; }, 3200);
+    return () => clearTimeout(timer);
   });
 
   function onClick(e: MouseEvent) {
@@ -187,18 +221,15 @@
     </div>
 
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div class="scroll" class:agent={!!(chatAgent && chatRun)} bind:this={scroller} onclick={onClick}>
+    <div class="scroll" bind:this={scroller} onclick={onClick}>
       <div class="column" bind:this={column}>
         {#if view.phase === 'loading'}<p class="small muted st" role="status">Opening the conversation…</p>
         {:else if view.phase === 'missing'}<div class="st"><h2>This conversation does not exist</h2><p class="muted">It may have been deleted. <a href="/work">Start a new one</a>.</p></div>
         {:else if view.phase === 'error'}<div class="notice bad st" role="alert"><div>{view.error} <button class="linkish" onclick={() => view.open(cid)}>Try again</button></div></div>
         {:else}
-          {#if chatAgent && chatRun}
-            <AgentChat {view} f={chatRun} a={chatAgent} {now} />
-          {:else}
             {#each rows as r (r.kind === 'run' ? `r${r.rid}` : `${r.kind}${r.m.id}`)}
               {#if r.kind === 'user'}
-                <div class="you">
+                <div class="you" class:highlighted={flashMsgId === r.m.id} data-msg={r.m.id}>
                   <div class="bubble"><UserText text={r.m.content} /></div>
                   <CopyAndSpeed text={r.m.content} label="Copy message" />
                   {#if r.m.attachments?.length}
@@ -219,27 +250,33 @@
                   {:else if r.queued}<span class="tiny muted">Queued: starts when the current run ends</span>{/if}
                 </div>
               {:else if r.kind === 'run'}
-                <RunBlock {view} f={runOf(r.rid)} {now} steering={r.steering} reading={() => !!fol && !fol.following} />
+                <RunBlock {view} f={runOf(r.rid)} {now} steering={r.steering} onpreview={(id) => openArtifacts(r.rid, id, true)} />
               {:else}
                 {@const cleanText = stripThink(r.m.content)}
-                {@const runArts = runArtifactList(r.rid)}
-                <div class="answer" data-answer-run={r.rid ?? ''}>
+                {@const runArts = unrenderedArtifactList(r.rid)}
+                {@const allArts = runArtifactList(r.rid)}
+                <div class="answer" class:highlighted={flashMsgId === r.m.id} data-msg={r.m.id} data-answer-run={r.rid ?? ''}>
                   <Markdown text={cleanText} cites={cites(r.m)} />
                   {#if runArts.length}
                     <div class="deliverables" aria-label="Generated deliverables">
                       {#each runArts as art (art.id)}
-                        <ArtifactInlineCard a={art} onpreview={(id) => openArtifacts(r.rid, id)} />
+                        <ArtifactInlineCard a={art} onpreview={(id) => openArtifacts(r.rid, id, true)} />
                       {/each}
                     </div>
-                  {:else if r.m.attachments?.length}
+                  {:else if r.m.attachments?.length && !allArts.length}
                     <ul class="att">
                       {#each r.m.attachments as a, i (i)}
-                        <li><Icon name="file" size={13} />{#if a.artifact_id}<button class="linkish" onclick={() => openArtifacts(r.rid, a.artifact_id!)}>{artifactName(a.title, a.workspace_path)}</button>{:else}{artifactName(a.title, a.workspace_path)}{/if}</li>
+                        <li><Icon name="file" size={13} />{#if a.artifact_id}<button class="linkish" onclick={() => openArtifacts(r.rid, a.artifact_id!, true)}>{artifactName(a.title, a.workspace_path)}</button>{:else}{artifactName(a.title, a.workspace_path)}{/if}</li>
                       {/each}
                     </ul>
                   {/if}
                   <div class="acts">
                     <CopyAndSpeed text={cleanText} tps={r.rid ? answerSpeed(view.runs[r.rid], r.m) : null} label="Copy answer" />
+                    {#if r.rid && promptForRun(r.rid) && !view.busy && !view.cancelling}
+                      <button type="button" class="btn ghost icon sm" title="Regenerate response" aria-label="Regenerate response" onclick={() => regenerate(r.rid!)}>
+                        <Icon name="refresh" size={14} />
+                      </button>
+                    {/if}
                     {#if cites(r.m).length}<button class="btn ghost sm" onclick={() => showTab('sources', { run: r.rid, source: null })}><Icon name="link" size={13} /> Sources ({cites(r.m).length})</button>{/if}
                     {#if artifactsOf(r.rid) > 0}<button class="btn ghost sm" onclick={() => openArtifacts(r.rid)} data-testid="run-artifacts"><Icon name="file" size={13} /> Artifacts ({artifactsOf(r.rid)})</button>{/if}
                   </div>
@@ -254,7 +291,6 @@
               </div>
             {/each}
             {#if view.phase === 'ready' && !rows.length && !view.pending.length}<p class="small muted st">Nothing here yet. Describe the work below.</p>{/if}
-          {/if}
         {/if}
         {#if view.actionError}<div class="notice bad small" role="alert"><div>{view.actionError}</div><button class="btn ghost icon sm" aria-label="Dismiss" onclick={() => (view.actionError = '')}><Icon name="x" size={14} /></button></div>{/if}
       </div>
@@ -298,11 +334,11 @@
   .proj span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .proj:hover { background: var(--hover); color: var(--fg); }
   .scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; position: relative; overscroll-behavior: contain; }
-  .scroll.agent { scroll-padding-top: 84px; }
   .column { max-width: var(--msg-w); margin: 0 auto; padding: 12px 20px 24px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; box-sizing: border-box; width: 100%; }
   .column > * { min-width: 0; }
   .st { margin: 48px 0; text-align: center; }
   .you { display: grid; justify-items: end; gap: 4px; margin: 14px 0 10px; }
+  .highlighted { outline: 2px solid var(--accent); outline-offset: 6px; border-radius: var(--radius); background: color-mix(in srgb, var(--accent) 8%, transparent); }
   .bubble { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--user-msg-bg); border-radius: calc(var(--radius) * 1.6); padding: 9px 15px; max-width: min(85%, 62ch); font-size: 15px; line-height: 1.5; }
   .pending .bubble { opacity: 0.7; }
   .att { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 13px; color: var(--fg-2); }

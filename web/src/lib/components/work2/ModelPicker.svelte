@@ -18,6 +18,7 @@
       /** what the run working now uses */ liveModel?: string;
       onchange: (next: ModelPrefs) => Promise<boolean | void>; scope?: 'conversation' | 'project' | 'profile' } = $props();
 
+  let filter = $state('');
   const usable = $derived(w2.models.filter((m) => m.work_ready));
   /** One entry per model, with its context sizes smallest label first (the standard preset leads). */
   const groups = $derived.by(() => {
@@ -26,9 +27,23 @@
     const rank = (m: ModelRec) => { const i = CONTEXT_ORDER.indexOf(m.context_profile ?? ''); return i < 0 ? CONTEXT_ORDER.length : i; };
     return [...by.entries()].map(([key, list]) => ({ key, list: list.sort((a, b) => rank(a) - rank(b)) }));
   });
+  const shownGroups = $derived.by(() => {
+    const q = filter.trim().toLowerCase();
+    if (!q) return groups;
+    return groups.filter((g) => {
+      const m = g.list[0];
+      return `${baseLabel(m)} ${m.label} ${m.id} ${m.family ?? ''}`.toLowerCase().includes(q);
+    });
+  });
   const own = $derived((overrides ?? {}).orchestrator ?? '');
   const chosen = $derived(modelOf(own || shownId));
   const sizes = $derived(chosen ? groups.find((g) => g.key === baseKey(chosen))?.list ?? [] : []);
+
+  function reasoningBadge(m: ModelRec): string {
+    if (m.reasoning_mode === 'effort' && (m.reasoning_levels?.length ?? 0) > 0) return 'Effort';
+    if (m.reasoning_mode === 'toggle' || m.reasoning) return 'Thinking';
+    return '';
+  }
 
   // a save in progress: the rows stay focusable (aria-disabled, not disabled) so the keyboard position is kept
   let busy = $state(false), err = $state('');
@@ -65,23 +80,31 @@
   {#if w2.modelsError}<p class="small err">{w2.modelsError}</p>{:else if !usable.length}<p class="small muted">No model on this server can run Work yet.</p>{/if}
   <!-- the profile page's section already has this heading and says what the model does -->
   <span id={`mp-${scope}`} class={scope === 'conversation' ? 'lbl' : 'sr-only'}>Model</span>
+  {#if groups.length > 6}
+    <input type="search" class="input mf" placeholder="Filter models…" aria-label="Filter models" bind:value={filter} />
+  {/if}
   <div class="rg" role="radiogroup" tabindex="-1" aria-labelledby={`mp-${scope}`} onkeydown={moveRadio}>
-    <button type="button" role="radio" aria-checked={activeKey === ''} aria-disabled={busy} class="row" class:on={activeKey === ''} tabindex={activeKey === '' ? 0 : -1}
-      onclick={() => pickModel('')} title={giveBack}>
-      <span class="lg">{#if inheritedId && modelIcon(inheritedId)}<ModelIcon icon={modelIcon(inheritedId)} label={inheritedName} size={18} />{:else}<Icon name="cpu" size={16} />{/if}</span>
-      <span class="nm"><span class="tn">{giveBack}</span></span>
-      <span class="ck">{#if activeKey === ''}<Icon name="check" size={15} />{/if}</span>
-    </button>
-    {#each groups as g (g.key)}
+    {#if !filter.trim()}
+      <button type="button" role="radio" aria-checked={activeKey === ''} aria-disabled={busy} class="row" class:on={activeKey === ''} tabindex={activeKey === '' ? 0 : -1}
+        onclick={() => pickModel('')} title={giveBack}>
+        <span class="lg">{#if inheritedId && modelIcon(inheritedId)}<ModelIcon icon={modelIcon(inheritedId)} label={inheritedName} size={18} />{:else}<Icon name="cpu" size={16} />{/if}</span>
+        <span class="nm"><span class="tn">{giveBack}</span></span>
+        <span class="ck">{#if activeKey === ''}<Icon name="check" size={15} />{/if}</span>
+      </button>
+    {/if}
+    {#each shownGroups as g (g.key)}
       {@const m = g.list[0]}
       {@const on = activeKey === g.key}
       {@const unavailable = g.list.every((x) => x.state === 'unavailable')}
+      {@const rBadge = reasoningBadge(m)}
       <button type="button" role="radio" aria-checked={on} aria-disabled={busy} class="row" class:on tabindex={on ? 0 : -1}
         onclick={() => pickModel(g.key)} title={baseLabel(m)}>
         <span class="lg"><ModelIcon icon={m.icon} label={baseLabel(m)} size={18} /></span>
-        <span class="nm"><span class="tn">{baseLabel(m)}</span>{#if unavailable}<span class="unav"> (unavailable now)</span>{/if}</span>
+        <span class="nm"><span class="tn">{baseLabel(m)}</span>{#if unavailable}<span class="unav"> (unavailable now)</span>{:else if rBadge}<span class="rtag">{rBadge}</span>{/if}</span>
         <span class="ck">{#if on}<Icon name="check" size={15} />{/if}</span>
       </button>
+    {:else}
+      {#if filter.trim()}<p class="small muted">No matching models.</p>{/if}
     {/each}
   </div>
   {#if sizes.length > 1}
@@ -92,6 +115,7 @@
   {/if}
   {#if chosen}
     <ul class="caps" aria-label={`What ${baseLabel(chosen)} can do`}>
+      {#if chosen.reasoning_mode === 'effort' && (chosen.reasoning_levels?.length ?? 0) > 0}<li>Configurable effort</li>{:else if chosen.reasoning_mode === 'toggle' || chosen.reasoning}<li>Thinking mode</li>{/if}
       {#if chosen.vision}<li>Reads pictures</li>{/if}
       {#if chosen.context && sizes.length < 2}<li>{k(chosen.context)} context</li>{/if}
       {#if chosen.memory_gib}<li>About {Math.round(chosen.memory_gib)} GB of memory</li>{/if}
@@ -107,8 +131,9 @@
 <style>
   .mp { display: grid; gap: 6px; min-width: 260px; }
   .lbl { font-size: 13px; color: var(--fg-2); }
+  .mf { min-height: 30px; font-size: 13px; padding: 3px 8px; }
   select { min-height: 30px; font-size: 13px; padding: 2px 6px; }
-  .rg { display: grid; gap: 2px; }
+  .rg { display: grid; gap: 2px; max-height: 240px; overflow-y: auto; overscroll-behavior: contain; }
   .row { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 6px 8px; border-radius: var(--radius-sm); cursor: pointer; font-size: 14px; color: var(--fg); }
   .row:hover:not(:disabled) { background: var(--hover); }
   .row.on { background: var(--bg-2); }
@@ -116,9 +141,10 @@
   .row[aria-disabled='true'] { cursor: progress; opacity: 0.7; }
   .lg { flex: none; display: grid; place-items: center; width: 18px; height: 18px; }
   /* a long name is cut with "…"; "(unavailable now)" is never cut */
-  .nm { flex: 1; min-width: 0; display: flex; align-items: baseline; white-space: nowrap; }
+  .nm { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 6px; white-space: nowrap; }
   .tn { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .unav { flex: none; color: var(--fg-muted); }
+  .rtag { flex: none; font-size: 11px; color: var(--fg-muted); background: var(--bg-2); border: 1px solid var(--border); padding: 0 5px; border-radius: 999px; line-height: 16px; }
   .ck { flex: none; width: 15px; display: grid; color: var(--fg); }
   @media (pointer: coarse) { .row { min-height: 44px; } }
   .caps { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--fg-2); }

@@ -61,6 +61,7 @@ from .routers import (  # sso: OIDC single sign-on
     orgs,
     queue,
     schemra,
+    search,
     setup,
     sso,
     studio,
@@ -155,7 +156,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         if not request.url.path.startswith("/api/assets/"):
             resp.headers.setdefault("Content-Security-Policy",
-                                    "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; "
+                                    "default-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; "
                                     f"script-src 'self' {' '.join(getattr(request.app.state, 'script_hashes', []))}; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
         if request.url.path.startswith("/api/"):
             resp.headers.setdefault("Cache-Control", "no-store")
@@ -172,7 +173,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         loc = ".".join(str(x) for x in first.get("loc", []) if x != "body")
         return JSONResponse({"detail": {"code": "invalid", "message": f"{loc or 'Request'}: {first.get('msg', 'invalid')}"}}, status_code=422)
 
-    for r in (setup.router, auth.router, me.router, tokens.router, chat.router, media_extras.router, media.router, media_image.router, media_assets.router, history.router, editor.router, film.router, studio.router, studio3d.router, imajutsu.router, knowledge.router, assistants.router, queue.router, admin_people.router, admin_config.router, admin_content.router, admin_media.router, catalog.router, lifecycle.router, theme.router, misc.router, sso.router, orgs.router, files.router, agents.router, cloud_admin.router, trinodal.router, schemra.router, work.router, work.skills_router, work_goose.router):
+    for r in (setup.router, auth.router, me.router, tokens.router, chat.router, media_extras.router, media.router, media_image.router, media_assets.router, history.router, editor.router, film.router, studio.router, studio3d.router, imajutsu.router, knowledge.router, assistants.router, queue.router, admin_people.router, admin_config.router, admin_content.router, admin_media.router, catalog.router, lifecycle.router, theme.router, misc.router, sso.router, orgs.router, files.router, agents.router, cloud_admin.router, trinodal.router, schemra.router, search.router, work.router, work.skills_router, work_goose.router):
         app.include_router(r)
     # ---- work2:knowledge ----
     app.include_router(work_v2_profiles.router)

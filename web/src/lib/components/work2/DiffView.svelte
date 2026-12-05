@@ -1,6 +1,6 @@
 <script lang="ts">
   // A unified diff. Added and removed lines carry their + and - as text, so colour is never the only cue.
-  import { diffLines } from '$lib/workmode/fold';
+  import { diffLines } from '$lib/work2/diff';
   let { unified, path = '' }: { unified: string; path?: string } = $props();
   const lines = $derived(diffLines(unified));
 </script>

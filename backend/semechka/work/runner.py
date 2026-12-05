@@ -15,8 +15,10 @@ import asyncio
 import dataclasses
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass, field
+from typing import Callable
 
 from sqlalchemy import func, select
 
@@ -38,6 +40,115 @@ STEP_RETRIES = 3
 REPAIRS = 2
 LOOP_NUDGE, LOOP_FAIL = 3, 5
 MARGIN_TOKENS = 256
+STEP_TEXT_LIMIT = 120_000
+_REASONING_SUMMARY_MAX = 240
+
+_THINK_TAG_RX = re.compile(r"</?think(?:ing)?>", re.I)
+_FENCE_RX = re.compile(r"```[a-z0-9_-]*\n?|```", re.I)
+_MD_LINK_RX = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+_LINE_PREFIX_RX = re.compile(r"^\s*(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s+)", re.M)
+_EMPHASIS_RX = re.compile(r"(\*\*|__|\*|_|`)")
+
+
+def _reasoning_summary(reasoning: str | None, max_chars: int = _REASONING_SUMMARY_MAX) -> str | None:
+    """Extract a concise 1-2 sentence summary from genuine model reasoning, stripped of markup.
+    Returns None when reasoning is empty or whitespace-only (never fabricates)."""
+    raw = str(reasoning or "")
+    if not raw.strip():
+        return None
+    cleaned = _THINK_TAG_RX.sub(" ", raw)
+    cleaned = _FENCE_RX.sub(" ", cleaned)
+    cleaned = _MD_LINK_RX.sub(r"\1", cleaned)
+    cleaned = _LINE_PREFIX_RX.sub("", cleaned)
+    cleaned = _EMPHASIS_RX.sub("", cleaned)
+    cleaned = " ".join(cleaned.split()).strip()
+    if not cleaned:
+        return None
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", cleaned) if s.strip()]
+    out = ""
+    for sent in sentences[:2]:
+        cand = f"{out} {sent}".strip() if out else sent
+        if len(cand) <= max_chars:
+            out = cand
+        elif not out:
+            cut = sent[: max_chars - 1].rsplit(" ", 1)[0]
+            out = (cut if len(cut) >= max_chars // 2 else sent[: max_chars - 1]).rstrip(" ,;:-") + "\u2026"
+            break
+        else:
+            break
+    if not out:
+        cut = cleaned[: max_chars - 1].rsplit(" ", 1)[0]
+        out = (cut if len(cut) >= max_chars // 2 else cleaned[: max_chars - 1]).rstrip(" ,;:-") + "\u2026"
+    return out
+
+
+class _RunEmitQueue:
+    """Per-run ordered asyncio.Queue writer coroutine so tool-emitted durable events always persist & stream
+    in exact causal execution order without unordered create_task races."""
+
+    def __init__(self, st):
+        self.st = st
+        self.queue: asyncio.Queue[tuple[Callable, asyncio.Future]] = asyncio.Queue()
+        self._task: asyncio.Task | None = None
+        self._running = False
+
+    def enqueue(self, tx: Callable) -> asyncio.Future:
+        loop = asyncio.get_running_loop()
+        fut = loop.create_future()
+        self.queue.put_nowait((tx, fut))
+        if not self._running:
+            self._running = True
+            self._task = loop.create_task(self._drain())
+        return fut
+
+    async def _drain(self) -> None:
+        try:
+            while not self.queue.empty():
+                tx, fut = self.queue.get_nowait()
+                try:
+                    await in_db(write, self.st, tx)
+                except asyncio.CancelledError as exc:
+                    if not fut.done():
+                        fut.set_exception(exc)
+                    while not self.queue.empty():
+                        _, rem_fut = self.queue.get_nowait()
+                        if not rem_fut.done():
+                            rem_fut.set_exception(exc)
+                        self.queue.task_done()
+                    raise
+                except BaseException as exc:
+                    if not fut.done():
+                        fut.set_exception(exc)
+                else:
+                    if not fut.done():
+                        fut.set_result(None)
+                finally:
+                    self.queue.task_done()
+        finally:
+            self._running = False
+            if not self.queue.empty():
+                try:
+                    self._running = True
+                    self._task = asyncio.get_running_loop().create_task(self._drain())
+                except RuntimeError:
+                    self._running = False
+
+    async def flush(self) -> None:
+        while self._task is not None and not self._task.done():
+            await asyncio.shield(self._task)
+
+
+def _emit_queue(st, run_id: str) -> _RunEmitQueue:
+    loop_id = id(asyncio.get_running_loop())
+    reg = st.__dict__.setdefault("work2_emit_queues", {})
+    key = (run_id, loop_id)
+    q = reg.get(key)
+    if q is None:
+        if len(reg) > 512:
+            for k in [k for k, v in reg.items() if not v._running and v.queue.empty()]:
+                reg.pop(k, None)
+        q = reg[key] = _RunEmitQueue(st)
+    return q
 
 
 class ContextOverflow(Exception):
@@ -203,8 +314,10 @@ class AgentRunner:
         self._busy_note = 0.0
         self._end_wait: float | None = None            # since when a saving or answer call has been refused (0.22.9)
         self._repairs = 0
-        self._emits: dict[str, list[asyncio.Task]] = {}
+        self._emits: dict[str, list[asyncio.Future]] = {}
         self._src_seen: dict[str, set[str]] = {}         # sources a tool already announced itself (research tools do)
+        self._art_seen: dict[str, set[str]] = {}         # artifacts a tool already announced itself
+        self._url_queries: dict[str, str] = {}           # url -> search query discovered in this runner
 
     # ---- control from the supervisor (same loop) -------------------------------------------------------------------------
     def request_cancel(self, *, hard: bool = False) -> None:
@@ -264,6 +377,10 @@ class AgentRunner:
             except Exception:
                 pass
         finally:
+            for cid in list(self._emits):
+                futs = self._emits.pop(cid, [])
+                if futs:
+                    await asyncio.gather(*futs, return_exceptions=True)
             self.sup.kick()
 
     async def _main(self) -> None:
@@ -657,11 +774,15 @@ class AgentRunner:
         seconds = time.monotonic() - t0
         if ctx.extra.get("park"):
             self._park = (c.id, ctx.extra["park"])
+            self._src_seen.pop(c.id, None)
+            self._art_seen.pop(c.id, None)
             return
         if ctx.extra.get("finish"):
             self._finish = ctx.extra["finish"]
         await in_db(write, st, lambda s: self._result_tx(s, c.id, res, seconds))
+        events.hub(st).end_call(run.id, a.id, c.id)
         self._src_seen.pop(c.id, None)
+        self._art_seen.pop(c.id, None)
 
     @staticmethod
     def _time_left(run, agent=None) -> float:
@@ -685,6 +806,7 @@ class AgentRunner:
 
     def _emitter(self, run: WkRun, a: WkAgent, call_id: str):
         h = events.hub(self.st)
+        q = _emit_queue(self.st, run.id)
 
         def emit(type_: str, payload: dict) -> None:
             payload = dict(payload or {})
@@ -694,22 +816,32 @@ class AgentRunner:
                 return
             kind = type_ if type_ in events.TYPES else "notice"
             payload.setdefault("tool_call_id", call_id)
-            if kind == "source_added" and payload.get("source_id"):
-                self._src_seen.setdefault(call_id, set()).add(str(payload["source_id"]))
+            if kind == "source_added":
+                if payload.get("source_id"):
+                    self._src_seen.setdefault(call_id, set()).add(str(payload["source_id"]))
+                if not payload.get("query"):
+                    q_hit = self._url_queries.get(str(payload.get("url") or ""))
+                    if q_hit:
+                        payload["query"] = q_hit
+                events.enrich_source_payload(payload, agent_id=a.id, tool_call_id=call_id)
+            elif kind in ("artifact_added", "artifact_created", "artifact_updated"):
+                aid = payload.get("id") or payload.get("artifact_id")
+                if aid:
+                    self._art_seen.setdefault(call_id, set()).add(str(aid))
 
             def tx(s):
                 owned(s, self.agent_id, self.epoch)
                 runs._ev(self.st, s, run, kind, payload, agent_id=a.id, task_id=a.task_id)
-            t = asyncio.get_running_loop().create_task(in_db(write, self.st, tx))
-            self._emits.setdefault(call_id, []).append(t)
+            fut = q.enqueue(tx)
+            self._emits.setdefault(call_id, []).append(fut)
         return emit
 
     async def _drain_emits(self, call_id: str, run_id: str) -> None:
-        """Durable events a tool emitted are written before its result, so the timeline keeps their order."""
+        """Durable events a tool emitted are written before its result, so the timeline keeps their exact causal order."""
         events.hub(self.st).flush(run_id, self.agent_id)
-        tasks = self._emits.pop(call_id, [])
-        if tasks:
-            res = await asyncio.gather(*tasks, return_exceptions=True)
+        futs = self._emits.pop(call_id, [])
+        if futs:
+            res = await asyncio.gather(*futs, return_exceptions=True)
             for r in res:
                 if isinstance(r, LeaseLost):
                     raise r
@@ -825,12 +957,26 @@ class AgentRunner:
                                              "sources": tc.sources, "artifacts": tc.artifacts, "data": data,
                                              "exit_code": ex if isinstance(ex, int) else None, "error": tc.error or None},
                  agent_id=a.id, task_id=a.task_id)
+        if tc.tool in ("web_search", "academic_search") and isinstance(data, dict) and data.get("query"):
+            q_str = str(data["query"])
+            for item in (data.get("results") or data.get("records") or []):
+                if isinstance(item, dict) and item.get("url"):
+                    self._url_queries[str(item["url"])] = q_str
         seen = self._src_seen.get(cid, set())
         for x in tc.sources:
             if str(x.get("source_id")) not in seen:
-                runs._ev(st, s, run, "source_added", {**x, "tool_call_id": tc.id}, agent_id=a.id, task_id=a.task_id)
+                src_payload = {**x, "tool_call_id": tc.id}
+                if not src_payload.get("query"):
+                    q_hit = self._url_queries.get(str(x.get("url") or ""))
+                    if q_hit:
+                        src_payload["query"] = q_hit
+                events.enrich_source_payload(src_payload, s=s, agent_id=a.id, tool_call_id=tc.id)
+                runs._ev(st, s, run, "source_added", src_payload, agent_id=a.id, task_id=a.task_id)
+        seen_art = self._art_seen.get(cid, set())
         for x in tc.artifacts:
-            runs._ev(st, s, run, "artifact_added", {**x, "tool_call_id": tc.id}, agent_id=a.id, task_id=a.task_id)
+            if str(x.get("artifact_id")) not in seen_art:
+                runs._ev(st, s, run, "artifact_added", {**x, "tool_call_id": tc.id, "agent_id": a.id},
+                         agent_id=a.id, task_id=a.task_id)
         if tc.status == "succeeded" and isinstance(data, dict) and data.get("path"):
             wact = {"write_file": "write", "edit_file": "edit", "delete_file": "delete",
                     "create_document": "write", "create_spreadsheet": "write", "create_presentation": "write"}.get(tc.tool)
@@ -1135,11 +1281,10 @@ class AgentRunner:
         if (a.waiting_on or {}).get("retries"):
             a.waiting_on = {}
         s.flush()
-        runs._ev(st, s, run, "step", {"n": n, "text": clip(text, 20000), "finish_reason": res.finish, "tokens_in": tin,
-                                      "tokens_out": tout, "model_id": snap.info.id, "seconds": round(res.seconds, 3), **turn_speed(res),
-                                      "tool_calls": [{"id": t.id, "tool": t.tool, "status": t.status} for t in rows],
-                                      "has_reasoning": bool(res.reasoning),
-                                      "reasoning_units": events.units(res.reasoning)}, agent_id=a.id, task_id=a.task_id)
+        self._emit_step_events(
+            s, run, a, n=n, text=text, res=res, finish_reason=res.finish, tin=tin, tout=tout,
+            model_id=snap.info.id, tool_calls=[{"id": t.id, "tool": t.tool, "status": t.status} for t in rows],
+        )
         for t in rows:
             runs._ev(st, s, run, "tool_call", runs.call_event(st, t, run.org_id), agent_id=a.id, task_id=a.task_id)
             if t.status == "awaiting_approval":
@@ -1178,6 +1323,26 @@ class AgentRunner:
             self._note(s, run, a, prompts.repair("the reply was empty"))
             return {}
         return {"effects": runs.fail_agent(st, s, run, a, error="The model gave no usable answer.", retryable=True)}
+
+    def _emit_step_events(self, s, run: WkRun, a: WkAgent, *, n: int, text: str, res: Turn,
+                          finish_reason: str | None, tin: int, tout: int, model_id: str,
+                          tool_calls: list[dict]) -> None:
+        raw_r = res.reasoning or ""
+        has_r = bool(raw_r.strip())
+        r_units = events.units(raw_r) if has_r else 0
+        rsum = _reasoning_summary(raw_r) if has_r else None
+        if rsum:
+            runs._ev(self.st, s, run, "reasoning_summary", {
+                "n": n, "summary": rsum, "text": rsum, "reasoning_units": r_units, "seconds": round(res.seconds, 3),
+            }, agent_id=a.id, task_id=a.task_id)
+        payload = {
+            "n": n, "kind": "assistant", "text": clip(text, STEP_TEXT_LIMIT), "finish_reason": finish_reason,
+            "tokens_in": tin, "tokens_out": tout, "model_id": model_id, "seconds": round(res.seconds, 3),
+            **turn_speed(res), "tool_calls": tool_calls, "has_reasoning": has_r, "reasoning_units": r_units,
+        }
+        if rsum:
+            payload["reasoning_summary"] = rsum
+        runs._ev(self.st, s, run, "step", payload, agent_id=a.id, task_id=a.task_id)
 
     def _note(self, s, run: WkRun, a: WkAgent, text: str) -> None:
         s.add(WkStep(agent_id=a.id, n=a.step_n, kind="inbox", content_enc=enc(self.st, run.org_id, text)))
@@ -1398,9 +1563,10 @@ class AgentRunner:
             run.status = "wrapping_up"
             runs._ev(st, s, run, "run_status", {"status": "wrapping_up", "reason": f"The {reason} budget is used up."})
         runs._ev(st, s, run, "budget", {"exhausted": reason}, agent_id=a.id, task_id=a.task_id)
-        runs._ev(st, s, run, "step", {"n": n, "text": clip(text, 20000), "finish_reason": "wrap_up", "tokens_in": tin,
-                                      "tokens_out": tout, "tool_calls": [], **turn_speed(res), "has_reasoning": bool(res.reasoning),
-                                      "reasoning_units": events.units(res.reasoning)}, agent_id=a.id, task_id=a.task_id)
+        self._emit_step_events(
+            s, run, a, n=n, text=text, res=res, finish_reason="wrap_up", tin=tin, tout=tout,
+            model_id=(snap.info.id if snap.info else ""), tool_calls=[],
+        )
         return runs.finish_agent(st, s, run, a, text=text, partial=True)
 
     # ---- graceful stop: safe checkpoint + concise summary ---------------------------------------------------------------
@@ -1488,9 +1654,10 @@ class AgentRunner:
         now = clock()
         a.status, a.finished_at = "cancelled", now
         a.result_enc, a.result_summary = enc(st, run.org_id, text), clip(text, 590)
-        runs._ev(st, s, run, "step", {"n": n, "text": clip(text, 20000), "finish_reason": "graceful_stop", "tokens_in": tin,
-                                      "tokens_out": tout, "tool_calls": [], **turn_speed(res), "has_reasoning": False,
-                                      "reasoning_units": 0}, agent_id=a.id, task_id=a.task_id)
+        self._emit_step_events(
+            s, run, a, n=n, text=text, res=res, finish_reason="graceful_stop", tin=tin, tout=tout,
+            model_id=(snap.info.id if snap.info else ""), tool_calls=[],
+        )
         runs._ev(st, s, run, "agent_finished", {"agent": runs.agent_out(a), "reason": "graceful_stop"}, agent_id=a.id, task_id=a.task_id)
         return runs.finish_run(st, s, run, status="cancelled", result=text, error="Stopped gracefully.", lead=a)
 

@@ -198,7 +198,8 @@ class FakeProfiles:
         return m
 
     def save_artifact(self, st, s, *, org_id, owner_user_id, profile_id, project_id, run_id, conversation_id, title, kind, mime,
-                      data, workspace_path=None):
+                      data, workspace_path=None, agent_id=None, tool_call_id=None, step_n=None, message_id=None,
+                      user_id=None, note="Created"):
         a = WorkArtifact2(org_id=org_id, owner_user_id=owner_user_id, profile_id=profile_id, project_id=project_id, run_id=run_id,
                           conversation_id=conversation_id, title=title, kind=kind, mime=mime, size=len(data),
                           sha256=hashlib.sha256(data).hexdigest(), workspace_path=workspace_path)

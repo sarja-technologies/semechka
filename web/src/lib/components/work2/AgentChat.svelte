@@ -1,12 +1,13 @@
 <script lang="ts">
-  // Detailed execution view for an individual subagent when inspected from the Agents sidebar: shows its assigned task,
-  // model, status, Stop control, structured tool groups, outputs, approvals, and consolidated result—without raw private thinking.
+  // Detailed execution view for an individual subagent: displays geometric AgentIcon, assigned task,
+  // model label, tokens/duration, Terminate control, chronological tool/step execution history,
+  // approvals, and consolidated outputs—returning smoothly to overview / conversation via Back.
   import Icon from '$lib/components/Icon.svelte';
   import Markdown from '$lib/components/Markdown.svelte';
   import CopyAndSpeed from '$lib/components/CopyAndSpeed.svelte';
+  import AgentIcon from './AgentIcon.svelte';
   import ActivityGroupRow from './ActivityGroupRow.svelte';
   import ApprovalCard from './ApprovalCard.svelte';
-  import StatusMark from './StatusMark.svelte';
   import LiveTurn from './LiveTurn.svelte';
   import { groupTools } from '$lib/work2/activity';
   import { findAnswer, resultView, sameWords, type CallLike, type StepLike } from '$lib/work2/agentResult';
@@ -17,11 +18,33 @@
   import { transcript, errMsg } from '$lib/work2/client';
   import type { ConvView } from '$lib/work2/conv.svelte';
 
-  let { view, f, a, now }: { view: ConvView; f: RunFold; a: AgentView; now: number } = $props();
+  let { view, f, a, now, embedded = false, onback, onclose }:
+    { view: ConvView; f: RunFold; a: AgentView; now: number; embedded?: boolean; onback?: () => void; onclose?: () => void } = $props();
   const lead = $derived(leadId(f));
   const working = $derived(agentActive(a) && !isDone(f));
   const ms = $derived(a.used_wall_ms ?? elapsed(a.started_at, a.finished_at, now));
   const waiting = $derived(pendingApprovals(f));
+  const displayName = $derived(a.name?.trim() || agentName(a));
+
+  type ConciseBadge = { word: 'Queued' | 'Working' | 'Done' | 'Failed' | 'Cancelled'; tone: 'idle' | 'run' | 'ok' | 'bad'; icon: string };
+  const badge = $derived.by<ConciseBadge>(() => {
+    const ui = (a.ui_status ?? '').toLowerCase();
+    const st = (a.status ?? '').toLowerCase();
+    const key = ui || (
+      st === 'queued' || st === 'pending' || st === 'ready' ? 'queued' :
+      st === 'succeeded' || st === 'partial_success' ? 'done' :
+      st === 'failed' ? 'failed' :
+      st === 'cancelled' ? 'cancelled' :
+      'working'
+    );
+    switch (key) {
+      case 'queued': return { word: 'Queued', tone: 'idle', icon: 'ring' };
+      case 'done': return { word: 'Done', tone: 'ok', icon: 'check' };
+      case 'failed': return { word: 'Failed', tone: 'bad', icon: 'x' };
+      case 'cancelled': return { word: 'Cancelled', tone: 'idle', icon: 'stop' };
+      default: return { word: 'Working', tone: 'run', icon: 'dot' };
+    }
+  });
 
   let answered = $state<{ key: string; ids: string[] }>({ key: '', ids: [] });
   const viewKey = $derived(`${f.run.id}:${a.id}`);
@@ -53,29 +76,65 @@
   const res = $derived(resultView(answer, finished ? a.result_summary : null, ready));
   const hideText = (text: string) => !!res.answer && text.trim() !== '' && sameWords(text, res.answer.text);
   const hideActs = (n: number | null | undefined, text: string) => !!res.answer && ((n != null && n === res.answer.n) || hideText(text));
+
+  let confirmStop = $state(false);
   let stopping = $state(false);
-  async function stopAgent() { stopping = true; await view.cancelAgent(a.id); stopping = false; }
+  $effect(() => { void a.id; confirmStop = false; });
+  async function stopAgent() {
+    stopping = true;
+    confirmStop = false;
+    try { await view.cancelAgent(a.id); } finally { stopping = false; }
+  }
 </script>
 
-<section class="ac" aria-label={agentName(a)} data-testid="agent-detail" data-agent={a.id}>
+<section class="ac" class:embedded aria-label={displayName} data-testid="agent-detail" data-agent={a.id}>
   <div class="top" data-testid="agent-top">
-    <button type="button" class="btn ghost sm back" onclick={backToConversation} data-testid="back-to-conversation">
-      <Icon name="chevleft" size={14} /><span>Back to the conversation</span></button>
-    <h3>{agentName(a)}</h3>
-    <StatusMark status={a.status} />
+    <button type="button" class="btn ghost sm back" onclick={() => (onback ? onback() : backToConversation())} data-testid="back-to-conversation">
+      <Icon name="chevleft" size={14} /><span>{embedded ? 'Subagents' : 'Back'}</span>
+    </button>
+    <AgentIcon agentId={a.id} iconKey={a.icon_key} size={16} />
+    <h3>{displayName}</h3>
+    <span class="st-badge {badge.tone}" data-status={a.status}>
+      {#if badge.icon === 'dot'}<span class="dot" aria-hidden="true"></span>
+      {:else if badge.icon === 'ring'}<span class="ring" aria-hidden="true"></span>
+      {:else}<Icon name={badge.icon} size={12} />{/if}
+      <span>{badge.word}</span>
+    </span>
     <span class="grow"></span>
     {#if a.id !== lead && agentActive(a) && !isDone(f)}
-      <button class="btn ghost sm" disabled={stopping || a.status === 'cancelling'} onclick={stopAgent} aria-label="Stop this agent" title="Cancel this agent and any subagents it started">
-        <Icon name="stop" size={13} /> Stop</button>
+      {#if confirmStop}
+        <button type="button" class="btn ghost sm" onclick={() => (confirmStop = false)} disabled={stopping}>Keep</button>
+        <button type="button" class="btn danger solid sm" disabled={stopping || a.status === 'cancelling'} onclick={stopAgent}>
+          {stopping || a.status === 'cancelling' ? 'Stopping…' : 'Confirm stop'}
+        </button>
+      {:else}
+        <button
+          type="button"
+          class="btn ghost sm term-btn"
+          disabled={stopping || a.status === 'cancelling'}
+          onclick={() => (confirmStop = true)}
+          aria-label="Terminate this subagent"
+          title="Terminate this subagent and any child subagents"
+        >
+          <Icon name="stop" size={13} /> {a.status === 'cancelling' || stopping ? 'Stopping…' : 'Terminate'}
+        </button>
+      {/if}
+    {/if}
+    {#if embedded && onclose}
+      <button type="button" class="btn ghost icon sm" onclick={onclose} aria-label="Close the panel" title="Close panel">
+        <Icon name="x" size={15} />
+      </button>
     {/if}
   </div>
+
   <dl class="kv2">
     {#if a.title}<dt>Task</dt><dd>{plainWords(a.title)}</dd>{/if}
     {#if a.model_id || a.model_label}<dt>Model</dt><dd>{modelLabel(a.model_id, a.model_label)}</dd>{/if}
-    {#if !working && tokens(a)}<dt>Tokens</dt><dd>{tokensText(a.used_tokens_in)} in, {tokensText(a.used_tokens_out)} out</dd>{/if}
-    {#if !working && a.used_tool_calls}<dt>Tool calls</dt><dd>{a.used_tool_calls}</dd>{/if}
+    {#if tokens(a)}<dt>Tokens</dt><dd>{tokensText(a.used_tokens_in) || '0'} in, {tokensText(a.used_tokens_out) || '0'} out</dd>{/if}
+    {#if a.used_tool_calls}<dt>Tool calls</dt><dd>{a.used_tool_calls}</dd>{/if}
     {#if ms != null}<dt>Duration</dt><dd>{duration(ms)}</dd>{/if}
   </dl>
+
   <div class="items">
     {#each joinTools(items, (x) => (x.k === 'tool' && f.tools[x.id] ? x.id : null)) as { row: it, tools } (it.key)}
       {#if it.k === 'step'}
@@ -135,11 +194,23 @@
 <style>
   .ac { display: flex; flex-direction: column; gap: 8px; min-width: 0; font-size: 14px; padding: 0 0 8px; }
   .ac > * { min-width: 0; }
-  .top { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; padding: 4px 0 6px; background: var(--bg); border-bottom: 1px solid var(--border); }
+  .top { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 6px 0 8px; background: var(--bg); border-bottom: 1px solid var(--border); }
+  .ac.embedded .top { background: var(--card-bg); }
   .back { padding-left: 4px; }
   .grow { flex: 1; }
   h3 { font-size: 16px; min-width: 0; overflow-wrap: anywhere; }
   h4 { font-size: 13px; margin-bottom: 2px; }
+  .st-badge {
+    display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px;
+    font-size: 12px; font-weight: 500; line-height: 1.2; flex: none; background: var(--bg-2); color: var(--fg-muted);
+  }
+  .st-badge.run { background: var(--info-soft); color: var(--info); }
+  .st-badge.ok { background: var(--success-soft); color: var(--success); }
+  .st-badge.bad { background: var(--danger-soft); color: var(--danger); }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
+  .ring { width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid currentColor; flex: none; box-sizing: border-box; }
+  @media (prefers-reduced-motion: no-preference) { .st-badge.run .dot { animation: pulse 1.1s ease-in-out infinite; } @keyframes pulse { 50% { opacity: 0.3; } } }
+  .term-btn { color: var(--danger); }
   .kv2 { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 0; font-size: 13px; }
   .kv2 dt { color: var(--fg-muted); } .kv2 dd { margin: 0; color: var(--fg-2); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
   .res { border-left: 2px solid var(--border-strong); padding-left: 10px; min-width: 0; overflow-wrap: anywhere; }

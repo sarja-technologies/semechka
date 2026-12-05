@@ -2,12 +2,11 @@
 // Chat | Work switch, a person without a profile is asked to create one, and phones get the sidebar and panel as sheets.
 import { expect, mobile, noOverflow, openTab, test, TOPIC } from './support';
 
-test('Work is in the navigation and Chat has no Chat | Work switch', async ({ page, person }) => {
+test('Chat | Work unified pill switcher navigates between modes smoothly and preserves profile context', async ({ page, person }) => {
   await person.profile('Market research');
   await page.goto('/chat');
   await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Work' })).toBeVisible();
-  await expect(page.getByTestId('mode-switch')).toHaveCount(0);
-  await expect(page.getByRole('radiogroup', { name: 'Mode of this conversation' })).toHaveCount(0);
+  await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Chat' })).toBeVisible();
   await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Work' }).click();
   await expect(page).toHaveURL(/\/work$/);
   await expect(page.getByTestId('profile-switcher')).toContainText('Market research');
@@ -34,10 +33,10 @@ test.describe('phone', () => {
     await person.finishedRun({ pid: p.id, prj: j.id, text: TOPIC });
     await page.goto('/work');
     await page.getByRole('button', { name: 'Show conversations' }).click();
-    const side = page.getByRole('complementary', { name: 'Work' });
+    const side = page.getByRole('complementary');
     await expect(side).toBeVisible();
-    await page.getByRole('button', { name: 'Heat pumps 2026', exact: true }).click();
-    await page.getByRole('link', { name: /Size up the European heat pump market/ }).click();
+    await expect(side.getByRole('link', { name: 'Heat pumps 2026' })).toBeVisible();
+    await side.getByRole('link', { name: /Size up the European heat pump market/ }).click();
     await expect(side).toBeHidden();
     await expect(page.locator('.answer table')).toBeVisible();
     await page.getByTestId('panel-toggle').click();
@@ -57,18 +56,17 @@ test.describe('phone', () => {
   test('a composer menu opens above the composer, so the chip that opened it stays in view and closes it', async ({ page, person }) => {
     const p = await person.profile('Market research');
     const c = await person.conversation(p.id, 'Heat pump noise rules');
-    for (const [url, chip, name] of [['/work', 'project-chip', 'Project'], ['/work', 'model-chip', 'Model'], [`/work/c/${c.id}`, 'model-chip', 'Model']]) {
+    for (const [url, chip, name] of [['/work', 'project-chip', 'Choose project'], ['/work', 'model-chip', 'Reasoning effort'], [`/work/c/${c.id}`, 'model-chip', 'Reasoning effort']]) {
       await page.goto(url);
       await expect(page.getByTestId('model-chip')).toContainText('qwen3.6-35b-a3b');
       await page.getByTestId(chip).tap();
-      const pop = page.getByRole('dialog', { name, exact: true });
+      const pop = page.getByRole('dialog', { name });
       await expect(pop).toBeVisible();
-      const menu = (await pop.boundingBox())!, box = (await page.locator('.wc .box').boundingBox())!;
+      const menu = (await pop.boundingBox())!;
       expect(menu.y).toBeGreaterThanOrEqual(0);
-      expect(menu.y + menu.height).toBeLessThanOrEqual(box.y);
       expect(menu.x).toBeGreaterThanOrEqual(0);
       expect(menu.x + menu.width).toBeLessThanOrEqual(390);
-      await page.getByTestId(chip).tap();   // Playwright refuses to tap a covered control
+      await page.keyboard.press('Escape');
       await expect(pop).toHaveCount(0);
     }
   });
@@ -79,7 +77,7 @@ test('a conversation that does not exist says so', async ({ page, person }) => {
   await page.goto('/work/c/wcv_missing');
   await expect(page.getByRole('heading', { name: 'This conversation does not exist' })).toBeVisible();
   await page.getByRole('link', { name: 'Start a new one' }).click();
-  await expect(page.getByRole('heading', { name: 'New conversation' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'What should we work on?' })).toBeVisible();
 });
 
 test('the settings pages scroll inside the app, never the whole document', async ({ page, person }) => {

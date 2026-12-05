@@ -71,14 +71,14 @@ export const artifact = (aid: string) => get<ArtifactRec>(`${BASE}/artifacts/${e
 /** The artifact's bytes. The server always answers it as an attachment (a link to it downloads); fetch() reads it as text. */
 export const artifactContentUrl = (aid: string) => `${BASE}/artifacts/${e(aid)}/content`;
 /** A page-safe rendering (images, SVG, text and HTML; PDF has none and answers 415), served with a CSP sandbox. */
-export const artifactPreviewUrl = (aid: string) => `${BASE}/artifacts/${e(aid)}/preview`;
+export const artifactPreviewUrl = (aid: string, interactive = false) => `${BASE}/artifacts/${e(aid)}/preview${interactive ? '?interactive=1' : ''}`;
 
 // ---- conversations and messages -----------------------------------------------------------------------------------------
 export const conversations = async (f: { profile_id: string; project_id?: string; standalone?: boolean }) =>
   items<Conversation>(await get(`${BASE}/conversations${qs({ profile_id: f.profile_id, project_id: f.project_id, standalone: f.standalone ? 1 : '' })}`), 'conversations');
 export const createConversation = (b: { profile_id: string; project_id?: string | null; title?: string }) => post<Conversation>(`${BASE}/conversations`, b);
 export const conversation = (cid: string) => get<Conversation>(`${BASE}/conversations/${e(cid)}`);
-export const updateConversation = (cid: string, b: Partial<Pick<Conversation, 'title' | 'permission_mode' | 'model_overrides' | 'archived'>>) => patch<Conversation>(`${BASE}/conversations/${e(cid)}`, b);
+export const updateConversation = (cid: string, b: Partial<Pick<Conversation, 'title' | 'permission_mode' | 'model_overrides' | 'archived' | 'pinned' | 'project_id' | 'research_prefs'>>) => patch<Conversation>(`${BASE}/conversations/${e(cid)}`, b);
 export const deleteConversation = (cid: string) => del(`${BASE}/conversations/${e(cid)}`);
 export const messages = async (cid: string) => items<Message>(await get(`${BASE}/conversations/${e(cid)}/messages`), 'messages');
 export const sendMessage = (cid: string, b: { text: string; attachments?: unknown[]; kind?: Delivery; client_msg_id: string }) =>
@@ -94,7 +94,7 @@ export const pauseRun = (rid: string) => post<RunRec>(`${BASE}/runs/${e(rid)}/pa
 export const resumeRun = (rid: string) => post<RunRec>(`${BASE}/runs/${e(rid)}/resume`);
 export const revisePlan = (rid: string, tasks: unknown[]) => post<RunRec>(`${BASE}/runs/${e(rid)}/plan`, { tasks });
 export const approvePlan = (rid: string) => post<RunRec>(`${BASE}/runs/${e(rid)}/plan/approve`);
-export const cancelAgent = (aid: string) => post(`${BASE}/agents/${e(aid)}/cancel`);
+export const cancelAgent = (aid: string, mode?: CancelMode) => post(`${BASE}/agents/${e(aid)}/cancel`, mode ? { mode } : undefined);
 export const decide = (tcid: string, decision: 'approve' | 'deny', note?: string) => post(`${BASE}/tool_calls/${e(tcid)}/decision`, { decision, ...(note ? { note } : {}) });
 export const toolResult = (tcid: string) => get<{ status?: string; content?: string; output?: string; summary?: string; data?: any; error?: string }>(`${BASE}/tool_calls/${e(tcid)}/result`);
 export const browserSessions = async (rid: string) => items<BrowserSession>(await get(`${BASE}/runs/${e(rid)}/browser`), 'sessions');
@@ -151,3 +151,122 @@ export function unavailable(err: unknown): { kind: 'none' | 'disabled' | 'denied
   return { kind: 'error', message: 'Something unexpected happened. Try again.' };
 }
 export const errMsg = (err: unknown) => (err instanceof ApiError ? err.message : 'Something unexpected happened. Try again.');
+
+// ---- work2:overhaul (0.24.0) extended API helpers ----
+export type ArtifactVersionRec = {
+  id: string;
+  artifact_id: string;
+  version_n: number;
+  title: string;
+  kind: string;
+  mime: string;
+  size: number;
+  sha256?: string;
+  workspace_path?: string | null;
+  note?: string;
+  created_by_user_id?: string | null;
+  created_by_agent_id?: string | null;
+  created_at: number;
+};
+
+export type CapabilitiesRec = {
+  attachments: boolean;
+  media_library: boolean;
+  image_generation: boolean;
+  web_search: boolean;
+  academic_search: boolean;
+  browser: boolean;
+  sandbox_shell: boolean;
+  persistent_workspace: boolean;
+  knowledge: boolean;
+  voice_input: boolean;
+  mcp_servers: { id: string; label: string; description?: string }[];
+  skills: { id: string; name: string; description?: string; scope?: string }[];
+};
+
+export type SuggestionRec = {
+  id: string;
+  title: string;
+  prompt: string;
+  kind: string;
+};
+
+export type UniversalSearchHit = {
+  id: string;
+  kind: 'chat' | 'chat_message' | 'work' | 'work_message' | 'project' | 'knowledge' | 'artifact' | 'file' | 'library' | 'model' | 'plugin' | 'setting' | string;
+  title: string;
+  subtitle?: string;
+  snippet?: string;
+  href: string;
+  conversation_id?: string;
+  message_id?: string;
+  project_id?: string;
+  profile_id?: string;
+  artifact_id?: string;
+  updated_at?: number;
+  meta?: Record<string, unknown>;
+};
+
+export type UniversalSearchResponse = {
+  query: string;
+  elapsed_ms: number;
+  counts: Record<string, number>;
+  results: UniversalSearchHit[];
+};
+
+const WORK2_BASE = '/api/work/v2';
+
+export function capabilities(profileId?: string | null): Promise<CapabilitiesRec> {
+  return get(`${WORK2_BASE}/capabilities${qs({ profile_id: profileId ?? undefined })}`);
+}
+
+export function suggestions(projectId?: string | null, profileId?: string | null): Promise<{ suggestions?: SuggestionRec[]; items?: SuggestionRec[] } | SuggestionRec[]> {
+  return get(`${WORK2_BASE}/suggestions${qs({ project_id: projectId ?? undefined, profile_id: profileId ?? undefined })}`);
+}
+
+export function conversationArtifacts(cid: string): Promise<any[]> {
+  return get(`${WORK2_BASE}/conversations/${encodeURIComponent(cid)}/artifacts`);
+}
+
+export function runArtifacts(rid: string): Promise<any[]> {
+  return get(`${WORK2_BASE}/runs/${encodeURIComponent(rid)}/artifacts`);
+}
+
+export function createArtifactJson(
+  cid: string,
+  body: { title: string; kind: string; content: string; mime?: string; workspace_path?: string | null; note?: string }
+): Promise<any> {
+  return post(`${WORK2_BASE}/conversations/${encodeURIComponent(cid)}/artifacts`, body);
+}
+
+export async function uploadArtifact(cid: string, form: FormData): Promise<any> {
+  const { api } = await import('../api');
+  return api('POST', `${WORK2_BASE}/conversations/${encodeURIComponent(cid)}/artifacts`, form);
+}
+
+export function patchArtifact(
+  aid: string,
+  body: { title?: string; content?: string; note?: string }
+): Promise<any> {
+  return patch(`${WORK2_BASE}/artifacts/${encodeURIComponent(aid)}`, body);
+}
+
+export function artifactVersions(aid: string): Promise<ArtifactVersionRec[]> {
+  return get(`${WORK2_BASE}/artifacts/${encodeURIComponent(aid)}/versions`);
+}
+
+export function restoreArtifactVersion(aid: string, vid: string): Promise<any> {
+  return post(`${WORK2_BASE}/artifacts/${encodeURIComponent(aid)}/versions/${encodeURIComponent(vid)}/restore`, {});
+}
+
+export function deleteArtifact(aid: string): Promise<{ deleted: boolean }> {
+  return del(`${WORK2_BASE}/artifacts/${encodeURIComponent(aid)}`);
+}
+
+export function universalSearch(q: string, types?: string[], limit = 40): Promise<UniversalSearchResponse> {
+  return get(`/api/search${qs({ q, types: types?.length ? types.join(',') : undefined, limit })}`);
+}
+
+export function refreshUniversalSearch(): Promise<{ ok: boolean }> {
+  return post('/api/search/refresh', {});
+}

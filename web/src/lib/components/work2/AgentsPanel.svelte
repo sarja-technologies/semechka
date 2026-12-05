@@ -1,9 +1,9 @@
 <script lang="ts">
-  // Agents sidebar view: displays the primary orchestrator and all associated subagents with each agent's Name, Assigned task,
-  // Model, Current activity, Execution duration, Status (queued, running, waiting, completed, failed, stopping, cancelled),
-  // completion/failure summary, and subagent termination controls.
+  // Agents sidebar view: displays the primary orchestrator and all associated subagents with geometric AgentIcon,
+  // task, model, live activity, duration, concise status badge (Queued / Working / Done / Failed / Cancelled),
+  // completion/failure summary, and subagent termination controls with inline confirmation.
   import Icon from '$lib/components/Icon.svelte';
-  import StatusMark from './StatusMark.svelte';
+  import AgentIcon from './AgentIcon.svelte';
   import { agentActivityLabel } from '$lib/work2/activity';
   import { agentActive, agentName, isDone, leadId, roleLabel, tree, type AgentView, type RunFold, type Tree } from '$lib/work2/fold';
   import { duration, elapsed, plainWords } from '$lib/work2/format';
@@ -19,6 +19,27 @@
   const t = $derived(f ? tree(f) : []);
   const lead = $derived(f ? leadId(f) : null);
   let stoppingIds = $state<Record<string, boolean>>({});
+  let confirmId = $state<string | null>(null);
+
+  type ConciseBadge = { word: 'Queued' | 'Working' | 'Done' | 'Failed' | 'Cancelled'; tone: 'idle' | 'run' | 'ok' | 'bad'; icon: string };
+  function statusBadge(a: AgentView): ConciseBadge {
+    const ui = (a.ui_status ?? '').toLowerCase();
+    const st = (a.status ?? '').toLowerCase();
+    const key = ui || (
+      st === 'queued' || st === 'pending' || st === 'ready' ? 'queued' :
+      st === 'succeeded' || st === 'partial_success' ? 'done' :
+      st === 'failed' ? 'failed' :
+      st === 'cancelled' ? 'cancelled' :
+      'working'
+    );
+    switch (key) {
+      case 'queued': return { word: 'Queued', tone: 'idle', icon: 'ring' };
+      case 'done': return { word: 'Done', tone: 'ok', icon: 'check' };
+      case 'failed': return { word: 'Failed', tone: 'bad', icon: 'x' };
+      case 'cancelled': return { word: 'Cancelled', tone: 'idle', icon: 'stop' };
+      default: return { word: 'Working', tone: 'run', icon: 'dot' };
+    }
+  }
 
   function pick(a: AgentView) {
     if (!f) return;
@@ -33,8 +54,13 @@
   async function terminateSubagent(ev: MouseEvent, id: string) {
     ev.stopPropagation();
     if (!view || stoppingIds[id]) return;
+    confirmId = null;
     stoppingIds = { ...stoppingIds, [id]: true };
     try { await view.cancelAgent(id); } finally { stoppingIds = { ...stoppingIds, [id]: false }; }
+  }
+
+  function displayName(a: AgentView): string {
+    return a.name?.trim() || agentName(a);
   }
 
   function taskOf(a: AgentView): string {
@@ -56,17 +82,25 @@
     {@const act = f ? agentActivityLabel(f, a) : ''}
     {@const out = outcomeOf(a)}
     {@const isPrimary = !a.parent_agent_id || a.id === lead}
+    {@const badge = statusBadge(a)}
+    {@const nm = displayName(a)}
     <li role="treeitem" aria-selected={sel === a.id} aria-expanded={kids.length ? true : undefined}>
       <div class="card" class:on={sel === a.id} class:sub={!isPrimary} style:--d={depth}>
         <button type="button" class="card-main" onclick={() => pick(a)} data-agent={a.id}>
           <div class="top">
-            <span class="name" title={agentName(a)}>{agentName(a)}</span>
-            {#if isPrimary}<span class="role-pill">Primary</span>{:else}<span class="role-pill">{roleLabel(a.role)}</span>{/if}
+            <AgentIcon agentId={a.id} iconKey={a.icon_key} size={15} />
+            <span class="name" title={nm}>{nm}</span>
+            <span class="role-pill">{isPrimary ? 'Primary' : roleLabel(a.role)}</span>
             <span class="grow"></span>
             {#if ms != null}<span class="dur">{duration(ms)}</span>{/if}
-            <StatusMark status={a.status} />
+            <span class="st-badge {badge.tone}">
+              {#if badge.icon === 'dot'}<span class="dot" aria-hidden="true"></span>
+              {:else if badge.icon === 'ring'}<span class="ring" aria-hidden="true"></span>
+              {:else}<Icon name={badge.icon} size={12} />{/if}
+              <span>{badge.word}</span>
+            </span>
           </div>
-          {#if taskOf(a).toLowerCase() !== agentName(a).toLowerCase()}
+          {#if taskOf(a).toLowerCase() !== nm.toLowerCase()}
             <div class="task" title={taskOf(a)}>{taskOf(a)}</div>
           {/if}
           <div class="meta">
@@ -79,10 +113,28 @@
         </button>
         {#if !isPrimary && view && f && !isDone(f) && agentActive(a)}
           <div class="foot">
-            <button type="button" class="btn ghost sm stop-sub" disabled={!!stoppingIds[a.id] || a.status === 'cancelling'}
-                    onclick={(ev) => terminateSubagent(ev, a.id)} aria-label={`Terminate ${agentName(a)}`}>
-              <Icon name="stop" size={12} /> {a.status === 'cancelling' || stoppingIds[a.id] ? 'Stopping…' : 'Terminate'}
-            </button>
+            {#if confirmId === a.id}
+              <span class="tiny muted mr-a">Stop subagent?</span>
+              <button type="button" class="btn ghost sm foot-btn" onclick={(ev) => { ev.stopPropagation(); confirmId = null; }}>Keep</button>
+              <button
+                type="button"
+                class="btn danger solid sm foot-btn"
+                disabled={!!stoppingIds[a.id] || a.status === 'cancelling'}
+                onclick={(ev) => terminateSubagent(ev, a.id)}
+              >
+                {a.status === 'cancelling' || stoppingIds[a.id] ? 'Stopping…' : 'Confirm stop'}
+              </button>
+            {:else}
+              <button
+                type="button"
+                class="btn ghost sm stop-sub"
+                disabled={!!stoppingIds[a.id] || a.status === 'cancelling'}
+                onclick={(ev) => { ev.stopPropagation(); confirmId = a.id; }}
+                aria-label={`Terminate ${nm}`}
+              >
+                <Icon name="stop" size={12} /> {a.status === 'cancelling' || stoppingIds[a.id] ? 'Stopping…' : 'Terminate'}
+              </button>
+            {/if}
           </div>
         {/if}
       </div>
@@ -131,12 +183,26 @@
   .role-pill { font-size: 11px; color: var(--fg-muted); background: var(--bg-2); padding: 1px 6px; border-radius: 999px; flex: none; }
   .grow { flex: 1; }
   .dur { font-size: 12px; color: var(--fg-muted); font-variant-numeric: tabular-nums; flex: none; }
+
+  .st-badge {
+    display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px;
+    font-size: 11.5px; font-weight: 500; line-height: 1.2; flex: none; background: var(--bg-2); color: var(--fg-muted);
+  }
+  .st-badge.run { background: var(--info-soft); color: var(--info); }
+  .st-badge.ok { background: var(--success-soft); color: var(--success); }
+  .st-badge.bad { background: var(--danger-soft); color: var(--danger); }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
+  .ring { width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid currentColor; flex: none; box-sizing: border-box; }
+  @media (prefers-reduced-motion: no-preference) { .st-badge.run .dot { animation: pulse 1.1s ease-in-out infinite; } @keyframes pulse { 50% { opacity: 0.3; } } }
+
   .task { font-size: 12.5px; color: var(--fg-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 12px; color: var(--fg-muted); min-width: 0; }
   .mdl { display: inline-flex; align-items: center; gap: 4px; color: var(--fg-2); font-variant-numeric: tabular-nums; }
   .act { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
   .out { font-size: 12px; color: var(--fg-muted); border-top: 1px solid var(--border); padding-top: 4px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .out.bad { color: var(--danger); }
-  .foot { display: flex; justify-content: flex-end; padding: 2px 8px 6px; border-top: 1px solid var(--border); background: var(--bg-2); }
+  .foot { display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding: 4px 8px; border-top: 1px solid var(--border); background: var(--bg-2); }
+  .mr-a { margin-right: auto; }
+  .foot-btn { min-height: 24px; padding: 0 8px; font-size: 12px; }
   .stop-sub { min-height: 24px; padding: 0 8px; font-size: 12px; color: var(--danger); }
 </style>

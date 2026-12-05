@@ -69,6 +69,33 @@ The Sarness adapter marks models of endpoints listed in its `local_endpoints` op
   proxy to a Schemra on loopback with HMAC-signed identity headers and a role mapped from `schemra.*` permissions. A
   separate program; only HTTP and one secret file connect them. See SCHEMRA_INTEGRATION.md.
 
+## Work v2 Engine & Runner (`backend/semechka/work/`)
+- **Orchestrator & agent loop** (`engine.py`, `runner.py`, `runs.py`): Journal-first execution with DB-leased runs (`boot_id`, `lease_epoch`) and fenced write transactions. A lead agent (`WkAgent`) decomposes work into a task DAG (`WkTask`), spawns specialized subagents (`subagent`, `research`, `coding`, `review`) up to `work2.*` concurrency and budget limits, and routes user interjections through `WkInbox` (`message`, `queue`, `interrupt`, `redirect`).
+- **Model capability registry** (`modelcaps.py`, `llm.py`): Resolves model readiness and capabilities across four layers (catalogue `Model`, runtime `/v1/models` & `/props` & `/status`, `models.ini`, and measured probes in `wk_model_probes`). Emits canonical `reasoning_descriptor` (`reasoning_mode`, `reasoning_levels`, `reasoning_default`, `effort_labels`) across `llamacpp`, `openai_compat`, `ollama`, `yaob`, and `sarness` adapters, and honors role-level `model_prefs` in `choose_model()`.
+- **Execution backends** (`execution.py`): `WorkhostClient` (Tier A) dispatches workspace file ops, container commands, Playwright browser sessions, and web research over pinned-CA HTTPS with HMAC-SHA256 signing to `semechka-workhost` (Aurora). `SparkSandboxBackend` (Tier B) provides a no-network one-shot fallback gated by `sandbox.reserve_mb` and `sandbox.max_concurrent`.
+- **Policy & scope** (`policy.py`, `profiles.py`, `gate.py`): `ProfileScope` enforces `owner_user_id` isolation before decryption; permission modes (`ask`, `auto`, `full`) only narrow platform ceilings (`work2.max_mode`).
+
+## Typed SSE & Durable Event Architecture (`work/events.py`, `work/runner.py`)
+- **Ordered persistence**: Tool-emitted durable events flow through a per-run serialized `_RunEmitQueue` (`asyncio.Queue`) so causal ordering is preserved before `EventHub` wakes SSE subscribers.
+- **Durable events (`wk_events`)**: Encrypted with `org:<org_id>:content` and assigned strictly increasing integer IDs used as SSE `id:` cursors. Key event types include `run_status`, `plan_updated`, `task_status`, `agent_started`, `agent_status`, `agent_finished`, `step`, `reasoning_summary`, `tool_call`, `tool_result`, `activity`, `source_added`, `artifact_added` / `artifact_created` / `artifact_updated`, `approval_request`, `approval_resolved`, `inbox_delivered`, `budget`, `browser_update`, `notice`, `message`, `answer_section`, `error`, and `cancelled`.
+- **Ephemeral live stream (`EventHub.Live`)**: Live `text`, `reasoning`, `args`, `stdout`, and `status` deltas are coalesced to `<= 10 fps` per focused agent (`?focus=`) and never persisted as delta rows. On reconnect or mid-call refresh, `events.sse()` flushes live snapshot frames before superseding durable DB events, deduplicating by UTF-16 unit offsets and sending `event: resync` if backpressure drops exceed `RESYNC_DROPS`.
+
+## Additive `wp_*` and `wk_*` Tables (`work/models.py`)
+- Listed in `WORK2_TABLES` -> `migrations.UNVERSIONED_TABLES` so schema additions remain backward-compatible without altering core legacy tables.
+- **Profiles, knowledge, artifacts & conversations (`wp_*`)**: `wp_profiles`, `wp_projects`, `wp_sources`, `wp_chunks`, `wp_memories`, `wp_decisions`, `wp_findings`, `wp_artifacts`, `wp_conversations`, `wp_messages`, `wp_pack_log`, plus 0.24.0 additive tables `wp_conversation_meta` (pinning/archiving/tags), `wp_artifact_meta` (run/agent/tool provenance and active `version_n`), and `wp_artifact_versions` (immutable snapshots for restore).
+- **Orchestrator runtime (`wk_*`)**: `wk_runs`, `wk_plan_versions`, `wk_tasks`, `wk_agents`, `wk_steps`, `wk_tool_calls`, `wk_inbox`, `wk_events`, `wk_sources`, `wk_run_cache`, `wk_exec_sessions`, and `wk_model_probes`.
+- **Cryptographic isolation**: `wp_sources`, `wp_chunks`, `wp_memories`, and profile/project instructions seal under `wp:<profile_id>:content`; runs, steps, tool calls, conversations, messages, and events seal under `org:<org_id>:content`.
+
+## In-Memory Encrypted Search (`search_svc.py`, `routers/search.py`)
+- `GET /api/search` (and `POST /api/search/refresh`) searches across `conversations`, `messages`, `projects`, `knowledge`, `artifacts`, `files`, `models`, `plugins`, and `settings`.
+- Ownership, active `OrgMember`, `Authz` ACLs, `ProfileScope`, and `admin.settings.view` checks run **before** decrypting any ciphertext.
+- Decrypted text is indexed strictly in a per-`(user_id, org_key, admin_flag)` in-memory SQLite FTS5 (`unicode61`) database (`:memory:`) with bounded entry/byte caps (`64` entries / `64 MiB`), `60 s` TTL, DB fingerprint checks, and explicit invalidation; plaintext is never written to disk.
+
+## Unified SPA Shell (`web/src/routes/(app)/+layout.svelte`)
+- **Shared Chrome & Navigation**: `AppHeader.svelte` provides the persistent top-center `Chat | Work` mode pill switcher (`nav.ts`), conversation context menu, right-panel toggle, and Spotlight trigger; `UnifiedSidebar.svelte` renders a single collapsible left rail across `/chat` and `/work` with **Pinned**, **Projects**, and chronological **Recents** (with live running indicators).
+- **Spotlight Palette (`Palette.svelte`, `palette.svelte.ts`)**: Triggered via user-configurable `Ctrl+Space` (`prefs.spotlight_shortcut` in `PATCH /api/me`) or `Ctrl/Cmd+K`, merging `/api/search` hits with client navigation and theme commands.
+- **Chronological Work UI (`web/src/lib/components/work2/`, `web/src/lib/work2/`)**: Streams prose, genuine `reasoning_summary` disclosures, grouped activity rows (`activity.ts`, `ActivityGroupRow.svelte`), batched subagent rows (`SubagentBatchRow.svelte`, `AgentIcon.svelte`), `EffortPopover.svelte`, `AttachCapMenu.svelte`, and the contextual `RightPanel.svelte` + `ArtifactViewer.svelte` (with inline edit, rename, version history/restore, and `Range` media playback). See [docs/work2/WORK_OVERHAUL_024.md](work2/WORK_OVERHAUL_024.md).
+
 ## Extension points
 - Replacement frontend: any static site served by `SEMECHKA_WEB_DIR` on the documented API. See API.md,
   CUSTOM_FRONTEND.md, `sdk/js/semechka.mjs` and `examples/minimal-frontend`.

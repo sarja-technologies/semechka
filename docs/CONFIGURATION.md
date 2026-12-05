@@ -160,10 +160,12 @@ Merge rules when a value is set at several scopes: **specific** = the most speci
 | ID | Type | Default | Scopes | Merge | Edit permission | Notes |
 |---|---|---|---|---|---|---|
 | `media.max_concurrent_jobs` | int | `2` | deployment, role, team, user | min | `admin.quotas.edit` |  |
+| `media.max_queued_jobs` | int | `20` | deployment, role, team, user | min | `admin.quotas.edit` |  |
+| `media.generation_concurrency` | int | `1` | deployment | specific | `admin.quotas.edit` |  |
 | `media.daily_generations` | int | `0` | deployment, role, team, user | min_nonzero | `admin.quotas.edit` |  |
 | `media.max_assets` | int | `200` | deployment, role, team, user | min_nonzero | `admin.quotas.edit` |  |
 | `media.default_image_size` | int | `0` | deployment, role, team | specific | `admin.settings.edit` |  |
-| `media.video_max_seconds` | int | `8` | deployment, role, team | min | `admin.quotas.edit` |  |
+| `media.video_max_seconds` | int | `15` | deployment, role, team | min | `admin.quotas.edit` |  |
 | `media.profile_upload_max_mb` | int | `512` | deployment, role, team | min | `admin.quotas.edit` |  |
 | `media.upload_max_mb` | int | `512` | deployment, role, team | min | `admin.quotas.edit` |  |
 
@@ -347,4 +349,72 @@ Merge rules when a value is set at several scopes: **specific** = the most speci
 | `schemra.stream_max_seconds` | int | `3600` | deployment | specific | `admin.settings.edit` | weakening changes need confirmation · After a sign-out or a role change, an already open stream ends within this time. |
 | `schemra.audit` | enum | `api` | deployment | specific | `admin.policy.edit` | weakening changes need confirmation |
 | `schemra.csrf` | enum | `token_or_origin` | deployment | specific | `admin.settings.edit` | weakening changes need confirmation |
+
+## Work Mode (Goose)
+
+| ID | Type | Default | Scopes | Merge | Edit permission | Notes |
+|---|---|---|---|---|---|---|
+| `goose.enabled` | bool | `False` | deployment | specific | `admin.settings.edit` | Model-written shell commands and file edits run on this machine, inside per-conversation containers with no network. |
+| `goose.docker_host` | string | `` | deployment | specific | `admin.settings.edit` |  |
+| `goose.image` | string | `semechka-goose:1` | deployment | specific | `admin.settings.edit` |  |
+| `goose.router_url` | string | `http://127.0.0.1:8080` | deployment | specific | `admin.settings.edit` |  |
+| `goose.router_key_file` | string | `` | deployment | specific | `admin.settings.edit` |  |
+| `goose.verified_file` | string | `` | deployment | specific | `admin.settings.edit` |  |
+| `goose.models` | json | `[]` | deployment | specific | `admin.settings.edit` |  |
+| `goose.default_model` | string | `` | deployment | specific | `admin.settings.edit` |  |
+| `goose.autonomy_choices` | json | `['ask', 'smart', 'auto']` | deployment | specific | `admin.settings.edit` |  |
+| `goose.autonomy_default` | enum | `ask` | deployment | specific | `admin.settings.edit` |  |
+| `goose.mcp_servers` | json | `{'repo-stats': {'label': 'Repository statistics', 'descript | deployment | specific | `admin.settings.edit` | Each enabled server is code that runs inside the session container with the agent. |
+| `goose.memory_mb` | int | `4096` | deployment | specific | `admin.quotas.edit` |  |
+| `goose.cpus` | float | `2` | deployment | specific | `admin.quotas.edit` |  |
+| `goose.pids` | int | `512` | deployment | specific | `admin.quotas.edit` |  |
+| `goose.workspace_max_mb` | int | `2048` | deployment | specific | `admin.quotas.edit` |  |
+| `goose.upload_max_mb` | int | `100` | deployment | specific | `admin.quotas.edit` |  |
+| `goose.max_running_total` | int | `4` | deployment | specific | `admin.quotas.edit` |  |
+| `goose.max_stored_per_user` | int | `20` | deployment | specific | `admin.quotas.edit` |  |
+| `goose.idle_stop_minutes` | int | `30` | deployment | specific | `admin.quotas.edit` |  |
+| `goose.approval_timeout_s` | int | `900` | deployment | specific | `admin.quotas.edit` |  |
+| `goose.max_turns` | int | `60` | deployment | specific | `admin.quotas.edit` |  |
+| `goose.turn_timeout_s` | int | `3600` | deployment | specific | `admin.quotas.edit` |  |
+| `goose.model_load_timeout_s` | int | `420` | deployment | specific | `admin.quotas.edit` |  |
+| `goose.sock_root` | string | `` | deployment | specific | `admin.settings.edit` |  |
+| `goose.mirror_to_conversation` | bool | `True` | deployment | specific | `admin.settings.edit` |  |
+
+## Semechka Work
+
+| ID | Type | Default | Scopes | Merge | Edit permission | Notes |
+|---|---|---|---|---|---|---|
+| `work2.enabled` | bool | `False` | deployment | specific | `admin.settings.edit` | Model-written code and commands run in containers on the execution host; research tools reach the public internet. |
+| `work2.max_mode` | enum | `auto` | deployment, role, team, user | min | `admin.settings.edit` |  |
+| `work2.exec_url` | string | `` | deployment | specific | `admin.settings.edit` |  |
+| `work2.exec_key_file` | string | `` | deployment | specific | `admin.settings.edit` |  |
+| `work2.exec_ca_file` | string | `` | deployment | specific | `admin.settings.edit` |  |
+| `work2.instance` | string | `` | deployment | specific | `admin.settings.edit` |  |
+| `work2.profiles.max_per_user` | int | `20` | deployment | specific | `admin.quotas.edit` |  |
+| `work2.knowledge.max_source_mb` | int | `25` | deployment | specific | `admin.quotas.edit` |  |
+| `work2.knowledge.max_chunks_per_profile` | int | `50000` | deployment | specific | `admin.quotas.edit` |  |
+| `work2.memory.max_items` | int | `2000` | deployment | specific | `admin.quotas.edit` |  |
+| `work2.exec_backend` | enum | `auto` | deployment | specific | `admin.settings.edit` |  |
+| `work2.min_context` | int | `16384` | deployment | specific | `admin.settings.edit` |  |
+| `work2.max_models_per_run` | int | `2` | deployment | specific | `admin.settings.edit` |  |
+| `work2.max_running_agents` | int | `6` | deployment | specific | `admin.quotas.edit` |  |
+| `work2.max_running_agents_per_user` | int | `4` | deployment | specific | `admin.quotas.edit` |  |
+| `work2.max_parallel_agents` | int | `3` | deployment | specific | `admin.quotas.edit` |  |
+| `work2.max_parallel_agents_ceiling` | int | `8` | deployment | specific | `admin.quotas.edit` |  |
+| `work2.max_depth` | int | `2` | deployment | specific | `admin.quotas.edit` |  |
+| `work2.max_agents` | int | `12` | deployment | specific | `admin.quotas.edit` |  |
+| `work2.max_parallel_tools` | int | `4` | deployment | specific | `admin.quotas.edit` |  |
+| `work2.budget_tokens` | int | `7000000` | deployment | specific | `admin.quotas.edit` |  |
+| `work2.budget_wall_s` | int | `7200` | deployment | specific | `admin.quotas.edit` |  |
+| `work2.budget_tool_calls` | int | `750` | deployment | specific | `admin.quotas.edit` |  |
+| `work2.agent_max_steps` | int | `40` | deployment | specific | `admin.quotas.edit` |  |
+| `work2.approval_timeout_s` | int | `3600` | deployment | specific | `admin.quotas.edit` |  |
+| `work2.max_tokens_per_call` | int | `4096` | deployment | specific | `admin.quotas.edit` |  |
+| `work2.exec_mem_mb` | int | `2048` | deployment | specific | `admin.quotas.edit` |  |
+| `work2.exec_cpus` | float | `2.0` | deployment | specific | `admin.quotas.edit` |  |
+| `work2.exec_ttl_s` | int | `3600` | deployment | specific | `admin.quotas.edit` |  |
+| `work2.exec_timeout_s` | int | `900` | deployment | specific | `admin.quotas.edit` |  |
+| `work2.tool_output_chars` | int | `12000` | deployment | specific | `admin.quotas.edit` |  |
+| `work2.artifact_max_mb` | int | `64` | deployment | specific | `admin.quotas.edit` |  |
+| `work2.upload_max_mb` | int | `100` | deployment | specific | `admin.quotas.edit` |  |
 

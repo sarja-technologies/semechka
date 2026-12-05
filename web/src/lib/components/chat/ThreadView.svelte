@@ -14,9 +14,9 @@
   import { activityText } from '$lib/chat/websearch.svelte';
   import { follow as followBox, type Follow } from '$lib/work2/follow';
 
-  let { thread, labelFor, act, canBranch, techOn, showSources, selected = null, empty, modelState }:
+  let { thread, labelFor, act, canBranch, techOn, showSources, selected = null, highlightMsgId = null, empty, modelState }:
     { modelState?: (id: string | undefined) => string | null | undefined; thread: Thread; labelFor: (m: { model: string | null }) => string; act: MsgActions; canBranch: boolean; techOn: boolean; showSources: boolean;
-      selected?: string | null; empty: Snippet } = $props();
+      selected?: string | null; highlightMsgId?: string | null; empty: Snippet } = $props();
 
   let scroller: HTMLDivElement | undefined = $state(), inner: HTMLDivElement | undefined = $state(), top: HTMLDivElement | undefined = $state();
   // keeps the newest message in view while the reply grows (work2/follow.ts, shared with Work); only the reader's own upward scroll stops it
@@ -56,14 +56,44 @@
     };
   });
 
-  // A newly opened conversation starts at its end.
+  let activeHighlight = $state<string | null>(null);
+  let hlTimer: ReturnType<typeof setTimeout> | undefined;
   let seen = '';
+  let seenHl = '';
+  function focusHighlighted(mid: string): boolean {
+    if (!scroller) return false;
+    const esc = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(mid) : mid.replace(/"/g, '\\"');
+    const el = scroller.querySelector<HTMLElement>(`[data-msg="${esc}"]`);
+    if (!el) return false;
+    fw?.pause();
+    updateAway();
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    activeHighlight = mid;
+    clearTimeout(hlTimer);
+    hlTimer = setTimeout(() => { if (activeHighlight === mid) activeHighlight = null; }, 3500);
+    return true;
+  }
+
+  // A newly opened conversation starts at its end, unless a deep link (?m=<id>) targets a specific message.
   $effect(() => {
     const key = `${thread.id}:${thread.loading}`;
-    if (key !== seen && !thread.loading) { seen = key; tick().then(() => toBottom()); }
+    const hl = highlightMsgId;
+    const hlKey = hl ? `${thread.id}:${hl}` : '';
+    if (thread.loading) return;
+    if (hl && hlKey !== seenHl) {
+      seen = key;
+      seenHl = hlKey;
+      tick().then(() => { if (!focusHighlighted(hl)) toBottom(); });
+      return;
+    }
+    if (key !== seen) {
+      seen = key;
+      if (!hl) tick().then(() => toBottom());
+    }
   });
   // Sending always brings the end into view.
   $effect(() => { if (live && live.status === 'sending') tick().then(() => toBottom()); });
+  $effect(() => () => clearTimeout(hlTimer));
 
   async function older() {
     if (!scroller || !thread.hasMore || thread.loadingOlder) return;
@@ -105,7 +135,7 @@
 
     {#each shown as m (m.id)}
       <Message {m} label={labelFor(m)} busy={thread.busy} {canBranch} canRegenerate={canBranch && (!m.local || m.id === lastAssistant?.id)} {techOn} {showSources}
-        selected={selected === m.id} {act} thinking={thread.thoughts[m.id]} thinkOpen={!!thread.thinkOpen[m.id]} onthink={(o) => (thread.thinkOpen[m.id] = o)} />
+        selected={selected === m.id || activeHighlight === m.id} {act} thinking={thread.thoughts[m.id]} thinkOpen={!!thread.thinkOpen[m.id]} onthink={(o) => (thread.thinkOpen[m.id] = o)} />
     {/each}
 
     {#if live}
@@ -156,5 +186,6 @@
   .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
   @media (prefers-reduced-motion: no-preference) { .dot { animation: pulse 1.1s ease-in-out infinite; } @keyframes pulse { 50% { opacity: 0.25; } } }
   .jump { position: absolute; left: 50%; transform: translateX(-50%); bottom: 12px; box-shadow: var(--shadow); border-radius: 999px; z-index: 5; }
+  .col :global(.msg.sel .body) { outline: 2px solid var(--accent); outline-offset: 6px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--accent) 6%, transparent); transition: background-color 240ms var(--ease), outline-color 240ms var(--ease); }
   @media (max-width: 719px) { .col { padding: 12px 12px 16px; } }
 </style>

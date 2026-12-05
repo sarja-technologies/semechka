@@ -135,6 +135,7 @@ def ui_config(ctx_s, st, p, *, preview=False, prefs: dict | None = None) -> dict
         "retention": {"days": days, "text": retention_text(days), "show": flags["retention_notice"],
                       "place": g("ui.retention_notice_place")},
         "privacy_notice": pub.get("privacy.notice") or "",
+        "spotlight_shortcut": prefs.get("spotlight_shortcut") or "Ctrl+Space",
     }
 
 
@@ -143,9 +144,10 @@ def me(ctx: Ctx = Depends(current)):
     s, st, p = ctx.s, ctx.st, ctx.principal
     roles = {r.id: r for r in s.execute(select(Role)).scalars()}
     teams = {t.id: t for t in s.execute(select(Team)).scalars()}
+    prefs = {"spotlight_shortcut": "Ctrl+Space", **(ctx.user.prefs or {})}
     return {
         "user": {"id": ctx.user.id, "email": ctx.user.email, "display_name": ctx.user.display_name,
-                 "mfa": ctx.user.totp_enabled, "prefs": ctx.user.prefs or {}},
+                 "mfa": ctx.user.totp_enabled, "prefs": prefs},
         "roles": [{"id": r, "label": roles[r].label} for r in p.role_ids if r in roles],
         "teams": [{"id": t, "name": teams[t].name} for t in p.team_ids if t in teams],
         "permissions": p.all_allowed(),
@@ -167,8 +169,10 @@ class PrefsIn(BaseModel):
     picker: dict | None = None  # {"view": compact|detailed, "group_by": ..., "sort": ...}; a null value clears one
     favourite_models: list[str] | None = Field(default=None, max_length=200)
     web_search: str | None = None  # the composer's web search choice for models that offer it: auto | on | off
+    spotlight_shortcut: str | None = None
 
 
+SPOTLIGHT_SHORTCUTS = ("Ctrl+Space", "Alt+Space", "Ctrl+Shift+Space", "Ctrl+K", "Meta+Space")
 PICKER_CHOICES = {"view": ("compact", "detailed"), "group_by": ("groups", "family", "capability", "engine", "size", "none"),
                   "sort": ("custom", "name", "size_desc", "size_asc", "context")}
 
@@ -217,6 +221,12 @@ def update_me(body: PrefsIn, ctx: Ctx = Depends(current)):
         prefs["web_search"] = body.web_search
     elif "web_search" in body.model_fields_set:
         prefs.pop("web_search", None)
+    if body.spotlight_shortcut is not None:
+        if body.spotlight_shortcut not in SPOTLIGHT_SHORTCUTS:
+            raise HTTPException(422, {"code": "invalid", "message": f"Spotlight shortcut must be one of {', '.join(SPOTLIGHT_SHORTCUTS)}."})
+        prefs["spotlight_shortcut"] = body.spotlight_shortcut
+    elif "spotlight_shortcut" in body.model_fields_set:
+        prefs.pop("spotlight_shortcut", None)
     ctx.user.prefs = prefs
     return {"ok": True}
 

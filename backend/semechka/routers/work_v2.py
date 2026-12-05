@@ -21,15 +21,17 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from .. import audit
+from .. import audit, services, work_skills, work_svc
 from ..deps import Ctx, abegin_write, current, require
+from ..models import Conversation
+from ..models_work import WorkSkill
 from ..work import deps2, engine, events, policy, runs, storage
 from ..work import settings as wsettings
 from ..work import profiles as P
 from ..work.contracts import ExecUnavailable
 from ..work.gate import WorkError, ceiling, check, work2_gate
 from ..work.journal import limits
-from ..work.models import WkAgent, WkExecSession, WkRun
+from ..work.models import WkAgent, WkExecSession, WkRun, WorkArtifact2, WorkConversation, WorkProfile, WorkProject, WorkSource
 from ..work.tools import core
 
 router = APIRouter(prefix="/api/work/v2", dependencies=[Depends(work2_gate)])
@@ -114,10 +116,266 @@ def status(ctx: Ctx = Depends(current)):
             "tools_unavailable": core.unavailable(st, caps)}
 
 
+_DEFAULT_EFFORT_LABELS = {
+    "low": "Light",
+    "medium": "Medium",
+    "high": "High",
+    "xhigh": "Extra High",
+    "max": "Max",
+    "off": "Off",
+    "on": "On",
+}
+
+
+def _enrich_models_payload(mc, infos: list, payload: list[dict]) -> list[dict]:
+    """Ensure every model object carries reasoning_mode, reasoning_levels, reasoning_default and effort_labels."""
+    desc_fn = getattr(mc, "reasoning_descriptor", None)
+    out = []
+    for idx, row in enumerate(payload):
+        item = dict(row)
+        info = infos[idx] if idx < len(infos) else None
+        caps = getattr(info, "caps", None) if info is not None else None
+        desc = None
+        if callable(desc_fn) and info is not None:
+            try:
+                desc = desc_fn(info)
+            except Exception:
+                desc = None
+        levels = list(
+            item.get("reasoning_levels")
+            or (desc.get("reasoning_levels") if isinstance(desc, dict) else None)
+            or (getattr(caps, "reasoning_levels", None) if caps is not None else None)
+            or []
+        )
+        mode = (
+            item.get("reasoning_mode")
+            or (desc.get("reasoning_mode") if isinstance(desc, dict) else None)
+            or (getattr(caps, "reasoning_mode", None) if caps is not None else None)
+        )
+        if not mode:
+            if any(lv in ("off", "on") for lv in levels):
+                mode = "toggle"
+            elif levels:
+                mode = "effort"
+            elif item.get("reasoning") or (getattr(caps, "reasoning", False) if caps is not None else False):
+                mode = "toggle"
+                levels = ["off", "on"]
+            else:
+                mode = "none"
+                levels = []
+        default = (
+            item["reasoning_default"]
+            if "reasoning_default" in item
+            else (desc.get("reasoning_default") if isinstance(desc, dict) and "reasoning_default" in desc
+                  else getattr(caps, "reasoning_default", None))
+        )
+        if default is None and mode != "none" and levels:
+            if mode == "effort":
+                default = "medium" if "medium" in levels else levels[0]
+            elif mode == "toggle":
+                default = "on" if "on" in levels else levels[0]
+        labels = (
+            item.get("effort_labels")
+            or (desc.get("effort_labels") if isinstance(desc, dict) else None)
+            or (getattr(caps, "effort_labels", None) if caps is not None else None)
+            or {lv: _DEFAULT_EFFORT_LABELS.get(lv, str(lv).title()) for lv in levels}
+        )
+        item["reasoning_mode"] = mode
+        item["reasoning_levels"] = levels
+        item["reasoning_default"] = default
+        item["effort_labels"] = dict(labels)
+        out.append(item)
+    return out
+
+
 @router.get("/models")
 def models(ctx: Ctx = Depends(current)):
     mc = run(deps2.modelcaps, ctx.st)
-    return mc.models_payload(mc.list_models(ctx.st, ctx.s, ctx.principal))
+    infos = mc.list_models(ctx.st, ctx.s, ctx.principal)
+    return _enrich_models_payload(mc, infos, mc.models_payload(infos))
+
+
+def _compute_capabilities(ctx: Ctx, profile_id: str | None = None) -> dict:
+    st, s, p = ctx.st, ctx.s, ctx.principal
+    g = lambda k: st.settings.value_for(s, k, p)  # noqa: E731
+    disabled: set[str] = set()
+    if profile_id:
+        sc = run(P.for_user, st, s, p, profile_id)
+        prof = s.get(WorkProfile, sc.profile_id)
+        disabled = set(((prof.tool_prefs or {}).get("disabled") if prof else None) or [])
+    try:
+        be = deps2.exec_backend(st, s)
+    except Exception:
+        be = None
+    try:
+        research = deps2.research_client(st, s)
+    except Exception:
+        research = None
+    caps = core.capabilities(be, research, knowledge=deps2.context_builder(st) is not None)
+    file_upload = bool(g("ui.file_upload"))
+    attachments = bool(g("chat.attachments") and p.can("chat.attach") and file_upload)
+    img_state = services.mode_state(s, p, st, "image")
+    vid_state = services.mode_state(s, p, st, "video")
+    image_generation = bool(img_state.get("enabled") and g("ui.image_gen")) and "generate_image" not in disabled
+    media_library = bool(attachments or image_generation or (vid_state.get("enabled") and g("ui.video_gen")))
+    web_search = ("search" in caps) and ("web_search" not in disabled)
+    academic_search = ("fetch" in caps) and ("academic_search" not in disabled)
+    browser = ("browser" in caps) and ("browser_open" not in disabled)
+    sandbox_shell = ("exec" in caps) and ("run_command" not in disabled)
+    persistent_workspace = "persistent" in caps
+    voice_input = getattr(st, "transcriber", None) is not None
+    mcp_raw = g("goose.mcp_servers")
+    mcp_servers = [
+        {"id": str(k), "label": str(v.get("label") or k), "description": str(v.get("description") or "")}
+        for k, v in (mcp_raw.items() if isinstance(mcp_raw, dict) else ())
+        if isinstance(v, dict) and v.get("enabled", True)
+    ]
+    org_id = work_svc.user_org(s, ctx.user.id)
+    skills = []
+    if org_id is not None:
+        skill_rows = s.execute(
+            work_skills.visible_query(org_id, ctx.user.id).order_by(WorkSkill.scope.desc(), WorkSkill.name)
+        ).scalars().all()
+        skills = [work_skills.summary(sk, p, ctx.user.id) for sk in skill_rows if sk.enabled]
+    return {
+        "attachments": attachments,
+        "media_library": media_library,
+        "image_generation": image_generation,
+        "web_search": web_search,
+        "academic_search": academic_search,
+        "browser": browser,
+        "sandbox_shell": sandbox_shell,
+        "persistent_workspace": persistent_workspace,
+        "knowledge": "knowledge" in caps,
+        "voice_input": voice_input,
+        "mcp_servers": mcp_servers,
+        "skills": skills,
+    }
+
+
+@router.get("/capabilities")
+def capabilities_endpoint(profile_id: str | None = Query(default=None, max_length=64), ctx: Ctx = Depends(current)):
+    return _compute_capabilities(ctx, profile_id=profile_id)
+
+
+@router.get("/suggestions")
+def suggestions_endpoint(project_id: str | None = Query(default=None, max_length=64),
+                         profile_id: str | None = Query(default=None, max_length=64),
+                         ctx: Ctx = Depends(current)):
+    st, s, p = ctx.st, ctx.s, ctx.principal
+    caps = _compute_capabilities(ctx, profile_id=profile_id)
+    pj: WorkProject | None = None
+    eff_profile_id = profile_id
+    if project_id:
+        sc = run(P.project_scope, st, s, p, project_id)
+        pj = P._project(s, sc, project_id)
+        eff_profile_id = pj.profile_id
+    elif profile_id:
+        run(P.for_user, st, s, p, profile_id)
+
+    items: list[dict] = []
+    seen_titles: set[str] = set()
+
+    def _add(sid: str, title: str, prompt: str, kind: str) -> None:
+        t = " ".join((title or "").split())[:72]
+        if not t or t.lower() in seen_titles or len(items) >= 3:
+            return
+        seen_titles.add(t.lower())
+        items.append({"id": sid, "title": t, "prompt": prompt.strip(), "kind": kind})
+
+    if pj is not None:
+        objectives = P.dec_profile(st, pj.profile_id, pj.objectives_enc).strip()
+        brief = P.dec_profile(st, pj.profile_id, pj.brief_enc).strip()
+        focus_text = objectives or brief
+        if focus_text:
+            snippet = " ".join(focus_text.splitlines()[0].split())[:100]
+            _add("project-focus", f"Advance {pj.name}: {snippet[:42]}",
+                 f"Based on the {pj.name} project brief ({snippet}), outline the next concrete milestone and begin drafting it.",
+                 "project")
+        sources = s.execute(select(WorkSource).where(WorkSource.profile_id == pj.profile_id, WorkSource.project_id == pj.id)
+                            .order_by(WorkSource.created_at.desc()).limit(3)).scalars().all()
+        for idx, src in enumerate(sources):
+            name = (src.title or src.filename or "").strip()
+            if name:
+                _add(f"source-{idx}", f"Analyze {name[:48]}",
+                     f"Review the project source \"{name}\" and produce a structured summary of key findings and open questions.",
+                     "source")
+                break
+        arts = s.execute(select(WorkArtifact2).where(WorkArtifact2.profile_id == pj.profile_id, WorkArtifact2.project_id == pj.id)
+                         .order_by(WorkArtifact2.created_at.desc()).limit(2)).scalars().all()
+        for idx, art in enumerate(arts):
+            if art.title:
+                _add(f"artifact-{idx}", f"Refine {art.title[:48]}",
+                     f"Inspect the artifact \"{art.title}\" in {pj.name}, identify gaps, and produce an improved revision.",
+                     "project")
+                break
+    elif eff_profile_id:
+        sources = s.execute(select(WorkSource).where(WorkSource.profile_id == eff_profile_id)
+                            .order_by(WorkSource.created_at.desc()).limit(2)).scalars().all()
+        for idx, src in enumerate(sources):
+            name = (src.title or src.filename or "").strip()
+            if name:
+                _add(f"profile-source-{idx}", f"Synthesize {name[:48]}",
+                     f"Analyze \"{name}\" from my knowledge base and extract actionable insights.",
+                     "source")
+                break
+
+    # Recent Work & Chat conversation topics (decrypted behind user ownership)
+    skip_titles = {"", "new conversation", "untitled"}
+    wconvs = s.execute(select(WorkConversation).where(
+        WorkConversation.owner_user_id == ctx.user.id, WorkConversation.archived == False  # noqa: E712
+    ).order_by(WorkConversation.last_active_at.desc()).limit(5)).scalars().all()
+    for wc in wconvs:
+        if pj is not None and wc.project_id != pj.id:
+            continue
+        title = P.dec_org(st, wc.org_id, wc.title_enc).strip()
+        if title.lower() not in skip_titles:
+            _add(f"wconv-{wc.id}", f"Follow up: {title[:48]}",
+                 f"Continue our work on \"{title}\" by reviewing what we have so far and completing the next step.",
+                 "conversation")
+            break
+    if len(items) < 3:
+        cconvs = s.execute(select(Conversation).where(
+            Conversation.user_id == ctx.user.id, Conversation.archived == False  # noqa: E712
+        ).order_by(Conversation.updated_at.desc()).limit(5)).scalars().all()
+        for cc in cconvs:
+            try:
+                title = st.vault.decrypt(cc.title_enc, "title").strip()
+            except Exception:
+                title = ""
+            if title.lower() not in skip_titles:
+                _add(f"cconv-{cc.id}", f"Turn into deliverable: {title[:40]}",
+                     f"Take the topic \"{title}\" and turn it into a structured, actionable deliverable.",
+                     "conversation")
+                break
+
+    # Genuine capability-derived suggestions
+    if caps.get("web_search"):
+        if caps.get("academic_search"):
+            _add("cap-research", "Synthesize web & academic sources",
+                 "Research a topic across web and scholarly sources and produce a cited synthesis report.",
+                 "capability")
+        else:
+            _add("cap-web", "Create a cited research brief",
+                 "Search the web for current sources on my topic and compile an executive briefing with citations.",
+                 "capability")
+    if caps.get("sandbox_shell") or caps.get("persistent_workspace"):
+        _add("cap-workspace", "Inspect workspace & run analysis",
+             "Inspect the files in my workspace, summarize the structure, and run relevant verification checks.",
+             "capability")
+    if caps.get("image_generation"):
+        _add("cap-image", "Design a visual concept",
+             "Generate a visual concept or illustration based on my description and iterate on the composition.",
+             "capability")
+
+    for fid, ftitle, fprompt in (
+        ("gen-report", "Draft a structured report", "Help me organize my notes and requirements into a clean, structured report."),
+        ("gen-compare", "Compare options & trade-offs", "Build a clear comparison matrix evaluating options, risks, and recommendations."),
+        ("gen-plan", "Break down a complex goal", "Break my goal into clear milestones, dependencies, and the immediate first step."),
+    ):
+        _add(fid, ftitle, fprompt, "capability")
+
+    return {"suggestions": items[:3]}
 
 
 @router.get("/models/auto")
@@ -155,7 +413,7 @@ async def probe_model(model_id: str, allow_load: int = Query(0, ge=0, le=1), ctx
     _audit(ctx, "work.model.probe", model_id, allow_load=bool(allow_load))
     if info is None:
         raise _err("not_found", "No such model.", 404)
-    return mc.models_payload([info])[0]
+    return _enrich_models_payload(mc, [info], mc.models_payload([info]))[0]
 
 
 # ---- messages -> runs --------------------------------------------------------------------------------------------------------
@@ -307,14 +565,16 @@ def approve_plan(rid: str, ctx: Ctx = Depends(current)):
 
 
 @router.post("/agents/{aid}/cancel")
-def cancel_agent(aid: str, ctx: Ctx = Depends(current)):
+def cancel_agent(aid: str, body: CancelIn | None = Body(default=None), ctx: Ctx = Depends(current)):
     st = ctx.st
+    mode = body.mode if body is not None else "normal"
     a, r = run(runs.agent_for, ctx.s, ctx.user.id, aid)
     if a.status in runs.AGENT_TERMINAL:
         return runs.agent_out(a)
     root = None if a.parent_agent_id is None else a.id   # cancelling the lead cancels the run
-    out = runs.cancel_tree(st, ctx.s, r, root_id=root, reason="Cancelled by you.", by=ctx.user.id)
-    _audit(ctx, "work.agent.cancel", aid, r.org_id, run=r.id)
+    reason = {"normal": "Cancelled by you.", "graceful": "Stopped gracefully by you.", "hard": "Hard-stopped by you."}[mode]
+    out = runs.cancel_tree(st, ctx.s, r, root_id=root, reason=reason, by=ctx.user.id, mode=mode)
+    _audit(ctx, "work.agent.cancel", aid, r.org_id, run=r.id, mode=mode)
     events.on_commit(st, ctx.s, lambda: engine.after_api_cancel(st, out))
     return runs.agent_out(a)
 
@@ -678,3 +938,74 @@ async def browser_screenshot(bid: str, live: int = Query(0, ge=0, le=1), ctx: Ct
             raise _err("no_screenshot", "The browser did not return a screenshot.", 502)
         png = base64.b64decode(b64)
     return Response(png, media_type="image/png", headers={**NO_STORE, "Content-Security-Policy": "default-src 'none'"})
+
+
+# ---- same-origin favicons --------------------------------------------------------------------------------------------------
+_FAV_CACHE: dict[str, tuple[bytes, str]] = {}
+_FAV_PALETTE = ("#2b4c6f", "#2d5f4e", "#5c4f3d", "#3a556a", "#4c5942", "#6b4c3b")
+
+
+def _monogram_svg(domain: str) -> bytes:
+    letter = (domain[:1] or "?").upper()
+    if not ("A" <= letter <= "Z" or "0" <= letter <= "9"):
+        letter = "?"
+    idx = sum(ord(c) for c in domain) % len(_FAV_PALETTE)
+    fill = _FAV_PALETTE[idx]
+    svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">'
+        f'<rect width="24" height="24" rx="6" fill="{fill}"/>'
+        f'<text x="12" y="16" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" '
+        f'font-size="13" font-weight="600" fill="#ffffff">{letter}</text></svg>'
+    )
+    return svg.encode("utf-8")
+
+
+@status_router.get("/favicon")
+async def site_favicon(domain: str = Query(..., min_length=1, max_length=255), ctx: Ctx = Depends(current)):
+    """Serve a cached favicon when external egress is allowed or a deterministic monogram SVG otherwise (CSP-safe)."""
+    clean = events.valid_public_domain(domain)
+    if not clean:
+        svg = _monogram_svg("?")
+        return Response(svg, media_type="image/svg+xml; charset=utf-8",
+                        headers={"Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff"})
+    cached = _FAV_CACHE.get(clean)
+    if cached is not None:
+        raw, mime = cached
+        return Response(raw, media_type=mime,
+                        headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"})
+    allow_egress = False
+    try:
+        allow_egress = bool(ctx.st.settings.deployment(ctx.s, "privacy.external_egress"))
+    except Exception:
+        allow_egress = False
+    if allow_egress:
+        import urllib.request
+        from urllib.parse import quote as _quote
+
+        def _fetch_sync() -> tuple[bytes, str] | None:
+            url = f"https://www.google.com/s2/favicons?domain={_quote(clean, safe='')}&sz=32"
+            req = urllib.request.Request(url, headers={"User-Agent": "Semechka/1.0"})
+            try:
+                with urllib.request.urlopen(req, timeout=1.2) as r:
+                    ct = (r.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                    if ct.startswith("image/") and ct != "image/svg+xml":
+                        data = r.read(65_536)
+                        if data:
+                            return data, ct
+            except Exception:
+                return None
+            return None
+
+        fetched = await asyncio.get_running_loop().run_in_executor(None, _fetch_sync)
+        if fetched is not None:
+            if len(_FAV_CACHE) >= 512:
+                _FAV_CACHE.pop(next(iter(_FAV_CACHE)))
+            _FAV_CACHE[clean] = fetched
+            return Response(fetched[0], media_type=fetched[1],
+                            headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"})
+    svg = _monogram_svg(clean)
+    if len(_FAV_CACHE) >= 512:
+        _FAV_CACHE.pop(next(iter(_FAV_CACHE)))
+    _FAV_CACHE[clean] = (svg, "image/svg+xml; charset=utf-8")
+    return Response(svg, media_type="image/svg+xml; charset=utf-8",
+                    headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"})

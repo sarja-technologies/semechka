@@ -6,6 +6,8 @@ on `current`); every change is audited."""
 from __future__ import annotations
 
 import asyncio
+import mimetypes
+import re
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Request
@@ -17,11 +19,14 @@ from sqlalchemy import select
 from .. import audit
 from ..deps import Ctx, abegin_write, begin_write, current
 from ..work import context as wctx
+from ..work import deps2
 from ..work import knowledge as K
 from ..work import profiles as P
 from ..work import runs as work_runs
+from ..work import storage
 from ..work.gate import WorkError, work2_gate
-from ..work.models import WkRun, WkSource, WorkSource
+from ..work.models import WkRun, WkSource, WorkArtifactMeta, WorkConversationMeta, WorkSource
+from ..work.tools import core as work_core
 
 router = APIRouter(prefix="/api/work/v2", dependencies=[Depends(work2_gate)])
 
@@ -398,10 +403,22 @@ def list_research_sources(prj: str, ctx: Ctx = Depends(current)):
             for r in rows]
 
 
+def _artifact_views(ctx: Ctx, rows: list[P.WorkArtifact2]) -> list[dict]:
+    metas = P.artifact_meta_map(ctx.s, [a.id for a in rows])
+    return [P.artifact_view(a, meta=metas.get(a.id)) for a in rows]
+
+
+def _conv_views(ctx: Ctx, rows: list[P.WorkConversation]) -> list[dict]:
+    cids = [c.id for c in rows]
+    metas = P.conversation_meta_map(ctx.s, cids)
+    runs_map = P.active_run_map(ctx.s, cids)
+    return [P.conversation_view(ctx.st, c, meta=metas.get(c.id), active_run_id=runs_map.get(c.id)) for c in rows]
+
+
 @router.get("/projects/{prj}/artifacts")
 def list_artifacts(prj: str, ctx: Ctx = Depends(current)):
     sc = run(P.project_scope, ctx.st, ctx.s, ctx.principal, prj)
-    return [P.artifact_view(a) for a in P.list_artifacts(ctx.st, ctx.s, sc, project_id=prj)]
+    return _artifact_views(ctx, P.list_artifacts(ctx.st, ctx.s, sc, project_id=prj))
 
 
 # ---- artifacts ----------------------------------------------------------------------------------------------------------------
@@ -412,6 +429,93 @@ _HEAD = {"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-stor
 CSP_STATIC = ("sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'")
 CSP_INTERACTIVE = ("sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
                    "img-src data: blob:; font-src data:; media-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'")
+_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+
+
+def _infer_kind(mime: str, filename: str) -> str:
+    m = (mime or "").split(";")[0].strip().lower()
+    ext = (filename.rsplit(".", 1)[-1].lower() if "." in (filename or "") else "")
+    if m.startswith("video/") or ext in ("mp4", "webm", "mov", "mkv"):
+        return "video"
+    if m.startswith("image/") or ext in ("png", "jpg", "jpeg", "gif", "webp", "svg"):
+        return "image"
+    if m == "text/html" or ext in ("html", "htm"):
+        return "html"
+    if m == "text/csv" or m == "application/json" or ext in ("csv", "json", "tsv", "xlsx"):
+        return "data"
+    if ext in ("py", "js", "ts", "svelte", "rs", "go", "sh", "css", "sql", "yaml", "yml"):
+        return "code"
+    if m == "text/markdown" or ext in ("md", "docx", "pdf", "txt", "pptx"):
+        return "document"
+    return "other"
+
+
+def _default_mime(kind: str, title: str) -> str:
+    guessed, _ = mimetypes.guess_type(title or "")
+    if guessed:
+        return guessed
+    return {"html": "text/html", "data": "application/json", "report": "text/markdown",
+            "document": "text/markdown", "code": "text/plain", "chart": "image/svg+xml",
+            "image": "image/png", "video": "video/mp4"}.get(kind, "text/plain")
+
+
+def _range_response(request: Request, data: bytes, *, media_type: str, headers: dict[str, str]) -> Response:
+    total = len(data)
+    base_headers = {**headers, "Accept-Ranges": "bytes"}
+    rng = request.headers.get("range")
+    if not rng:
+        return Response(data, status_code=200, media_type=media_type,
+                        headers={**base_headers, "Content-Length": str(total)})
+    m = _RANGE_RE.match(rng.strip())
+    if not m or (not m.group(1) and not m.group(2)) or total == 0:
+        return Response(b"", status_code=416, headers={**base_headers, "Content-Range": f"bytes */{total}"})
+    s_raw, e_raw = m.group(1), m.group(2)
+    if not s_raw:
+        suffix = int(e_raw)
+        if suffix <= 0:
+            return Response(b"", status_code=416, headers={**base_headers, "Content-Range": f"bytes */{total}"})
+        start = max(0, total - suffix)
+        end = total - 1
+    else:
+        start = int(s_raw)
+        end = int(e_raw) if e_raw else total - 1
+    if start >= total or start > end:
+        return Response(b"", status_code=416, headers={**base_headers, "Content-Range": f"bytes */{total}"})
+    end = min(end, total - 1)
+    chunk = data[start:end + 1]
+    return Response(chunk, status_code=206, media_type=media_type,
+                    headers={**base_headers, "Content-Range": f"bytes {start}-{end}/{total}", "Content-Length": str(len(chunk))})
+
+
+def _artifact_ws_id(s, a: P.WorkArtifact2) -> str | None:
+    if a.project_id:
+        pj = s.get(P.WorkProject, a.project_id)
+        if pj is not None:
+            return pj.workspace_id
+    if a.conversation_id:
+        conv = s.get(P.WorkConversation, a.conversation_id)
+        if conv is not None:
+            return conv.workspace_id
+    return None
+
+
+async def _sync_workspace_best_effort(st, ws_id: str | None, ws_path: str | None, data: bytes) -> None:
+    if not ws_id or not ws_path:
+        return
+    try:
+        clean_path = work_core.norm_path(ws_path, allow_root=False)
+    except work_core.ToolError:
+        return
+    try:
+        with st.db.session() as s:
+            be = deps2.exec_backend(st, s)
+        if be is None or "persistent" not in (getattr(be, "capabilities", None) or set()):
+            return
+        await be.ensure_workspace(ws_id)
+        await be.write_file(ws_id, clean_path, data)
+        await asyncio.to_thread(storage.ws_mark_origin, st, ws_id, clean_path, "generated")
+    except Exception:
+        pass
 
 
 def _fname(title: str, mime: str) -> str:
@@ -509,23 +613,135 @@ def _office_preview_html(mime: str, title: str, data: bytes) -> str | None:
     return None
 
 
+class ArtifactPatch(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=300)
+    content: str | None = None
+    note: str | None = Field(default=None, max_length=300)
+
+
+@router.get("/conversations/{cid}/artifacts")
+def list_conversation_artifacts(cid: str, ctx: Ctx = Depends(current)):
+    c = run(P.get_conversation, ctx.st, ctx.s, ctx.principal, cid)
+    sc = _scope(ctx, c.profile_id, c.project_id, archived=True)
+    return _artifact_views(ctx, P.list_artifacts(ctx.st, ctx.s, sc, conversation_id=cid))
+
+
+@router.get("/runs/{rid}/artifacts")
+def list_run_artifacts(rid: str, ctx: Ctx = Depends(current)):
+    r = run(work_runs.run_for, ctx.s, ctx.user.id, rid)
+    sc = _scope(ctx, r.profile_id, r.project_id, archived=True)
+    return _artifact_views(ctx, P.list_artifacts(ctx.st, ctx.s, sc, run_id=r.id))
+
+
+@router.post("/conversations/{cid}/artifacts")
+async def create_conversation_artifact(cid: str, request: Request, ctx: Ctx = Depends(current)):
+    c = run(P.get_conversation, ctx.st, ctx.s, ctx.principal, cid)
+    _scope(ctx, c.profile_id, c.project_id, archived=True)
+    limit = P.limit_value(ctx.st, ctx.s, "work2.artifacts.max_mb", 50) * 1048576
+    ct = request.headers.get("content-type", "")
+    if ct.startswith("multipart/"):
+        form = await request.form()
+        f = form.get("file")
+        if not isinstance(f, UploadFile):
+            raise WorkError("invalid", "Choose a file to upload.", 422).http()
+        data = await f.read(limit + 1)
+        if len(data) > limit:
+            raise WorkError("too_large", f"Files are limited to {limit // 1048576} MB here.", 413).http()
+        filename = f.filename or "artifact"
+        title = str(form.get("title") or "").strip() or filename
+        mime = str(form.get("mime") or getattr(f, "content_type", None) or "").strip() or _default_mime("other", filename)
+        kind = str(form.get("kind") or "").strip() or _infer_kind(mime, filename)
+        workspace_path = str(form.get("workspace_path") or "").strip() or None
+        note = str(form.get("note") or "Uploaded").strip()[:300]
+    else:
+        try:
+            body = await request.json()
+        except ValueError:
+            raise WorkError("invalid", "Send a file upload, or JSON with title, kind and content.", 422).http() from None
+        if not isinstance(body, dict):
+            raise WorkError("invalid", "Body must be an object.", 422).http()
+        content = body.get("content")
+        if content is None:
+            content = ""
+        if not isinstance(content, str):
+            raise WorkError("invalid", "Content must be text.", 422).http()
+        data = content.encode("utf-8")
+        if len(data) > limit:
+            raise WorkError("too_large", f"Artifacts are limited to {limit // 1048576} MB here.", 413).http()
+        title = str(body.get("title") or "").strip() or "Untitled"
+        kind = str(body.get("kind") or "document").strip() or "document"
+        mime = str(body.get("mime") or "").strip() or _default_mime(kind, title)
+        workspace_path = str(body.get("workspace_path") or "").strip() or None
+        note = str(body.get("note") or "Created").strip()[:300]
+    await abegin_write(ctx)
+    c = run(P.get_conversation, ctx.st, ctx.s, ctx.principal, cid)
+    a = run(P.save_artifact, ctx.st, ctx.s, org_id=c.org_id, owner_user_id=ctx.user.id, profile_id=c.profile_id,
+            project_id=c.project_id, run_id=None, conversation_id=c.id, title=title, kind=kind, mime=mime,
+            data=data, workspace_path=workspace_path, user_id=ctx.user.id, note=note)
+    meta = ctx.s.get(WorkArtifactMeta, a.id)
+    _audit(ctx, "work.artifact.create", a.id, c.org_id, profile=c.profile_id, conversation=c.id, kind=a.kind)
+    return P.artifact_view(a, meta=meta)
+
+
 @router.get("/artifacts/{aid}")
 def get_artifact(aid: str, ctx: Ctx = Depends(current)):
-    return P.artifact_view(run(P.get_artifact, ctx.st, ctx.s, ctx.principal, aid))
+    a = run(P.get_artifact, ctx.st, ctx.s, ctx.principal, aid)
+    return P.artifact_view(a, meta=ctx.s.get(WorkArtifactMeta, a.id))
+
+
+@router.patch("/artifacts/{aid}")
+async def patch_artifact(aid: str, body: ArtifactPatch, ctx: Ctx = Depends(current)):
+    await abegin_write(ctx)
+    a = run(P.get_artifact, ctx.st, ctx.s, ctx.principal, aid)
+    patch = body.model_dump(exclude_unset=True)
+    a, meta = run(P.update_artifact, ctx.st, ctx.s, a, user_id=ctx.user.id,
+                  title=patch.get("title"), content=patch.get("content"), note=patch.get("note"))
+    _audit(ctx, "work.artifact.update", a.id, a.org_id, profile=a.profile_id, fields=sorted(patch), version=meta.version_n)
+    view = P.artifact_view(a, meta=meta)
+    ws_id = _artifact_ws_id(ctx.s, a)
+    ws_path = a.workspace_path
+    content = patch.get("content")
+    ctx.s.commit()
+    if content is not None and ws_id and ws_path:
+        await _sync_workspace_best_effort(ctx.st, ws_id, ws_path, content.encode("utf-8"))
+    return view
+
+
+@router.get("/artifacts/{aid}/versions")
+def list_artifact_versions(aid: str, ctx: Ctx = Depends(current)):
+    a = run(P.get_artifact, ctx.st, ctx.s, ctx.principal, aid)
+    return P.list_artifact_versions(ctx.s, a)
+
+
+@router.post("/artifacts/{aid}/versions/{vid}/restore")
+async def restore_artifact_version(aid: str, vid: str, ctx: Ctx = Depends(current)):
+    await abegin_write(ctx)
+    a = run(P.get_artifact, ctx.st, ctx.s, ctx.principal, aid)
+    a, meta = run(P.restore_artifact_version, ctx.st, ctx.s, a, vid, user_id=ctx.user.id)
+    _audit(ctx, "work.artifact.restore", a.id, a.org_id, profile=a.profile_id, version_id=vid, version=meta.version_n)
+    view = P.artifact_view(a, meta=meta)
+    ws_id = _artifact_ws_id(ctx.s, a)
+    ws_path = a.workspace_path
+    data = run(P.artifact_bytes, ctx.st, a) if (ws_id and ws_path) else b""
+    ctx.s.commit()
+    if ws_id and ws_path:
+        await _sync_workspace_best_effort(ctx.st, ws_id, ws_path, data)
+    return view
 
 
 @router.get("/artifacts/{aid}/content")
-def artifact_content(aid: str, ctx: Ctx = Depends(current)):
+def artifact_content(aid: str, request: Request, ctx: Ctx = Depends(current)):
     """Download: always an attachment, never rendered by the browser."""
     a = run(P.get_artifact, ctx.st, ctx.s, ctx.principal, aid)
     data = run(P.artifact_bytes, ctx.st, a)
     mime = (a.mime or "application/octet-stream").split(";")[0].lower()
-    return Response(data, media_type=mime, headers={**_HEAD, "Content-Disposition": f'attachment; filename="{_fname(a.title, mime)}"',
-                                                    "Content-Security-Policy": "sandbox; default-src 'none'"})
+    return _range_response(request, data, media_type=mime,
+                           headers={**_HEAD, "Content-Disposition": f'attachment; filename="{_fname(a.title, mime)}"',
+                                    "Content-Security-Policy": "sandbox; default-src 'none'"})
 
 
 @router.get("/artifacts/{aid}/preview")
-def artifact_preview(aid: str, interactive: int = 0, ctx: Ctx = Depends(current)):
+def artifact_preview(aid: str, request: Request, interactive: int = 0, ctx: Ctx = Depends(current)):
     """Inline preview under a strict sandbox CSP. HTML runs no script unless kind == 'html' and ?interactive=1, and even then
     without same-origin access (sandbox allow-scripts only), with no network (connect-src 'none')."""
     a = run(P.get_artifact, ctx.st, ctx.s, ctx.principal, aid)
@@ -533,21 +749,21 @@ def artifact_preview(aid: str, interactive: int = 0, ctx: Ctx = Depends(current)
     data = run(P.artifact_bytes, ctx.st, a)
     if mime == "text/html":
         csp = CSP_INTERACTIVE if (interactive and a.kind == "html") else CSP_STATIC
-        return Response(data, media_type="text/html; charset=utf-8", headers={**_HEAD, "Content-Security-Policy": csp})
+        return _range_response(request, data, media_type="text/html; charset=utf-8", headers={**_HEAD, "Content-Security-Policy": csp})
     if mime in _RASTER:
-        return Response(data, media_type=mime, headers={**_HEAD, "Content-Security-Policy": "sandbox; default-src 'none'"})
+        return _range_response(request, data, media_type=mime, headers={**_HEAD, "Content-Security-Policy": "sandbox; default-src 'none'"})
     if mime == "image/svg+xml":
-        return Response(data, media_type=mime, headers={**_HEAD, "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'"})
+        return _range_response(request, data, media_type=mime, headers={**_HEAD, "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'"})
     if mime == "application/pdf":
-        return Response(data, media_type="application/pdf", headers={**_HEAD, "Content-Disposition": "inline"})
+        return _range_response(request, data, media_type="application/pdf", headers={**_HEAD, "Content-Disposition": "inline"})
     if mime.startswith("video/") or mime.startswith("audio/"):
-        return Response(data, media_type=mime, headers={**_HEAD, "Content-Security-Policy": "sandbox; default-src 'none'; media-src 'self' data: blob:"})
+        return _range_response(request, data, media_type=mime, headers={**_HEAD, "Content-Security-Policy": "sandbox; default-src 'none'; media-src 'self' data: blob:"})
     office_html = _office_preview_html(mime, a.title, data)
     if office_html is not None:
-        return Response(office_html.encode("utf-8"), media_type="text/html; charset=utf-8",
-                        headers={**_HEAD, "Content-Security-Policy": CSP_STATIC})
+        return _range_response(request, office_html.encode("utf-8"), media_type="text/html; charset=utf-8",
+                               headers={**_HEAD, "Content-Security-Policy": CSP_STATIC})
     if mime.startswith("text/") or mime in _TEXTY:
-        return Response(data, media_type="text/plain; charset=utf-8", headers={**_HEAD, "Content-Security-Policy": "sandbox; default-src 'none'"})
+        return _range_response(request, data, media_type="text/plain; charset=utf-8", headers={**_HEAD, "Content-Security-Policy": "sandbox; default-src 'none'"})
     raise WorkError("no_preview", "This kind of file has no preview here. Download it instead.", 415).http()
 
 
@@ -571,14 +787,17 @@ class ConversationPatch(BaseModel):
     permission_mode: Mode | None = None
     model_overrides: dict | None = None
     archived: bool | None = None
+    pinned: bool | None = None
+    project_id: str | None = None
+    research_prefs: dict | None = None
 
 
 @router.get("/conversations")
 def list_conversations(profile_id: str | None = None, project_id: str | None = None, standalone: int = 0, archived: int = 0,
                        ctx: Ctx = Depends(current)):
-    return [P.conversation_view(ctx.st, c) for c in P.list_conversations(ctx.st, ctx.s, ctx.principal, profile_id=profile_id,
-                                                                         project_id=project_id, standalone=bool(standalone),
-                                                                         include_archived=bool(archived))]
+    rows = P.list_conversations(ctx.st, ctx.s, ctx.principal, profile_id=profile_id, project_id=project_id,
+                                standalone=bool(standalone), include_archived=bool(archived))
+    return _conv_views(ctx, rows)
 
 
 @router.post("/conversations")
@@ -590,7 +809,8 @@ def create_conversation(body: ConversationIn, ctx: Ctx = Depends(current)):
 
 @router.get("/conversations/{cid}")
 def get_conversation(cid: str, ctx: Ctx = Depends(current)):
-    return P.conversation_view(ctx.st, run(P.get_conversation, ctx.st, ctx.s, ctx.principal, cid))
+    c = run(P.get_conversation, ctx.st, ctx.s, ctx.principal, cid)
+    return _conv_views(ctx, [c])[0]
 
 
 @router.patch("/conversations/{cid}")
@@ -601,7 +821,7 @@ def patch_conversation(cid: str, body: ConversationPatch, ctx: Ctx = Depends(cur
     if "permission_mode" in patch:
         work_runs.apply_mode(ctx.st, ctx.s, ctx.principal, c)
     _audit(ctx, "work.conversation.update", cid, c.org_id, fields=sorted(patch))
-    return P.conversation_view(ctx.st, c)
+    return _conv_views(ctx, [c])[0]
 
 
 @router.delete("/conversations/{cid}")

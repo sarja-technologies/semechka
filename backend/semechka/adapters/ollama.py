@@ -11,6 +11,7 @@ from .openai_compat import _short
 _OPTS = {"temperature": "temperature", "top_p": "top_p", "top_k": "top_k", "min_p": "min_p", "seed": "seed",
          "max_tokens": "num_predict", "repeat_penalty": "repeat_penalty", "presence_penalty": "presence_penalty",
          "frequency_penalty": "frequency_penalty", "ctx": "num_ctx"}
+EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")
 
 
 class OllamaAdapter(Adapter):
@@ -52,6 +53,14 @@ class OllamaAdapter(Adapter):
                             for cap in j.get("capabilities") or []:
                                 if cap in ("vision", "tools", "embedding", "thinking"):
                                     caps.append("embeddings" if cap == "embedding" else cap)
+                                    if cap == "thinking":
+                                        meta["reasoning"] = True
+                            raw_efforts = j.get("effort_levels")
+                            if isinstance(raw_efforts, (list, tuple)):
+                                effs = [str(x).strip().lower() for x in raw_efforts if str(x).strip().lower() in EFFORTS]
+                                if effs:
+                                    meta["effort_levels"] = list(dict.fromkeys(effs))
+                                    meta["reasoning"] = True
                     except httpx.HTTPError:
                         pass
                     out.append(DiscoveredModel(m["name"], caps, {k: v for k, v in meta.items() if v is not None},
@@ -66,8 +75,16 @@ class OllamaAdapter(Adapter):
         body: dict = {"model": model, "messages": messages, "stream": True, "options": opts}
         if params.get("tools"):
             body["tools"] = params["tools"]
-        if isinstance(params.get("thinking"), bool):
-            body["think"] = params["thinking"]
+        effort = str(params.get("reasoning_effort") or "").strip().lower()
+        if effort not in EFFORTS:
+            effort = ""
+        thinking = params.get("thinking") if isinstance(params.get("thinking"), bool) else None
+        if thinking is False:
+            body["think"] = False
+        elif effort:
+            body["think"] = effort if ("gpt-oss" in model.lower() and effort in ("low", "medium", "high")) else True
+        elif thinking is not None:
+            body["think"] = thinking
         finish = usage = timings = None
         calls: list[dict] = []
         try:

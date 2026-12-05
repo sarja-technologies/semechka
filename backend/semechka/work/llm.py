@@ -43,6 +43,7 @@ from .contracts import LLMEvent, ModelCaps, ModelClient
 
 log = logging.getLogger("semechka.work.llm")
 ERROR_KINDS = ("transient", "busy", "context_overflow", "unavailable", "bad_output", "permanent")
+EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")
 
 _CTX = re.compile(r"exceeds the available context size|exceed_context_size|context[_ ]length[_ ]exceeded|maximum context length|"
                   r"context (window|size|length) (is )?(exceeded|too (small|long))|prompt is too long|too many tokens", re.I)
@@ -264,9 +265,16 @@ class RouterModelClient:
         if temperature is not None:
             params["temperature"] = temperature
         if reasoning is not None:
-            params["thinking"] = str(reasoning).lower() not in ("off", "none", "false", "0", "no")
-            if str(reasoning).lower() in ("low", "medium", "high"):
-                params["reasoning_effort"] = str(reasoning).lower()
+            r = str(reasoning).strip().lower()
+            if r in ("off", "none", "false", "0", "no"):
+                params["thinking"] = False
+            elif r in EFFORTS:
+                params["thinking"] = True
+                levels = list(caps.reasoning_levels or [])
+                if not levels or r in levels or not (set(levels) <= {"on", "off"}):
+                    params["reasoning_effort"] = r
+            elif r in ("on", "true", "1", "yes"):
+                params["thinking"] = True
         msgs = list(messages)
         if mode == "native":
             params.update(tools=tools, tools_gate="registry", tool_deltas=True)

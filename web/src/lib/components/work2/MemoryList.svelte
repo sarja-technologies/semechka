@@ -103,8 +103,7 @@
   li { display: flex; align-items: flex-start; gap: 10px; padding: 8px 2px; border-bottom: 1px solid var(--border); }
   li[data-status='proposed'] { background: color-mix(in srgb, var(--warn) 5%, transparent); }
   .tx { flex: 1; min-width: 0; display: grid; gap: 2px; }
-  .tx p { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
-  .mtext { position: relative; min-width: 0; overflow-x: auto; overscroll-behavior: contain; }
+  .mtext { position: relative; min-width: 0; font-size: 14px; overflow-wrap: anywhere; overflow-x: auto; overscroll-behavior: contain; }
   .mtext :global(.prose table) { display: table; width: auto; max-width: none; overflow: visible; }
   .acts { display: flex; gap: 2px; flex: none; align-items: center; }
   .ed { flex: 1; display: grid; gap: 6px; }

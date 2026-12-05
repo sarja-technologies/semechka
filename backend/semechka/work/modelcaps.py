@@ -47,6 +47,16 @@ LOAD_HEADROOM_GIB = 8.0        # the llama.cpp adapter's own admission headroom 
 RESIDENCY_TTL = 5.0
 DEFAULT_MIN_CONTEXT = 16384
 DEFAULT_MAX_MODELS_PER_RUN = 2  # router --models-max 3 minus one slot left for interactive chat (investigation 03 7.3)
+EFFORT_LABELS: dict[str, str] = {
+    "minimal": "Minimal",
+    "low": "Light",
+    "medium": "Medium",
+    "high": "High",
+    "xhigh": "Extra High",
+    "max": "Max",
+    "off": "Off",
+    "on": "On",
+}
 
 # Default preference order per role (investigation 03 section 7.2, from measured data). A POLICY, not a capability: a model is
 # only taken when its measured capabilities meet the role's requirements, and a profile's explicit choice always wins.
@@ -385,6 +395,73 @@ def family_of(m: Model) -> str:
     return FAMILY.get(p.id, p.label.split(" (")[0])
 
 
+def _clean_efforts(raw: Any) -> list[str]:
+    if not isinstance(raw, (list, tuple)):
+        return []
+    out: list[str] = []
+    for item in raw:
+        s = str(item).strip().lower()
+        if s in lc.EFFORTS and s not in out:
+            out.append(s)
+    return out
+
+
+def _declared_effort_levels(m: Model, b: Backend, e_json: dict, v: dict, fs: dict) -> list[str]:
+    prof = m.profile or {}
+    meta = m.meta or {}
+    opts = b.options or {}
+    opt_efforts = opts.get("effort_levels")
+    if isinstance(opt_efforts, dict):
+        opt_efforts = opt_efforts.get(m.real_id) or opt_efforts.get(m.id)
+    for raw in (fs.get("effort_levels"), v.get("effort_levels"), e_json.get("effort_levels"),
+                prof.get("effort_levels"), meta.get("effort_levels"), opt_efforts):
+        cleaned = _clean_efforts(raw)
+        if cleaned:
+            return cleaned
+    return []
+
+
+def _reasoning_meta_values(levels: list[str], reasoning: bool, ev_reasoning: dict[str, Any],
+                           configured_default: Any = None) -> tuple[str, str | None, dict[str, str]]:
+    if not levels:
+        return "none", None, dict(EFFORT_LABELS)
+    if set(levels) <= {"on", "off"}:
+        if ev_reasoning.get("source") == "probe":
+            default = "on" if reasoning else "off"
+        else:
+            default = "on" if reasoning else None
+        return "toggle", default, dict(EFFORT_LABELS)
+    cfg = str(configured_default).strip().lower() if configured_default is not None else ""
+    if cfg in levels:
+        default = cfg
+    elif "medium" in levels:
+        default = "medium"
+    else:
+        default = levels[0]
+    return "effort", default, dict(EFFORT_LABELS)
+
+
+def reasoning_descriptor(item: ModelInfo | ModelCaps) -> dict[str, Any]:
+    """Canonical reasoning descriptor for a ModelInfo or ModelCaps instance."""
+    caps = item.caps if isinstance(item, ModelInfo) else item
+    levels = list(caps.reasoning_levels or [])
+    mode = getattr(caps, "reasoning_mode", None)
+    default = getattr(caps, "reasoning_default", None)
+    labels = getattr(caps, "effort_labels", None)
+    if mode not in ("none", "toggle", "effort"):
+        ev_r = (caps.evidence or {}).get("reasoning") or {}
+        mode, default, labels = _reasoning_meta_values(levels, bool(caps.reasoning), ev_r)
+    return {
+        "reasoning_mode": mode,
+        "reasoning_levels": levels,
+        "reasoning_default": default,
+        "effort_labels": dict(labels or EFFORT_LABELS),
+    }
+
+
+reasoning_meta = reasoning_descriptor
+
+
 def _info(st, s, m: Model, b: Backend, *, res: Residency | None, probes: dict, min_ctx: int, restricted: bool = False,
           external: bool = False) -> ModelInfo:
     o = b.options or {}
@@ -541,6 +618,9 @@ def _info(st, s, m: Model, b: Backend, *, res: Residency | None, probes: dict, m
     structured = bool(fs.get("structured")) if fresh else False
     ev["structured"] = ({"source": "probe", "value": structured} if fresh and fs.get("structured") is not None
                         else {"source": "none", "detail": "response_format has not been measured"})
+    caps_now = catalog_svc.capabilities(m)
+    declared_efforts = _declared_effort_levels(m, b, e_json, v, fs)
+    prof_m = m.profile or {}
     if fresh and fs.get("reasoning") is not None:
         reasoning = bool(fs["reasoning"])
         ev["reasoning"] = {"source": "probe", "channel": fs.get("reasoning_channel"), "switch_off": fs.get("reasoning_switch_off")}
@@ -554,10 +634,24 @@ def _info(st, s, m: Model, b: Backend, *, res: Residency | None, probes: dict, m
         twin = next(rid for rid in twins if isinstance((table.get(rid) or {}).get("reasoning"), bool))
         reasoning = table[twin]["reasoning"]
         ev["reasoning"] = {"source": "models.json (configured, not measured)", "inherited_from": twin}
+    elif isinstance(prof_m.get("reasoning"), bool):
+        reasoning = bool(prof_m["reasoning"])
+        ev["reasoning"] = {"source": "admin"}
+    elif isinstance(meta.get("reasoning"), bool):
+        reasoning = bool(meta["reasoning"])
+        ev["reasoning"] = {"source": "backend report"}
+    elif "thinking" in caps_now or "reasoning" in caps_now:
+        reasoning = True
+        ev["reasoning"] = {"source": "backend capabilities"}
+    elif declared_efforts:
+        reasoning = True
+        ev["reasoning"] = {"source": "configured effort_levels"}
+    elif prof_m.get("reasoning_mode") in ("effort", "toggle"):
+        reasoning = True
+        ev["reasoning"] = {"source": "admin"}
     else:
         reasoning = False
         ev["reasoning"] = {"source": "none"}
-    caps_now = catalog_svc.capabilities(m)
     vision = "vision" in caps_now
     if vision:
         ev["vision"] = {"source": "router input modalities / models.json" if kind == "llamacpp" else "backend report"}
@@ -595,11 +689,40 @@ def _info(st, s, m: Model, b: Backend, *, res: Residency | None, probes: dict, m
         lim.append("Its context window is not known.")
         work_ready = False
     levels: list[str] = []
-    if kind == "llamacpp" and not (fresh and fs.get("reasoning_switch_off") is False and not m.real_id.startswith("gpt-oss")):
-        levels = lc.reasoning_levels(m.real_id, reasoning)   # a switch the probe measured as having no effect is not offered
+    if kind == "llamacpp":
+        if not (fresh and fs.get("reasoning_switch_off") is False and not m.real_id.startswith("gpt-oss") and not declared_efforts):
+            levels = lc.reasoning_levels(m.real_id, reasoning, effort_levels=declared_efforts)
+    elif kind == "openai_compat":
+        if declared_efforts:
+            levels = declared_efforts
+        elif prof_m.get("reasoning_mode") == "effort":
+            levels = ["low", "medium", "high"]
+        elif reasoning:
+            if prof_m.get("reasoning_mode") == "toggle" or o.get("supports_enable_thinking") or o.get("reasoning_param") == "enable_thinking":
+                levels = ["on", "off"]
+            else:
+                levels = ["low", "medium", "high"]
+    elif kind == "ollama":
+        if declared_efforts:
+            levels = declared_efforts
+        elif reasoning:
+            levels = ["low", "medium", "high"] if "gpt-oss" in m.real_id.lower() else ["on", "off"]
+    elif kind in ("sarness", "yaob"):
+        if declared_efforts:
+            levels = declared_efforts
+        elif reasoning:
+            levels = ["on", "off"]
+    else:
+        levels = declared_efforts if declared_efforts else (["on", "off"] if reasoning else [])
+    r_mode, r_default, r_labels = _reasoning_meta_values(
+        levels, reasoning, ev["reasoning"], prof_m.get("reasoning_default") or e_json.get("reasoning_default") or meta.get("reasoning_default")
+    )
     caps = ModelCaps(tools=tools, structured=structured, reasoning=reasoning, reasoning_levels=levels, vision=vision, streaming=True, context=ctx,
                      parallel=parallel, memory_gib=mem_gib, work_ready=work_ready, limitations=list(dict.fromkeys(lim)),
                      evidence=ev)
+    caps.reasoning_mode = r_mode
+    caps.reasoning_default = r_default
+    caps.effort_labels = r_labels
     return ModelInfo(id=m.id, real_id=m.real_id, label=m.alias, family=family_of(m), backend_id=b.id, backend_kind=kind,
                      state=state, caps=caps)  # type: ignore[arg-type]
 
@@ -806,19 +929,25 @@ def _meminfo_path(st, s) -> str:
     return os.environ.get("SEMECHKA_MEMINFO_PATH") or "/proc/meminfo"
 
 
-def models_payload(infos: list[ModelInfo]) -> list[dict]:
+def models_payload(infos: list[ModelInfo], *, include_reasoning_meta: bool = False) -> list[dict]:
     """The GET /api/work/v2/models shape (PLAN.md 5.1). No server paths, no keys."""
     out = []
     for i in infos:
         c = i.caps
-        out.append({"id": i.id, "label": i.label, "family": i.family, "backend": i.backend_kind, "backend_id": i.backend_id,
-                    "state": i.state, "context": c.context, "tools": c.tools, "structured": c.structured,
-                    "reasoning": c.reasoning, "reasoning_levels": list(c.reasoning_levels),
-                    "base": base_id(i.real_id) if i.backend_kind == "llamacpp" else i.real_id,
-                    "context_profile": context_profile(i.real_id) if i.backend_kind == "llamacpp" else "", "vision": c.vision, "streaming": c.streaming, "parallel": c.parallel,
-                    "memory_gib": c.memory_gib, "work_ready": c.work_ready, "limitations": list(c.limitations),
-                    "evidence": json.loads(json.dumps(c.evidence, default=str)),
-                    "icon": i.icon})
+        row = {"id": i.id, "label": i.label, "family": i.family, "backend": i.backend_kind, "backend_id": i.backend_id,
+               "state": i.state, "context": c.context, "tools": c.tools, "structured": c.structured,
+               "reasoning": c.reasoning, "reasoning_levels": list(c.reasoning_levels),
+               "base": base_id(i.real_id) if i.backend_kind == "llamacpp" else i.real_id,
+               "context_profile": context_profile(i.real_id) if i.backend_kind == "llamacpp" else "", "vision": c.vision, "streaming": c.streaming, "parallel": c.parallel,
+               "memory_gib": c.memory_gib, "work_ready": c.work_ready, "limitations": list(c.limitations),
+               "evidence": json.loads(json.dumps(c.evidence, default=str)),
+               "icon": i.icon}
+        if include_reasoning_meta:
+            desc = reasoning_descriptor(i)
+            row["reasoning_mode"] = desc["reasoning_mode"]
+            row["reasoning_default"] = desc["reasoning_default"]
+            row["effort_labels"] = desc["effort_labels"]
+        out.append(row)
     return out
 
 

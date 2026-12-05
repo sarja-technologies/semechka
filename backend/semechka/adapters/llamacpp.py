@@ -50,14 +50,29 @@ from .openai_compat import _headers, _scrub, _short
 
 _SAMPLING = ("temperature", "top_p", "max_tokens", "seed", "presence_penalty", "frequency_penalty", "stop")
 _EXTRA = ("top_k", "min_p", "repeat_penalty")
-EFFORTS = ("low", "medium", "high")
+EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")
+GPT_OSS_EFFORTS = ("low", "medium", "high")
 
 
-def reasoning_levels(model: str, reasoning: bool) -> list[str]:
-    """The reasoning choices chat_stream can really send for this model: gpt-oss has effort levels, other reasoning models
-    have an on/off switch in their chat template, and a model that does not reason has none."""
+def _clean_efforts(raw) -> list[str]:
+    if not isinstance(raw, (list, tuple)):
+        return []
+    out: list[str] = []
+    for item in raw:
+        s = str(item).strip().lower()
+        if s in EFFORTS and s not in out:
+            out.append(s)
+    return out
+
+
+def reasoning_levels(model: str, reasoning: bool, *, effort_levels: list[str] | tuple[str, ...] | None = None) -> list[str]:
+    """The reasoning choices chat_stream can really send for this model: explicit effort_levels when verified/configured,
+    gpt-oss effort levels, an on/off template switch for binary reasoning models, or none."""
+    cleaned = _clean_efforts(effort_levels)
+    if cleaned:
+        return cleaned
     if model.startswith("gpt-oss"):
-        return list(EFFORTS)
+        return list(GPT_OSS_EFFORTS)
     return ["on", "off"] if reasoning else []
 MIB = 1024 * 1024
 DEFAULT_HEADROOM_MIB = 8192
@@ -240,6 +255,7 @@ class LlamaCppAdapter(Adapter):
         if not slot and e.get("ctx"):
             slot = int(e["ctx"]) // max(1, int(e.get("parallel") or 1))
         trained = e.get("context_max") or rm.get("n_ctx_train") or m.get("context_length")
+        efforts = _clean_efforts(v.get("effort_levels")) or _clean_efforts(e.get("effort_levels")) or _clean_efforts(rm.get("effort_levels"))
         meta: dict = {
             "engine_name": mid, "runtime": "llama.cpp", "router": True,
             "context": int(slot) if slot else (int(trained) if trained else None),  # what one request can use
@@ -249,7 +265,8 @@ class LlamaCppAdapter(Adapter):
             "vram_estimate_mb": v.get("loaded_memory_mib") or e.get("est_mem_mb"),
             "loaded_memory_mib": v.get("loaded_memory_mib"),
             "memory_source": "measured" if v.get("loaded_memory_mib") else ("estimated" if e.get("est_mem_mb") else None),
-            "reasoning": e.get("reasoning") if isinstance(e.get("reasoning"), bool) else None,
+            "reasoning": e.get("reasoning") if isinstance(e.get("reasoning"), bool) else (True if efforts else None),
+            "effort_levels": efforts or None,
             "quantization": (str(e["legacy_id"]).split("@", 1)[1] if "@" in str(e.get("legacy_id") or "") else None) or rm.get("ftype"),
             "params": int(rm["n_params"]) if rm.get("n_params") else None,
             "size_bytes": int(rm["size"]) if rm.get("size") else None,
@@ -378,16 +395,20 @@ class LlamaCppAdapter(Adapter):
         for k in _SAMPLING + _EXTRA:
             if params.get(k) is not None:
                 body[k] = params[k]
-        if isinstance(params.get("thinking"), bool):
-            # Reasoning on/off. Qwen-family templates read `enable_thinking` (whatever models.json says: the 0.8B model thinks by
-            # default although it is not listed as a reasoning model); gpt-oss has effort levels instead; other templates ignore it.
-            if model.startswith("gpt-oss"):
-                if params.get("reasoning_effort") in EFFORTS:   # only Semechka Work sends a level; Chat sends on/off
-                    body["chat_template_kwargs"] = {"reasoning_effort": params["reasoning_effort"]}
-                elif not params["thinking"]:
-                    body["chat_template_kwargs"] = {"reasoning_effort": "low"}
-            else:
-                body["chat_template_kwargs"] = {"enable_thinking": params["thinking"]}
+        effort = str(params.get("reasoning_effort") or "").strip().lower()
+        if effort not in EFFORTS:
+            effort = ""
+        thinking = params.get("thinking") if isinstance(params.get("thinking"), bool) else None
+        if model.startswith("gpt-oss"):
+            if effort:
+                body["chat_template_kwargs"] = {"reasoning_effort": effort}
+            elif thinking is False:
+                body["chat_template_kwargs"] = {"reasoning_effort": "low"}
+        else:
+            if thinking is not None:
+                body["chat_template_kwargs"] = {"enable_thinking": thinking}
+            if effort and thinking is not False:
+                body["reasoning_effort"] = effort
         tools = params.get("tools")
         if tools:
             # work2:models — Semechka Work's capability registry may vouch for a model the file does not list (a passing cached

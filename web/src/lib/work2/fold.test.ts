@@ -67,7 +67,7 @@ test('the last words of a step that arrive after it are not shown as live; the n
 test('a subagent step stays in its agent, not in the lead timeline; tool output is capped from the start', () => {
   let f = start();
   f = apply(f, [ev('step', { agent_id: 'A', text: 'Found the rules.' }), ev('tool_call', { agent_id: 'A', tool_call_id: 't1', tool: 'exec', title: 'Run ls' })]);
-  assert.equal(f.timeline.length, 0);
+  assert.equal(f.timeline.filter((i) => i.k !== 'agent_event').length, 0);
   assert.equal(f.agents.A.items.length, 2);
   f = apply(f, [{ type: 'delta', agent_id: 'A', kind: 'stdout', tool_call_id: 't1', text: 'x'.repeat(OUTPUT_CAP + 10) }]);
   assert.equal(f.tools.t1.output.length, OUTPUT_CAP);
@@ -127,7 +127,7 @@ test('real shapes: a step names its reasoning and its calls; live reasoning is k
   ]);
   const step = f.timeline.find((i) => i.k === 'step');
   assert.ok(step && step.k === 'step' && step.has_reasoning && step.reasoning === 'Three parts.' && step.n === 2);
-  assert.deepEqual(f.timeline.map((i) => (i.k === 'step' ? `step ${i.n}` : i.k)), ['step 2', 'tool', 'step 3', 'tool'], 'the thought behind a step that only called a tool comes before that call');
+  assert.deepEqual(f.timeline.filter((i) => i.k !== 'agent_event').map((i) => (i.k === 'step' ? `step ${i.n}` : i.k)), ['step 2', 'tool', 'step 3', 'tool'], 'the thought behind a step that only called a tool comes before that call');
   assert.equal(f.tools.c1.title, 'Plan 3 tasks');
   assert.equal(f.tools.c2.title, 'Read beta-insights.net/reports/x');
   assert.equal(f.tools.c2.summary, 'Read Beta Insights [1]');
@@ -439,4 +439,92 @@ test('the answer speed shows on every answer that has one, and never on another 
   // nothing measured
   assert.equal(answerSpeed(seed(emptyRun('r1'), { id: 'r1', conversation_id: 'c', status: 'succeeded', answer_speed: null } as any), answer()), null);
   assert.equal(answerSpeed({ ...older, run: { ...older.run, answer_speed: { tokens_per_s: 0 } } } as any, answer()), null);
+});
+
+// ---- 0.24.0 chronological timeline: subagent events, reasoning_summary, artifacts, stdout/status snapshots ------
+test('chronological subagent events land in timeline once per phase and preserve iconKey, name and status', () => {
+  n = 0;
+  let f = apply(emptyRun('r1'), [
+    ev('run_status', { status: 'running' }),
+    ev('agent_started', { agent_id: 'L', role: 'orchestrator', name: 'Orchestrator' }),
+    ev('step', { agent_id: 'L', n: 1, text: 'Spawning team.' }),
+    ev('agent_started', { agent_id: 'A', parent_agent_id: 'L', role: 'research', name: 'Timeline research', icon_key: 0, ui_status: 'working' }),
+    ev('agent_started', { agent_id: 'B', parent_agent_id: 'L', role: 'research', name: 'Human impact', icon_key: 1, ui_status: 'working' }),
+    ev('agent_finished', { agent_id: 'A', parent_agent_id: 'L', status: 'succeeded', ui_status: 'done' }),
+    ev('agent_finished', { agent_id: 'B', parent_agent_id: 'L', status: 'failed', ui_status: 'failed' })
+  ]);
+  const ae = f.timeline.filter((i): i is Extract<typeof i, { k: 'agent_event' }> => i.k === 'agent_event');
+  assert.equal(ae.length, 4);
+  assert.deepEqual(ae.map((x) => `${x.phase}:${x.name}:${x.iconKey}:${x.status}`), [
+    'started:Timeline research:0:working',
+    'started:Human impact:1:working',
+    'finished:Timeline research:0:done',
+    'finished:Human impact:1:failed'
+  ]);
+  // Lead agent never emits a subagent event
+  assert.equal(ae.some((x) => x.agentId === 'L'), false);
+  // Duplicate agent_started does not duplicate timeline item
+  f = apply(f, [ev('agent_started', { agent_id: 'A', parent_agent_id: 'L', name: 'Timeline research' })]);
+  assert.equal(f.timeline.filter((i) => i.k === 'agent_event').length, 4);
+});
+
+test('reasoning_summary and step never fabricate reasoning when provider emitted none', () => {
+  n = 0;
+  let f = apply(emptyRun('r1'), [
+    ev('agent_started', { agent_id: 'L', role: 'orchestrator' }),
+    ev('step', { agent_id: 'L', n: 1, text: 'No reasoning step.', has_reasoning: false, reasoning_summary: 'should be ignored' }),
+    ev('reasoning_summary', { agent_id: 'L', n: 2, summary: 'Checked workspace state.', seconds: 3.2 }),
+    ev('step', { agent_id: 'L', n: 2, text: 'Ready to inspect.', has_reasoning: true, seconds: 3.2 }),
+    ev('reasoning_summary', { agent_id: 'L', n: 3, summary: 'Ignored', has_reasoning: false })
+  ]);
+  const steps = f.timeline.filter((i): i is Extract<typeof i, { k: 'step' }> => i.k === 'step');
+  assert.equal(steps.length, 2);
+  assert.equal(steps[0].has_reasoning, false);
+  assert.equal(steps[0].hasReasoning, false);
+  assert.equal(steps[0].reasoningSummary, undefined);
+  assert.equal(steps[1].n, 2);
+  assert.equal(steps[1].text, 'Ready to inspect.');
+  assert.equal(steps[1].has_reasoning, true);
+  assert.equal(steps[1].hasReasoning, true);
+  assert.equal(steps[1].reasoningSummary, 'Checked workspace state.');
+  assert.equal(steps[1].seconds, 3.2);
+});
+
+test('artifact_created and artifact_updated appear chronologically in timeline without duplication', () => {
+  n = 0;
+  let f = apply(emptyRun('r1'), [
+    ev('agent_started', { agent_id: 'L', role: 'orchestrator' }),
+    ev('step', { agent_id: 'L', n: 1, text: 'Creating brief.' }),
+    ev('artifact_created', { agent_id: 'L', artifact: { id: 'art1', title: 'brief.md', kind: 'document', size: 120 } }),
+    ev('artifact_updated', { agent_id: 'L', artifact: { id: 'art1', title: 'brief.md', kind: 'document', size: 240, version_n: 2 } })
+  ]);
+  const arts = f.timeline.filter((i): i is Extract<typeof i, { k: 'artifact' }> => i.k === 'artifact');
+  assert.equal(arts.length, 1);
+  assert.equal(arts[0].artifact.size, 240);
+  assert.equal(arts[0].artifact.version_n, 2);
+  assert.equal(f.artifacts.length, 1);
+});
+
+test('stdout and status snapshot deltas recover live terminal output idempotently without duplicating', () => {
+  n = 0;
+  let f = apply(emptyRun('r1'), [
+    ev('agent_started', { agent_id: 'L', role: 'orchestrator' }),
+    ev('tool_call', { agent_id: 'L', tool_call_id: 'cmd1', tool: 'run_command', args: { command: 'pytest' }, status: 'running' })
+  ]);
+  f = apply(f, [
+    { type: 'delta', agent_id: 'L', kind: 'begin', text: 'Loading model' },
+    { type: 'delta', agent_id: 'L', kind: 'status', text: 'Running command', offset: 0 },
+    { type: 'delta', agent_id: 'L', kind: 'stdout', tool_call_id: 'cmd1', text: 'line 1\n', offset: 0 },
+    { type: 'delta', agent_id: 'L', kind: 'stdout', tool_call_id: 'cmd1', text: 'line 2\n', offset: 7 }
+  ]);
+  assert.equal(f.agents.L.live.status, 'Running command');
+  assert.equal(f.tools.cmd1.output, 'line 1\nline 2\n');
+  assert.equal(f.agents.L.live.stdout, 'line 1\nline 2\n');
+
+  // Reconnect snapshot sends full stdout with offset: 0 -> replaces cleanly without doubling
+  f = apply(f, [
+    { type: 'delta', agent_id: 'L', kind: 'stdout', tool_call_id: 'cmd1', text: 'line 1\nline 2\n', offset: 0 }
+  ]);
+  assert.equal(f.tools.cmd1.output, 'line 1\nline 2\n');
+  assert.equal(f.agents.L.live.stdout, 'line 1\nline 2\n');
 });

@@ -6,8 +6,9 @@
   import { toast } from '$lib/toast.svelte';
   import Modal from '$lib/components/Modal.svelte';
   import { THEME_LABELS } from '$lib/theme/theme';
+  import { SPOTLIGHT_SHORTCUTS } from '$lib/palette.svelte';
   const me = $derived(app.me);
-  let name = $state(app.me.user.display_name), theme = $state(app.me.user.prefs.theme ?? ''), density = $state(app.me.user.prefs.density ?? '');
+  let name = $state(app.me.user.display_name), theme = $state(app.me.user.prefs.theme ?? ''), density = $state(app.me.user.prefs.density ?? ''), spotlightShortcut = $state(app.me.user.prefs.spotlight_shortcut ?? 'Ctrl+Space');
   let cur = $state(''), nw = $state(''), pwErr = $state('');
   let mfa = $state<{ secret: string; uri: string } | null>(null), code = $state(''), mfaErr = $state(''), mfaOff = $state(''), mfaOffOpen = $state(false);
   let sessions = $state<any[]>([]), sessErr = $state('');
@@ -20,7 +21,7 @@
   async function loadSso() { try { ssoInfo = await get('/api/sso/identities'); } catch { /* optional */ } }
   onMount(loadSso);
   async function unlink(id: number) { try { await del(`/api/sso/identities/${id}`); toast('Disconnected.'); loadSso(); } catch (e) { toast(e instanceof ApiError ? e.message : 'Could not disconnect.', 'bad'); } }
-  async function saveProfile(e: Event) { e.preventDefault(); try { await patch('/api/me', { display_name: name, ...(theme ? { theme } : {}), ...(density ? { density } : {}) }); await loadMe(); toast('Saved'); } catch (x) { toast(m(x), 'bad'); } }
+  async function saveProfile(e: Event) { e.preventDefault(); try { await patch('/api/me', { display_name: name, ...(theme ? { theme } : {}), ...(density ? { density } : {}), spotlight_shortcut: spotlightShortcut }); await loadMe(); toast('Saved'); } catch (x) { toast(m(x), 'bad'); } }
   async function changePw(e: Event) { e.preventDefault(); pwErr = ''; try { const r = await post('/api/auth/password', { current: cur, new: nw }); setCsrf(r.csrf); await loadMe(); cur = nw = ''; toast('Password changed. Other sessions were signed out.'); loadSessions(); } catch (x) { pwErr = m(x); } }
   // MFA: the organisation's policy, codes left, and recovery codes shown exactly once after they are made
   let mfaState = $state<{ enabled: boolean; policy: string; required: boolean; recovery_codes_left: number } | null>(null);
@@ -65,11 +66,12 @@
   <h1 style="margin-bottom:16px">Account and security</h1>
   {#if me.mfa_enrolment_required}<div class="notice warn" role="alert"><div><strong>Multi-factor authentication is required.</strong> Set it up below. Until you do, only this page is available.</div></div>{/if}
 
-  <section class="panel"><div class="panel-h"><h2 style="font-size:16px">Profile and appearance</h2></div><form class="panel-b" onsubmit={saveProfile}>
+  <section class="panel" id="appearance"><div class="panel-h"><h2 style="font-size:16px">Profile and appearance</h2></div><form class="panel-b" onsubmit={saveProfile}>
     <p class="small muted">Signed in as <span class="mono">{me.user.email}</span>. Roles: {me.roles.map((r: any) => r.label).join(', ')}{me.teams.length ? `. Teams: ${me.teams.map((t: any) => t.name).join(', ')}` : ''}.</p>
     <div class="field"><label for="dn">Display name</label><input id="dn" class="input" bind:value={name} maxlength="120" /></div>
     {#if me.ui.theme.user_choice}<div class="field"><label for="t">Theme</label><select id="t" class="input" bind:value={theme}><option value="">Organisation default</option>{#each app.me.ui.theme.choices as c}<option value={c}>{THEME_LABELS[c]}</option>{/each}<option value="system">Match device (Light or Dark)</option></select></div>{/if}
     <div class="field"><label for="d">Density</label><select id="d" class="input" bind:value={density}><option value="">Organisation default</option><option value="comfortable">Comfortable</option><option value="compact">Compact</option></select></div>
+    <div class="field"><label for="sp-sc">Spotlight shortcut</label><select id="sp-sc" class="input" bind:value={spotlightShortcut}>{#each SPOTLIGHT_SHORTCUTS as sc (sc.id)}<option value={sc.id}>{sc.label}{sc.id === 'Ctrl+Space' ? ' (Default)' : ''}</option>{/each}</select><p class="hint">Opens Spotlight universal search from anywhere in the app. Ctrl/Cmd + K also stays active.</p></div>
     <button class="btn primary" disabled={!name.trim()}>Save</button></form></section>
 
   <section class="panel"><div class="panel-h"><h2 style="font-size:16px">Password</h2></div><form class="panel-b" onsubmit={changePw}>

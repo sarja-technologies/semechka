@@ -187,11 +187,15 @@ async def _generate(ctx: ToolCtx, args: dict, kind: str) -> ToolResult:
 
     def tx(s, run, a):
         out = []
+        art_kind = "image" if kind == "image" else "video"
         for n, (aid, mime, data) in enumerate(files):
             row = prof_mod.save_artifact(ctx.st, s, org_id=run.org_id, owner_user_id=run.user_id, profile_id=run.profile_id,
                                          project_id=run.project_id, run_id=run.id, conversation_id=run.conversation_id,
-                                         title=title if len(files) == 1 else f"{title} ({n + 1})", kind="image" if kind == "image"
-                                         else "video", mime=mime, data=data)
+                                         title=title if len(files) == 1 else f"{title} ({n + 1})", kind=art_kind,
+                                         mime=mime, data=data, agent_id=ctx.agent_id, tool_call_id=ctx.tool_call_id)
+            if row.kind != art_kind:
+                row.kind = art_kind
+                s.flush()
             out.append((row.id, row.title, row.kind))
         return out
     for aid, t, k in await _fenced(ctx, tx):

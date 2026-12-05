@@ -13,7 +13,10 @@
   async function toggle() { open = !open; if (open) { await tick(); pop?.querySelector<HTMLElement>('input:not([disabled]), select:not([disabled]), button:not([disabled]), [tabindex="0"]')?.focus(); } }
   function close(focus = true) { open = false; if (focus) btn?.focus(); }
   function key(e: KeyboardEvent) { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } }
-  function outside(e: MouseEvent) { if (open && !pop?.contains(e.target as Node) && !btn?.contains(e.target as Node) && !(e.target as HTMLElement).closest?.('[role="dialog"]')) close(false); }
+  function outside(e: MouseEvent) {
+    const t = e.target as HTMLElement | null;
+    if (open && t && t.isConnected && !pop?.contains(t) && !btn?.contains(t) && !t.closest?.('[role="dialog"]')) close(false);
+  }
 </script>
 <svelte:window onclick={outside} />
 <span class="cm">

@@ -11,6 +11,7 @@ Services take a writer session where they write (routers and the engine decide h
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -25,14 +26,15 @@ from ..models import uid
 from ..models_tenancy import OrgMember
 from .gate import WorkError
 from .models import (WkAgent, WkEvent, WkExecSession, WkInbox, WkPlanVersion, WkRun, WkRunCache, WkSource, WkStep, WkTask,
-                     WkToolCall, WorkArtifact2, WorkChunk, WorkConversation, WorkDecision, WorkFinding, WorkMemory, WorkMessage,
-                     WorkPackLog, WorkProfile, WorkProject, WorkSource)
+                     WkToolCall, WorkArtifact2, WorkArtifactMeta, WorkArtifactVersion, WorkChunk, WorkConversation,
+                     WorkConversationMeta, WorkDecision, WorkFinding, WorkMemory, WorkMessage, WorkPackLog, WorkProfile,
+                     WorkProject, WorkSource)
 from .storage import StorageError, get_storage
 
 MODES = ("ask", "auto", "full")
 MEMORY_KINDS = ("fact", "preference", "context", "lesson")
 FINDING_STATUS = ("verified", "conflicting", "assumption", "open")
-ARTIFACT_KINDS = ("report", "document", "chart", "code", "data", "html", "image", "other")
+ARTIFACT_KINDS = ("report", "document", "chart", "code", "data", "html", "image", "video", "other")
 ACTIVE_RUN = ("planning", "planned", "running", "paused", "wrapping_up", "cancelling")
 MAX_TEXT = 16000
 
@@ -301,8 +303,13 @@ def _purge(st, s, profile_id: str, project_id: str | None) -> dict:
             hostgc.enqueue(st, workspaces=ws)
             hostgc.schedule_drain(st)
         events.on_commit(st, s, _gc)
+    art_rows = s.execute(select(WorkArtifact2.id, WorkArtifact2.blob_ref).where(*where(WorkArtifact2))).all()
+    art_ids = [aid for aid, _ in art_rows]
     refs = [r for (r,) in s.execute(select(WorkSource.blob_ref).where(*where(WorkSource))).all() if r]
-    refs += [r for (r,) in s.execute(select(WorkArtifact2.blob_ref).where(*where(WorkArtifact2))).all() if r]
+    refs += [r for _, r in art_rows if r]
+    if art_ids:
+        refs += [r for (r,) in s.execute(select(WorkArtifactVersion.blob_path).where(WorkArtifactVersion.artifact_id.in_(art_ids))).all() if r]
+    refs = list(dict.fromkeys(refs))
     runs = [r for (r,) in s.execute(select(WkRun.id).where(*where(WkRun))).all()]
     convs = [c for (c,) in s.execute(select(WorkConversation.id).where(*where(WorkConversation))).all()]
     if project_id is None:
@@ -321,9 +328,13 @@ def _purge(st, s, profile_id: str, project_id: str | None) -> dict:
     s.execute(delete(WkSource).where(*where(WkSource)))
     s.execute(delete(WorkPackLog).where(*where(WorkPackLog)))
     s.execute(delete(WorkChunk).where(*where(WorkChunk)))
+    if art_ids:
+        s.execute(delete(WorkArtifactVersion).where(WorkArtifactVersion.artifact_id.in_(art_ids)))
+        s.execute(delete(WorkArtifactMeta).where(WorkArtifactMeta.artifact_id.in_(art_ids)))
     for model in (WorkSource, WorkMemory, WorkDecision, WorkFinding, WorkArtifact2):
         n[model.__tablename__] += s.execute(delete(model).where(*where(model))).rowcount or 0
     if convs:
+        s.execute(delete(WorkConversationMeta).where(WorkConversationMeta.conversation_id.in_(convs)))
         s.execute(delete(WorkMessage).where(WorkMessage.conversation_id.in_(convs)))
         n["wp_conversations"] += s.execute(delete(WorkConversation).where(WorkConversation.id.in_(convs))).rowcount or 0
     s.flush()
@@ -691,7 +702,9 @@ def finding_view(st, f: WorkFinding) -> dict:
 # ---------------------------------------------------------------------------------------------------------------------------
 def save_artifact(st, s, *, org_id: str, owner_user_id: str, profile_id: str, project_id: str | None, run_id: str | None,
                   conversation_id: str | None, title: str, kind: str, mime: str, data: bytes,
-                  workspace_path: str | None = None) -> WorkArtifact2:
+                  workspace_path: str | None = None, agent_id: str | None = None, tool_call_id: str | None = None,
+                  step_n: int | None = None, message_id: str | None = None, user_id: str | None = None,
+                  note: str = "Created") -> WorkArtifact2:
     """Store a deliverable. The bytes go to the StorageProvider (encrypted, keyed by profile); the row keeps the reference."""
     p = s.get(WorkProfile, profile_id)
     if p is None or p.owner_user_id != owner_user_id or p.org_id != org_id:
@@ -704,17 +717,29 @@ def save_artifact(st, s, *, org_id: str, owner_user_id: str, profile_id: str, pr
             raise _nf("Conversation")
     if not isinstance(data, (bytes, bytearray)):
         raise WorkError("invalid", "Artifact data must be bytes.", 422)
+    ts = time.time()
     a = WorkArtifact2(id=uid("wpa_"), org_id=org_id, owner_user_id=owner_user_id, profile_id=profile_id, project_id=project_id,
                       run_id=run_id, conversation_id=conversation_id, title=_text(title, "Title", 300) or "Untitled",
                       kind=kind if kind in ARTIFACT_KINDS else "other", mime=_text(mime, "Type", 120) or "application/octet-stream",
-                      size=len(data), workspace_path=(workspace_path or None))
-    import hashlib
+                      size=len(data), workspace_path=(workspace_path or None), created_at=ts)
     a.sha256 = hashlib.sha256(data).hexdigest()
     try:
         a.blob_ref = get_storage(st).put(f"wp/{profile_id}/artifacts/{a.id}", bytes(data))
     except StorageError as e:
         raise WorkError(e.code, e.message, 413 if e.code == "too_large" else 500) from None
+    clean_note = _text(note, "Note", 300) if note else ""
+    meta = WorkArtifactMeta(artifact_id=a.id, run_id=run_id, agent_id=agent_id,
+                            tool_call_id=(tool_call_id[:80] if tool_call_id else None),
+                            step_n=step_n, message_id=message_id, version_n=1, updated_at=ts)
+    ver = WorkArtifactVersion(id=uid("wpv_"), artifact_id=a.id, profile_id=profile_id, version_n=1, title=a.title,
+                              kind=a.kind, mime=a.mime, size=a.size, sha256=a.sha256, blob_path=a.blob_ref,
+                              workspace_path=a.workspace_path, note=clean_note,
+                              created_by_user_id=user_id or (owner_user_id if not agent_id else None),
+                              created_by_agent_id=agent_id, created_at=ts)
     s.add(a)
+    s.flush()
+    s.add(meta)
+    s.add(ver)
     s.flush()
     return a
 
@@ -734,29 +759,169 @@ def artifact_bytes(st, a: WorkArtifact2) -> bytes:
         raise WorkError(e.code, e.message, 404 if e.code == "missing" else 500) from None
 
 
-def list_artifacts(st, s, scope: ProfileScope, *, project_id: str | None = None, conversation_id: str | None = None) -> list[WorkArtifact2]:
+def artifact_meta_map(s, artifact_ids: list[str]) -> dict[str, WorkArtifactMeta]:
+    if not artifact_ids:
+        return {}
+    rows = s.execute(select(WorkArtifactMeta).where(WorkArtifactMeta.artifact_id.in_(artifact_ids))).scalars()
+    return {m.artifact_id: m for m in rows}
+
+
+def list_artifacts(st, s, scope: ProfileScope, *, project_id: str | None = None, conversation_id: str | None = None,
+                   run_id: str | None = None) -> list[WorkArtifact2]:
     q = select(WorkArtifact2).where(WorkArtifact2.profile_id == scope.profile_id)
     if project_id:
         q = q.where(WorkArtifact2.project_id == project_id)
     if conversation_id:
-        q = q.where(WorkArtifact2.conversation_id == conversation_id)
+        conv_runs = [r for (r,) in s.execute(select(WkRun.id).where(WkRun.conversation_id == conversation_id,
+                                                                     WkRun.profile_id == scope.profile_id)).all()]
+        conds = [WorkArtifact2.conversation_id == conversation_id]
+        if conv_runs:
+            conds.append(WorkArtifact2.run_id.in_(conv_runs))
+        q = q.where(or_(*conds))
+    if run_id:
+        meta_ids = [aid for (aid,) in s.execute(select(WorkArtifactMeta.artifact_id).where(WorkArtifactMeta.run_id == run_id)).all()]
+        conds = [WorkArtifact2.run_id == run_id]
+        if meta_ids:
+            conds.append(WorkArtifact2.id.in_(meta_ids))
+        q = q.where(or_(*conds))
     return list(s.execute(q.order_by(WorkArtifact2.created_at.desc())).scalars())
 
 
-def artifact_view(a: WorkArtifact2) -> dict:
-    return {"id": a.id, "profile_id": a.profile_id, "project_id": a.project_id, "run_id": a.run_id,
+def artifact_view(a: WorkArtifact2, meta: WorkArtifactMeta | None = None) -> dict:
+    return {"id": a.id, "profile_id": a.profile_id, "project_id": a.project_id,
+            "run_id": a.run_id or (meta.run_id if meta else None),
             "conversation_id": a.conversation_id, "title": a.title, "kind": a.kind, "mime": a.mime, "size": a.size,
-            "sha256": a.sha256, "workspace_path": a.workspace_path, "created_at": a.created_at}
+            "sha256": a.sha256, "workspace_path": a.workspace_path, "created_at": a.created_at,
+            "version_n": meta.version_n if meta else 1,
+            "updated_at": meta.updated_at if meta else a.created_at,
+            "agent_id": meta.agent_id if meta else None,
+            "tool_call_id": meta.tool_call_id if meta else None,
+            "step_n": meta.step_n if meta else None,
+            "message_id": meta.message_id if meta else None}
+
+
+def _ensure_artifact_meta(s, a: WorkArtifact2) -> WorkArtifactMeta:
+    meta = s.get(WorkArtifactMeta, a.id)
+    ts = a.created_at or time.time()
+    if meta is None:
+        meta = WorkArtifactMeta(artifact_id=a.id, run_id=a.run_id, version_n=1, updated_at=ts)
+        s.add(meta)
+        s.flush()
+    has_ver = s.execute(select(WorkArtifactVersion.id).where(WorkArtifactVersion.artifact_id == a.id).limit(1)).first()
+    if has_ver is None:
+        s.add(WorkArtifactVersion(id=uid("wpv_"), artifact_id=a.id, profile_id=a.profile_id, version_n=1, title=a.title,
+                                  kind=a.kind, mime=a.mime, size=a.size, sha256=a.sha256, blob_path=a.blob_ref,
+                                  workspace_path=a.workspace_path, note="Created", created_by_user_id=a.owner_user_id,
+                                  created_at=ts))
+        s.flush()
+    return meta
+
+
+def update_artifact(st, s, a: WorkArtifact2, *, user_id: str, title: str | None = None, content: str | None = None,
+                    note: str | None = None) -> tuple[WorkArtifact2, WorkArtifactMeta]:
+    meta = _ensure_artifact_meta(s, a)
+    ts = time.time()
+    if title is not None:
+        a.title = _text(title, "Title", 300, required=True)
+    if content is not None:
+        if not isinstance(content, str):
+            raise WorkError("invalid", "Content must be text.", 422)
+        data = content.encode("utf-8")
+        cap = limit_value(st, s, "work2.artifacts.max_mb", 50) * 1048576
+        if len(data) > cap:
+            raise WorkError("too_large", f"Artifacts are limited to {cap // 1048576} MB.", 413)
+        next_v = (meta.version_n or 1) + 1
+        try:
+            ref = get_storage(st).put(f"wp/{a.profile_id}/artifacts/{a.id}/v{next_v}", data)
+        except StorageError as e:
+            raise WorkError(e.code, e.message, 413 if e.code == "too_large" else 500) from None
+        a.blob_ref = ref
+        a.size = len(data)
+        a.sha256 = hashlib.sha256(data).hexdigest()
+        meta.version_n = next_v
+        clean_note = _text(note, "Note", 300) if note else "Edited"
+        s.add(WorkArtifactVersion(id=uid("wpv_"), artifact_id=a.id, profile_id=a.profile_id, version_n=next_v,
+                                  title=a.title, kind=a.kind, mime=a.mime, size=a.size, sha256=a.sha256,
+                                  blob_path=ref, workspace_path=a.workspace_path, note=clean_note,
+                                  created_by_user_id=user_id, created_at=ts))
+    meta.updated_at = ts
+    s.flush()
+    return a, meta
+
+
+def artifact_version_view(v: WorkArtifactVersion) -> dict:
+    return {"id": v.id, "artifact_id": v.artifact_id, "version_n": v.version_n, "title": v.title, "kind": v.kind,
+            "mime": v.mime, "size": v.size, "sha256": v.sha256, "workspace_path": v.workspace_path, "note": v.note,
+            "created_by_user_id": v.created_by_user_id, "created_by_agent_id": v.created_by_agent_id,
+            "created_at": v.created_at}
+
+
+def list_artifact_versions(s, a: WorkArtifact2) -> list[dict]:
+    rows = list(s.execute(select(WorkArtifactVersion).where(WorkArtifactVersion.artifact_id == a.id)
+                          .order_by(WorkArtifactVersion.version_n.desc())).scalars())
+    if not rows:
+        return [{"id": f"legacy-{a.id}-1", "artifact_id": a.id, "version_n": 1, "title": a.title, "kind": a.kind,
+                 "mime": a.mime, "size": a.size, "sha256": a.sha256, "workspace_path": a.workspace_path,
+                 "note": "Created", "created_by_user_id": a.owner_user_id, "created_by_agent_id": None,
+                 "created_at": a.created_at}]
+    return [artifact_version_view(v) for v in rows]
+
+
+def restore_artifact_version(st, s, a: WorkArtifact2, vid: str, *, user_id: str) -> tuple[WorkArtifact2, WorkArtifactMeta]:
+    ver = s.execute(select(WorkArtifactVersion).where(WorkArtifactVersion.id == vid,
+                                                      WorkArtifactVersion.artifact_id == a.id)).scalar_one_or_none()
+    if ver is None:
+        raise _nf("Artifact version")
+    try:
+        data = get_storage(st).get(ver.blob_path)
+    except StorageError as e:
+        raise WorkError(e.code, e.message, 404 if e.code == "missing" else 500) from None
+    meta = _ensure_artifact_meta(s, a)
+    next_v = (meta.version_n or 1) + 1
+    ts = time.time()
+    try:
+        ref = get_storage(st).put(f"wp/{a.profile_id}/artifacts/{a.id}/v{next_v}", data)
+    except StorageError as e:
+        raise WorkError(e.code, e.message, 413 if e.code == "too_large" else 500) from None
+    a.blob_ref = ref
+    a.title = ver.title
+    a.kind = ver.kind
+    a.mime = ver.mime
+    a.size = len(data)
+    a.sha256 = hashlib.sha256(data).hexdigest()
+    meta.version_n = next_v
+    meta.updated_at = ts
+    s.add(WorkArtifactVersion(id=uid("wpv_"), artifact_id=a.id, profile_id=a.profile_id, version_n=next_v,
+                              title=a.title, kind=a.kind, mime=a.mime, size=a.size, sha256=a.sha256,
+                              blob_path=ref, workspace_path=a.workspace_path,
+                              note=f"Restored from v{ver.version_n}", created_by_user_id=user_id, created_at=ts))
+    s.flush()
+    return a, meta
 
 
 def delete_artifact(st, s, a: WorkArtifact2) -> None:
-    ref = a.blob_ref
+    refs = {r for r in [a.blob_ref] if r}
+    refs.update(r for (r,) in s.execute(select(WorkArtifactVersion.blob_path).where(WorkArtifactVersion.artifact_id == a.id)).all() if r)
+    run_ids = {r for r in [a.run_id] if r}
+    if a.conversation_id:
+        run_ids.update(r for (r,) in s.execute(select(WkRun.id).where(WkRun.conversation_id == a.conversation_id)).all() if r)
+        for msg in s.execute(select(WorkMessage).where(WorkMessage.conversation_id == a.conversation_id)).scalars():
+            if any(isinstance(att, dict) and att.get("artifact_id") == a.id for att in (msg.attachments or [])):
+                msg.attachments = [att for att in msg.attachments if not (isinstance(att, dict) and att.get("artifact_id") == a.id)]
+    if run_ids:
+        for tc in s.execute(select(WkToolCall).where(WkToolCall.run_id.in_(list(run_ids)))).scalars():
+            if any(isinstance(x, dict) and x.get("artifact_id") == a.id for x in (tc.artifacts or [])):
+                tc.artifacts = [x for x in tc.artifacts if not (isinstance(x, dict) and x.get("artifact_id") == a.id)]
+    s.execute(delete(WorkArtifactVersion).where(WorkArtifactVersion.artifact_id == a.id))
+    s.execute(delete(WorkArtifactMeta).where(WorkArtifactMeta.artifact_id == a.id))
     s.delete(a)
     s.flush()
-    try:
-        get_storage(st).delete(ref)
-    except StorageError:
-        pass
+    store = get_storage(st)
+    for ref in refs:
+        try:
+            store.delete(ref)
+        except StorageError:
+            pass
 
 
 # ---------------------------------------------------------------------------------------------------------------------------
@@ -779,6 +944,25 @@ def get_conversation(st, s, principal, cid: str) -> WorkConversation:
     return c
 
 
+def conversation_meta_map(s, cids: list[str]) -> dict[str, WorkConversationMeta]:
+    if not cids:
+        return {}
+    rows = s.execute(select(WorkConversationMeta).where(WorkConversationMeta.conversation_id.in_(cids))).scalars()
+    return {m.conversation_id: m for m in rows}
+
+
+def active_run_map(s, cids: list[str]) -> dict[str, str]:
+    if not cids:
+        return {}
+    rows = s.execute(select(WkRun.conversation_id, WkRun.id).where(
+        WkRun.conversation_id.in_(cids), WkRun.status.in_(ACTIVE_RUN)).order_by(WkRun.created_at.desc())).all()
+    out: dict[str, str] = {}
+    for cid, rid in rows:
+        if cid not in out:
+            out[cid] = rid
+    return out
+
+
 def list_conversations(st, s, principal, *, profile_id: str | None = None, project_id: str | None = None,
                        standalone: bool = False, include_archived: bool = False) -> list[WorkConversation]:
     q = select(WorkConversation).where(WorkConversation.owner_user_id == principal.user_id)
@@ -790,38 +974,78 @@ def list_conversations(st, s, principal, *, profile_id: str | None = None, proje
         q = q.where(WorkConversation.project_id.is_(None))
     if not include_archived:
         q = q.where(WorkConversation.archived == False)  # noqa: E712
-    return list(s.execute(q.order_by(WorkConversation.last_active_at.desc())).scalars())
+    rows = list(s.execute(q.order_by(WorkConversation.last_active_at.desc())).scalars())
+    if not rows:
+        return rows
+    metas = conversation_meta_map(s, [c.id for c in rows])
+    rows.sort(key=lambda c: (
+        not bool(metas[c.id].pinned) if c.id in metas else True,
+        -(metas[c.id].pinned_at or c.last_active_at) if (c.id in metas and metas[c.id].pinned) else -c.last_active_at,
+    ))
+    return rows
 
 
 def update_conversation(st, s, c: WorkConversation, patch: dict) -> WorkConversation:
-    bad = set(patch) - {"title", "permission_mode", "model_overrides", "archived"}
+    bad = set(patch) - {"title", "permission_mode", "model_overrides", "archived", "pinned", "project_id", "research_prefs"}
     if bad:
         raise WorkError("invalid", f"Unknown field: {sorted(bad)[0]}.", 422)
+    ts = time.time()
     if "title" in patch:
         c.title_enc = enc_org(st, c.org_id, _text(patch["title"], "Title", 200))
     if "permission_mode" in patch:
         c.permission_mode = _mode(patch["permission_mode"], nullable=True)
     if "model_overrides" in patch:
         c.model_overrides = _json_dict(patch["model_overrides"], "Model overrides")
+    if "project_id" in patch:
+        pid_new = patch["project_id"]
+        if pid_new is not None:
+            pj = s.get(WorkProject, pid_new)
+            if pj is None or pj.profile_id != c.profile_id or pj.owner_user_id != c.owner_user_id:
+                raise _nf("Project")
+        c.project_id = pid_new
     if "archived" in patch:
         c.archived = bool(patch["archived"])
-    c.updated_at = time.time()
+    if "pinned" in patch or "archived" in patch or "research_prefs" in patch:
+        meta = s.get(WorkConversationMeta, c.id)
+        if meta is None:
+            meta = WorkConversationMeta(conversation_id=c.id, pinned=False, archived=bool(c.archived), updated_at=ts)
+            s.add(meta)
+        if "pinned" in patch:
+            pinned = bool(patch["pinned"])
+            meta.pinned = pinned
+            meta.pinned_at = ts if pinned else None
+        if "archived" in patch:
+            meta.archived = bool(c.archived)
+        if "research_prefs" in patch:
+            rp = _json_dict(patch["research_prefs"], "Research preferences")
+            tags = dict(meta.tags_json) if isinstance(meta.tags_json, dict) else {}
+            tags["research_prefs"] = rp
+            meta.tags_json = tags
+        meta.updated_at = ts
+    c.updated_at = ts
     s.flush()
     return c
 
 
 def delete_conversation(st, s, c: WorkConversation) -> None:
+    s.execute(delete(WorkConversationMeta).where(WorkConversationMeta.conversation_id == c.id))
     s.execute(delete(WorkMessage).where(WorkMessage.conversation_id == c.id))
     s.execute(update(WorkArtifact2).where(WorkArtifact2.conversation_id == c.id).values(conversation_id=None))
     s.delete(c)
     s.flush()
 
 
-def conversation_view(st, c: WorkConversation) -> dict:
+def conversation_view(st, c: WorkConversation, *, meta: WorkConversationMeta | None = None,
+                      active_run_id: str | None = None) -> dict:
+    pinned = bool(meta.pinned) if meta is not None else False
+    archived = bool(c.archived or (meta.archived if meta is not None else False))
+    tags = meta.tags_json if (meta is not None and isinstance(meta.tags_json, dict)) else {}
     return {"id": c.id, "profile_id": c.profile_id, "project_id": c.project_id, "title": dec_org(st, c.org_id, c.title_enc),
             "permission_mode": c.permission_mode, "model_overrides": c.model_overrides or {}, "workspace_id": c.workspace_id,
-            "last_run_id": c.last_run_id, "archived": c.archived, "created_at": c.created_at, "updated_at": c.updated_at,
-            "last_active_at": c.last_active_at}
+            "last_run_id": c.last_run_id, "active_run_id": active_run_id,
+            "pinned": pinned, "pinned_at": meta.pinned_at if (meta is not None and pinned) else None,
+            "archived": archived, "research_prefs": tags.get("research_prefs") or {},
+            "created_at": c.created_at, "updated_at": c.updated_at, "last_active_at": c.last_active_at}
 
 
 def append_message(st, s, conv: WorkConversation, *, role: str, text: str, run_id: str | None = None, citations: list | None = None,

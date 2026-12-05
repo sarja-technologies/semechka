@@ -2,7 +2,7 @@
   // A conversation: text replies, pictures and videos in one thread. The same page serves the Code workspace.
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
-  import { untrack, tick, onMount } from 'svelte';
+  import { untrack, tick, onMount, onDestroy } from 'svelte';
   import { app, loadMe } from '$lib/session.svelte';
   import { get, patch } from '$lib/api';
   import { toast } from '$lib/toast.svelte';
@@ -26,11 +26,24 @@
   const flags = $derived(ui.ui ?? {});
   const brand = $derived<any>({ ...app.brand, ...(ui.brand ?? {}) });
   const routeId = $derived(page.params.id);
+  const highlightMsgId = $derived(page.url.searchParams.get('m') || null);
 
   const thread = new Thread(untrack(() => workspace));
   let composer: Composer | undefined = $state();
   let assistantId = $state<string | null>(null), collectionIds = $state<string[]>([]);
   let protOpen = $state(false), selected = $state<string | null>(null);
+
+  $effect(() => {
+    const id = thread.id, busy = thread.busy;
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('sem:chat-busy', { detail: { id: busy ? id : null } }));
+    }
+  });
+  onDestroy(() => {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('sem:chat-busy', { detail: { id: null } }));
+    }
+  });
 
   // ---- route ---------------------------------------------------------------------------------------------------
   function onRoute(id: string | undefined) {
@@ -146,7 +159,7 @@
         </div>
       {/if}
       <div class="pane">
-      <ThreadView {thread} {labelFor} modelState={(id) => catalog(textOp)?.models?.find((m: any) => m.id === id)?.state} {act} canBranch={!!ui.composer.branching} {techOn} showSources={flags.tool_indicators !== false} {selected}>
+      <ThreadView {thread} {labelFor} modelState={(id) => catalog(textOp)?.models?.find((m: any) => m.id === id)?.state} {act} canBranch={!!ui.composer.branching} {techOn} showSources={flags.tool_indicators !== false} {selected} {highlightMsgId}>
         {#snippet empty()}
           <div class="empty">
             <h1>{thread.ephemeral ? 'This conversation will not be saved' : plainLine(welcome)}</h1>

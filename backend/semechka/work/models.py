@@ -11,7 +11,7 @@ No foreign keys to existing tables on purpose (a conversation/user delete must n
 """
 from __future__ import annotations
 
-from sqlalchemy import JSON, Boolean, Float, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Boolean, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..db import Base
@@ -477,7 +477,52 @@ class WkModelProbe(Base):
 # ---- end work2:models -----------------------------------------------------------------------------------------------------
 
 
+class WorkConversationMeta(Base):
+    """Additive metadata for Work conversations (pinning, archive sync, tags/prefs)."""
+    __tablename__ = "wp_conversation_meta"
+    conversation_id: Mapped[str] = mapped_column(String(32), ForeignKey("wp_conversations.id", ondelete="CASCADE"), primary_key=True)
+    pinned: Mapped[bool] = mapped_column(Boolean, default=False)
+    archived: Mapped[bool] = mapped_column(Boolean, default=False)
+    pinned_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    tags_json: Mapped[dict | list | None] = mapped_column(JSON, nullable=True)
+    updated_at: Mapped[float] = mapped_column(Float, default=now)
+
+
+class WorkArtifactMeta(Base):
+    """Additive provenance and version tracking metadata for Work artifacts."""
+    __tablename__ = "wp_artifact_meta"
+    artifact_id: Mapped[str] = mapped_column(String(32), ForeignKey("wp_artifacts.id", ondelete="CASCADE"), primary_key=True)
+    run_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    agent_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    tool_call_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    step_n: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    message_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    version_n: Mapped[int] = mapped_column(Integer, default=1)
+    updated_at: Mapped[float] = mapped_column(Float, default=now)
+
+
+class WorkArtifactVersion(Base):
+    """Immutable version snapshot of a Work artifact."""
+    __tablename__ = "wp_artifact_versions"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uid("wpv_"))
+    artifact_id: Mapped[str] = mapped_column(String(32), ForeignKey("wp_artifacts.id", ondelete="CASCADE"), index=True)
+    profile_id: Mapped[str] = mapped_column(String(32), index=True)
+    version_n: Mapped[int] = mapped_column(Integer)
+    title: Mapped[str] = mapped_column(String(300), default="")
+    kind: Mapped[str] = mapped_column(String(12), default="other")
+    mime: Mapped[str] = mapped_column(String(120), default="application/octet-stream")
+    size: Mapped[int] = mapped_column(Integer, default=0)
+    sha256: Mapped[str] = mapped_column(String(64), default="")
+    blob_path: Mapped[str] = mapped_column(String(200), default="")
+    workspace_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    note: Mapped[str] = mapped_column(String(300), default="")
+    created_by_user_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created_by_agent_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created_at: Mapped[float] = mapped_column(Float, default=now)
+
+
 WORK2_TABLES = [
+    "wp_conversation_meta", "wp_artifact_meta", "wp_artifact_versions",
     "wp_profiles", "wp_projects", "wp_sources", "wp_chunks", "wp_memories", "wp_decisions", "wp_findings", "wp_artifacts",
     "wp_conversations", "wp_messages", "wp_pack_log",
     "wk_runs", "wk_plan_versions", "wk_tasks", "wk_agents", "wk_steps", "wk_tool_calls", "wk_inbox", "wk_events",

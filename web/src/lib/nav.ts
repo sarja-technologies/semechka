@@ -33,6 +33,12 @@ export function primaryNav(ui: any, extra: { work?: boolean } = {}): PrimaryEntr
   return ALL.filter((e) => on[e.id]);
 }
 
+/** The core conversational modes (`Chat | Work`) offered in the top-center pill switcher. */
+export function modeNav(ui: any, extra: { work?: boolean } = {}): PrimaryEntry[] {
+  if (!ui) return [];
+  return ALL.filter((e) => (e.id === 'chat' && !!ui.modes?.chat?.enabled) || (e.id === 'work' && !!extra.work));
+}
+
 /** Which primary place a path belongs to (the active tab), or null on account, administration and the secondary pages. */
 export const primaryOf = (path: string): PrimaryId | null => ALL.find((e) => e.match(path))?.id ?? null;
 

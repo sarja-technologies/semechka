@@ -38,8 +38,12 @@ export type ModelRec = {
   tools: 'native' | 'json' | 'none';
   structured?: boolean;
   reasoning?: boolean;
-  /** the reasoning choices this model really has: on/off, or low/medium/high; empty when it has none */
+  /** 'none' | 'toggle' | 'effort' */
+  reasoning_mode?: 'none' | 'toggle' | 'effort' | string;
+  /** the reasoning choices this model really has: on/off, or low/medium/high/xhigh/max; empty when it has none */
   reasoning_levels?: string[];
+  reasoning_default?: string | null;
+  effort_labels?: Record<string, string>;
   /** the model this is a context size of (its own id when there is only one) */
   base?: string;
   /** the logo Chat shows for this model; null = no logo, the page draws ModelIcon's own fallback */
@@ -101,7 +105,11 @@ export type Conversation = {
   permission_mode?: Mode | null;
   model_overrides?: ModelPrefs | null;
   last_run_id?: string | null;
+  active_run_id?: string | null;
+  pinned?: boolean;
+  pinned_at?: number | null;
   archived?: boolean;
+  research_prefs?: ResearchPrefs | null;
   created_at?: number;
   updated_at?: number;
   last_active_at?: number;
@@ -144,6 +152,9 @@ export type AgentRec = {
   depth?: number;
   role: string;
   title?: string;           // the objective shown in the tree
+  name?: string;
+  icon_key?: number;
+  ui_status?: 'queued' | 'working' | 'done' | 'failed' | 'cancelled' | string;
   model_id?: string;
   model_label?: string;
   status: AgentStatus | string;
@@ -208,7 +219,11 @@ export type SourceRec = {
   final_url?: string;
   title?: string;
   site?: string;
-  kind?: 'web' | 'pdf' | 'academic' | 'file' | 'browser' | string;
+  domain?: string;
+  query?: string;
+  tool_call_id?: string;
+  favicon_url?: string | null;
+  kind?: 'web' | 'pdf' | 'academic' | 'file' | 'browser' | 'library' | 'workspace' | string;
   retrieved_at?: number;
   status_code?: number | null;
   content_sha256?: string;
@@ -228,9 +243,16 @@ export type ArtifactRec = {
   sha256?: string;
   run_id?: string | null;
   conversation_id?: string | null;
+  project_id?: string | null;
   workspace_path?: string | null;
+  agent_id?: string | null;
+  tool_call_id?: string | null;
+  step_n?: number | null;
+  message_id?: string | null;
+  version_n?: number;
   interactive?: boolean;
   created_at?: number;
+  updated_at?: number;
 };
 
 export type MemoryRec = {

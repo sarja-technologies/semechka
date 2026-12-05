@@ -37,7 +37,7 @@ export type ApprovalView = {
   risk?: string; elevated?: boolean; decision?: string; decided_by?: string | null; note?: string; ts?: number;
 };
 export type Item =
-  | { k: 'step'; key: string; agent_id: string; n?: number; text: string; reasoning?: string; has_reasoning?: boolean;
+  | { k: 'step'; key: string; agent_id: string; n?: number; text: string; reasoning?: string; reasoningSummary?: string; has_reasoning?: boolean; hasReasoning?: boolean; seconds?: number;
       /** the thought kept from the stream is not known to be whole: the saved one replaces it */ partial?: boolean; final?: boolean; ts?: number;
       /** the model's real speed for this reply, when its step event carried one (older steps have none) */ tps?: number; tps_source?: string }
   | { k: 'tool'; key: string; id: string; agent_id: string }
@@ -45,14 +45,16 @@ export type Item =
   | { k: 'activity'; key: string; phase: string; label: string; detail?: string; agent_id?: string | null; ts?: number }
   | { k: 'section'; key: string; id: string; heading: string; markdown: string; agent_id?: string | null; ts?: number }
   | { k: 'notice'; key: string; text: string; level: string; agent_id?: string | null; ts?: number }
-  | { k: 'inbox'; key: string; kind: string; text?: string; agent_id?: string | null; ts?: number };
+  | { k: 'inbox'; key: string; kind: string; text?: string; agent_id?: string | null; ts?: number }
+  | { k: 'agent_event'; key: string; phase: 'started' | 'finished'; agentId: string; name: string; role: string; iconKey: number | null; status: string; ts?: number; agent_id?: string }
+  | { k: 'artifact'; key: string; artifact: ArtifactRec; ts?: number; agent_id?: string };
 
 export type SectionView = { id: string; heading: string; markdown: string; agent_id?: string | null; ts?: number };
 export type ActivityEventView = { key: string; phase: string; label: string; detail?: string; agent_id?: string | null; ts?: number };
 /** The model call in progress (`on`; `call` counts the attempts at this step) and what it has produced so far; `draft` is a tool call the model is still writing.
  *  `gap`: a piece was missed, so the saved step's own text is read instead of keeping this one. */
-export type Live = { text: string; reasoning: string; on: boolean; call: number; status: string; draft: { tool: string; index: number; args: string } | null; gap: boolean };
-export const emptyLive = (): Live => ({ text: '', reasoning: '', on: false, call: 0, status: '', draft: null, gap: false });
+export type Live = { text: string; reasoning: string; stdout: string; on: boolean; call: number; status: string; draft: { tool: string; index: number; args: string } | null; gap: boolean };
+export const emptyLive = (): Live => ({ text: '', reasoning: '', stdout: '', on: false, call: 0, status: '', draft: null, gap: false });
 /** stepTs: when the agent's last complete step was recorded (server clock). */
 export type AgentView = AgentRec & { live: Live; items: Item[]; stepTs?: number };
 export type BrowserView = BrowserSession & { actions: { text: string; ts?: number; url?: string }[]; shot?: number };
@@ -131,13 +133,34 @@ export function savedArtifacts(f: RunFold | undefined): number {
   return Math.max(sent, f.artifacts.length);
 }
 
-/** One saved artifact of the run (an artifact_added event, or a record of the run's snapshot). Each id is kept once. */
-function addArtifact(d: RunFold, raw: unknown, ts: number) {
+/** One saved artifact of the run (an artifact_added event, or a record of the run's snapshot). Each id is kept once and updated on revision. */
+function addArtifact(d: RunFold, raw: unknown, ts: number): { artifact: ArtifactRec; added: boolean } | null {
   const a = { ...((raw ?? {}) as object) } as ArtifactRec & Record<string, any>;
   const id = str(a.artifact_id ?? a.id);
-  if (!id || d.artifacts.some((x) => x.id === id)) return;
-  d.artifacts.push({ id, title: str(a.title) || id, kind: str(a.kind) || 'other', mime: a.mime, size: num(a.size), run_id: a.run_id ?? d.run.id, workspace_path: a.workspace_path ?? null,
-    interactive: !!a.interactive, created_at: num(a.created_at) ?? ts });
+  if (!id) return null;
+  const idx = d.artifacts.findIndex((x) => x.id === id);
+  const existing = idx >= 0 ? d.artifacts[idx] : null;
+  const rec: ArtifactRec = {
+    id,
+    title: str(a.title) || existing?.title || id,
+    kind: str(a.kind) || existing?.kind || 'other',
+    mime: a.mime ?? existing?.mime,
+    size: num(a.size) ?? existing?.size,
+    run_id: a.run_id ?? existing?.run_id ?? d.run.id,
+    workspace_path: a.workspace_path !== undefined ? a.workspace_path : (existing?.workspace_path ?? null),
+    agent_id: a.agent_id ?? existing?.agent_id ?? null,
+    tool_call_id: a.tool_call_id ?? existing?.tool_call_id ?? null,
+    step_n: num(a.step_n) ?? existing?.step_n ?? null,
+    version_n: num(a.version_n) ?? existing?.version_n,
+    interactive: a.interactive !== undefined ? !!a.interactive : !!existing?.interactive,
+    created_at: num(a.created_at) ?? existing?.created_at ?? ts
+  };
+  if (idx >= 0) {
+    d.artifacts[idx] = rec;
+    return { artifact: rec, added: false };
+  }
+  d.artifacts.push(rec);
+  return { artifact: rec, added: true };
 }
 
 export function seed(f: RunFold, r: RunRec): RunFold {
@@ -218,8 +241,22 @@ export function apply(f: RunFold, events: WorkEvent[]): RunFold {
 
 function delta(d: RunFold, ev: WorkEvent): boolean {
   const kind = str(ev.kind), text = str(ev.text);
-  if (kind === 'stdout' && ev.tool_call_id && d.tools[ev.tool_call_id]) {
-    const t = { ...d.tools[ev.tool_call_id] }; t.output = capTail(t.output + text); d.tools[t.id] = t; return true;
+  const off = num(ev.offset);
+  const mergeText = (cur: string) => (off !== undefined && off <= cur.length ? cur.slice(0, off) + text : cur + text);
+  if (kind === 'stdout') {
+    let updated = false;
+    if (ev.tool_call_id && d.tools[ev.tool_call_id]) {
+      const t = { ...d.tools[ev.tool_call_id] };
+      t.output = capTail(mergeText(t.output));
+      d.tools[t.id] = t;
+      updated = true;
+    }
+    const a = touchAgent(d, ev.agent_id);
+    if (a) {
+      a.live = { ...a.live, on: true, stdout: capTail(mergeText(a.live.stdout)) };
+      updated = true;
+    }
+    return updated;
   }
   const a = touchAgent(d, ev.agent_id);
   if (!a) return false;
@@ -231,12 +268,11 @@ function delta(d: RunFold, ev: WorkEvent): boolean {
   // a new model call starts from nothing, also when it repeats one that failed
   if (kind === 'begin') { a.live = { ...emptyLive(), on: true, call: a.live.call + 1, status: text }; return true; }
   if (kind === 'status') { a.live = { ...a.live, on: true, status: text }; return true; }
-  const off = num(ev.offset);
   const live: Live = { ...a.live, on: true, status: '' };
   // an offset makes a replayed delta idempotent: text before it is kept, the rest is rewritten
   const add = (cur: string) => {
     if (off !== undefined && off > cur.length) live.gap = true;
-    return off !== undefined && off <= cur.length ? cur.slice(0, off) + text : cur + text;
+    return mergeText(cur);
   };
   if (kind === 'args') {
     const tool = str(ev.tool), index = num(ev.index) ?? 0, cur = live.draft;
@@ -287,7 +323,8 @@ function durable(d: RunFold, ev: WorkEvent) {
       const id = str(src.agent_id ?? ev.agent?.id);
       if (!id) return;
       const patch: Partial<AgentRec> = { ...counters(src) };
-      for (const k of ['role', 'title', 'model_id', 'model_label', 'task_id', 'result_summary', 'error'] as const) if (src[k] !== undefined && src[k] !== null) (patch as any)[k] = src[k];
+      for (const k of ['role', 'title', 'name', 'ui_status', 'model_id', 'model_label', 'task_id', 'result_summary', 'error'] as const) if (src[k] !== undefined && src[k] !== null) (patch as any)[k] = src[k];
+      if (typeof src.icon_key === 'number' && Number.isFinite(src.icon_key)) patch.icon_key = src.icon_key;
       if (src.parent_agent_id !== undefined) patch.parent_agent_id = src.parent_agent_id;
       if (num(src.depth) !== undefined) patch.depth = src.depth;
       if (src.waiting_on !== undefined) patch.waiting_on = src.waiting_on;
@@ -297,19 +334,120 @@ function durable(d: RunFold, ev: WorkEvent) {
       if (t === 'agent_finished') patch.finished_at = num(src.finished_at) ?? ts ?? null;
       upsertAgent(d, id, patch);
       if (t === 'agent_finished') { const a = touchAgent(d, id)!; a.live = emptyLive(); }
+      if ((t === 'agent_started' || t === 'agent_finished') && d.agents[id]?.parent_agent_id) {
+        const ag = d.agents[id];
+        const phase = t === 'agent_started' ? 'started' : 'finished';
+        const key = `ag:${phase === 'started' ? 's' : 'f'}:${id}`;
+        if (!d.timeline.some((x) => x.key === key)) {
+          d.timeline.push({
+            k: 'agent_event',
+            key,
+            phase,
+            agentId: id,
+            name: agentName(ag),
+            role: ag.role,
+            iconKey: typeof ag.icon_key === 'number' && Number.isFinite(ag.icon_key) ? ag.icon_key : null,
+            status: str(ag.ui_status ?? ag.status),
+            ts,
+            agent_id: id
+          });
+        }
+      }
+      return;
+    }
+    case 'reasoning_summary': {
+      if (ev.has_reasoning === false) return;
+      const summary = str(ev.reasoning_summary ?? ev.summary ?? ev.text).trim();
+      if (!summary) return;
+      const n = num(ev.n);
+      const seconds = num(ev.seconds);
+      const a = touchAgent(d, agent);
+      const lead = isLead(d, agent);
+      if (n !== undefined && a) {
+        const idx = a.items.findLastIndex((it) => it.k === 'step' && it.n === n);
+        if (idx >= 0) {
+          const prev = a.items[idx] as Extract<Item, { k: 'step' }>;
+          a.items = a.items.map((x, j) => (j === idx ? { ...prev, reasoningSummary: summary, has_reasoning: true, hasReasoning: true, seconds: seconds ?? prev.seconds } : x));
+          if (lead) {
+            const tIdx = d.timeline.findLastIndex((it) => it.k === 'step' && it.agent_id === (agent ?? '') && it.n === n);
+            if (tIdx >= 0) {
+              const tPrev = d.timeline[tIdx] as Extract<Item, { k: 'step' }>;
+              d.timeline[tIdx] = { ...tPrev, reasoningSummary: summary, has_reasoning: true, hasReasoning: true, seconds: seconds ?? tPrev.seconds };
+            }
+          }
+          return;
+        }
+      }
+      pushItem(d, {
+        k: 'step',
+        key: `s${ev.id ?? `${agent}:${n ?? d.timeline.length}`}`,
+        agent_id: agent ?? '',
+        n,
+        text: '',
+        reasoningSummary: summary,
+        has_reasoning: true,
+        hasReasoning: true,
+        seconds,
+        ts
+      }, lead);
       return;
     }
     case 'step': {
       const a = touchAgent(d, agent);
+      const n = num(ev.n);
       const text = stripThink(str(ev.text ?? ev.content));
       const reasoning = str(ev.reasoning) || (a && !a.live.gap ? a.live.reasoning : '');
       const has = !!ev.has_reasoning || !!reasoning;
+      const reasoningSummary = has && typeof ev.reasoning_summary === 'string' && ev.reasoning_summary.trim() ? ev.reasoning_summary.trim() : undefined;
+      const seconds = num(ev.seconds);
       const partial = !!reasoning && !ev.reasoning && num(ev.reasoning_units) !== reasoning.length;
       if (a) { a.live = emptyLive(); a.stepTs = ts ?? a.stepTs; }
+      const lead = isLead(d, agent);
+      // If an earlier reasoning_summary event placed a placeholder step for this exact (agent, n), update it in-place chronologically.
+      if (n !== undefined && a) {
+        const idx = a.items.findLastIndex((it) => it.k === 'step' && it.n === n && !it.text.trim() && !!it.reasoningSummary);
+        if (idx >= 0) {
+          const prev = a.items[idx] as Extract<Item, { k: 'step' }>;
+          const tps = num(ev.tokens_per_s), tps_source = typeof ev.tps_source === 'string' ? ev.tps_source : undefined;
+          const merged: Extract<Item, { k: 'step' }> = {
+            ...prev,
+            text,
+            reasoning: reasoning || prev.reasoning,
+            reasoningSummary: reasoningSummary ?? prev.reasoningSummary,
+            has_reasoning: has || prev.has_reasoning,
+            hasReasoning: has || prev.hasReasoning,
+            seconds: seconds ?? prev.seconds,
+            partial: partial || undefined,
+            final: !!ev.final,
+            ts: ts ?? prev.ts,
+            ...(tps !== undefined && tps > 0 ? { tps, tps_source } : {})
+          };
+          a.items = a.items.map((x, j) => (j === idx ? merged : x));
+          if (lead) {
+            const tIdx = d.timeline.findLastIndex((it) => it.k === 'step' && it.key === prev.key);
+            if (tIdx >= 0) d.timeline[tIdx] = merged;
+          }
+          return;
+        }
+      }
       if (!text.trim() && !has) return;   // a step that only called tools, without a thought: its calls say it all
       const tps = num(ev.tokens_per_s), tps_source = typeof ev.tps_source === 'string' ? ev.tps_source : undefined;
-      pushItem(d, { k: 'step', key: `s${ev.id ?? `${agent}:${ev.n}`}`, agent_id: agent ?? '', n: num(ev.n), text, reasoning: reasoning || undefined, has_reasoning: has, partial: partial || undefined, final: !!ev.final, ts,
-        ...(tps !== undefined && tps > 0 ? { tps, tps_source } : {}) }, isLead(d, agent));
+      pushItem(d, {
+        k: 'step',
+        key: `s${ev.id ?? `${agent}:${n}`}`,
+        agent_id: agent ?? '',
+        n,
+        text,
+        reasoning: reasoning || undefined,
+        reasoningSummary,
+        has_reasoning: has,
+        hasReasoning: has,
+        seconds,
+        partial: partial || undefined,
+        final: !!ev.final,
+        ts,
+        ...(tps !== undefined && tps > 0 ? { tps, tps_source } : {})
+      }, lead);
       return;
     }
     case 'tool_call': {
@@ -387,13 +525,28 @@ function durable(d: RunFold, ev: WorkEvent) {
       const id = str(s.source_id ?? s.id);
       if (!id || d.sources.some((x) => x.id === id)) return;
       const n = num(s.n) ?? d.sources.length + 1;
-      d.sources.push({ id, n, run_id: s.run_id ?? d.run.id, agent_id: s.agent_id ?? agent, url: str(s.url), final_url: s.final_url, title: s.title, site: s.site, kind: s.kind,
-        retrieved_at: num(s.retrieved_at) ?? ts, status_code: s.status_code ?? null, content_sha256: s.content_sha256, snippet: s.snippet, meta: s.meta });
+      d.sources.push({
+        id, n, run_id: s.run_id ?? d.run.id, agent_id: s.agent_id ?? agent, url: str(s.url), final_url: s.final_url,
+        title: s.title, site: s.site, domain: s.domain, query: s.query, tool_call_id: s.tool_call_id, favicon_url: s.favicon_url,
+        kind: s.kind, retrieved_at: num(s.retrieved_at) ?? ts, status_code: s.status_code ?? null, content_sha256: s.content_sha256,
+        snippet: s.snippet, meta: s.meta
+      });
       return;
     }
-    case 'artifact_added': {
-      addArtifact(d, ev.artifact ?? ev, ts ?? 0);
+    case 'artifact_added':
+    case 'artifact_created':
+    case 'artifact_updated': {
+      const res = addArtifact(d, ev.artifact ?? ev, ts ?? 0);
       d.wsRev += 1;
+      if (res) {
+        const key = `art:${res.artifact.id}`;
+        const idx = d.timeline.findIndex((x) => x.key === key);
+        if (idx >= 0) {
+          d.timeline[idx] = { k: 'artifact', key, artifact: res.artifact, ts: ts ?? res.artifact.created_at, agent_id: res.artifact.agent_id ?? agent ?? undefined };
+        } else if (t !== 'artifact_updated' || res.added) {
+          d.timeline.push({ k: 'artifact', key, artifact: res.artifact, ts: ts ?? res.artifact.created_at, agent_id: res.artifact.agent_id ?? agent ?? undefined });
+        }
+      }
       return;
     }
     case 'workspace_changed': {
@@ -493,10 +646,11 @@ export function roleLabel(role: string, plural = false): string {
 }
 
 /** The one name an agent has everywhere: the agent the person talks to is the orchestrator, any other is its task. */
-export function agentName(a: { parent_agent_id?: string | null; title?: string | null; role: string } | null | undefined): string {
+export function agentName(a: { parent_agent_id?: string | null; title?: string | null; name?: string | null; role: string } | null | undefined): string {
   if (!a || !a.parent_agent_id) return 'Orchestrator';
   // a name the model wrote with a bullet in front ('· Research X') shows without it; the saved name is unchanged
-  return topic(plainWords((a.title ?? '').replace(/^[\s·•\u00b7]+/, ''))) || roleLabel(a.role);
+  const raw = (a.name || a.title || '').replace(/^[\s·•\u00b7]+/, '');
+  return topic(plainWords(raw)) || roleLabel(a.role);
 }
 /** A title without a label that only numbers its agent ("Wave 1 research A: ..."). The server names new agents without one
  *  (journal.py agent_title); this is for the agents and events saved before it did. */

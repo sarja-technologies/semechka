@@ -175,17 +175,24 @@ def _prefs(s, run_or_conv) -> tuple[dict, list | None, WorkProfile | None, WorkP
     prof = s.get(WorkProfile, run_or_conv.profile_id)
     proj = s.get(WorkProject, run_or_conv.project_id) if run_or_conv.project_id else None
     conv = run_or_conv if isinstance(run_or_conv, WorkConversation) else s.get(WorkConversation, run_or_conv.conversation_id)
-    # 0.22.1: the person chooses ONE model, the orchestrator (conversation, else project, else profile). The orchestrator
-    # chooses every other model itself (spawn_agent model=..., list_models); no per-role choices and no model pool.
     prefs: dict = {}
+    pool: list[str] | None = None
     for src in ((prof.model_prefs if prof else None), (proj.model_prefs if proj else None), (conv.model_overrides if conv else None)):
-        v = (src or {}).get("orchestrator")
-        if v not in (None, ""):
-            prefs["orchestrator"] = v
-    return prefs, None, prof, proj, conv
+        if not isinstance(src, dict):
+            continue
+        for k in ("orchestrator", "subagent", "research", "coding", "review", "max_models_per_run"):
+            v = src.get(k)
+            if v not in (None, ""):
+                prefs[k] = v
+        raw_pool = src.get("pool")
+        if isinstance(raw_pool, list):
+            clean = [str(x) for x in raw_pool if isinstance(x, str) and x]
+            if clean:
+                pool = clean
+    return prefs, pool, prof, proj, conv
 
 
-EFFORTS = ("low", "medium", "high")
+EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")
 REASONING = ("on", "off", *EFFORTS)
 
 
@@ -194,9 +201,16 @@ def fit_reasoning(choice: str, levels: list[str]) -> str | None:
     The web client's fitReasoning says the same."""
     if choice in levels:
         return choice
-    if "low" in levels:                       # effort levels only: it always reasons, so "off" is its least
-        return "low" if choice == "off" else None
-    return "on" if "on" in levels and choice in EFFORTS else None
+    eff_in_levels = [e for e in EFFORTS if e in levels]
+    if choice == "off":                       # effort levels only: it always reasons, so "off" is its least
+        return eff_in_levels[0] if eff_in_levels else None
+    if choice in EFFORTS:
+        if "on" in levels:
+            return "on"
+        if eff_in_levels:
+            idx = EFFORTS.index(choice)
+            return min(eff_in_levels, key=lambda e: (abs(EFFORTS.index(e) - idx), EFFORTS.index(e)))
+    return None
 
 
 def reasoning_for(s, run: WkRun, info: ModelInfo | None) -> str | None:
@@ -284,20 +298,21 @@ def choose_model(st, s, principal, role: str, run_or_conv, *, requested: str | N
             raise WorkError("bad_model", "That is a context size of a model, and it is not loaded. Only the person chooses to load "
                                          "one. Give the helper another model, or leave the model out.", 422)
         return info
+    pref_role = ROLE_PREF.get(role, "subagent")
+    has_role_pref = bool(prefs.get(pref_role) or prefs.get("subagent"))
+    if role != "lead" and pref_role not in prefs and prefs.get("subagent"):
+        prefs[pref_role] = prefs["subagent"]
     if isinstance(run_or_conv, WkRun):
-        # Single-primary-model default: unless a specific helper model was requested or excluded by fallback, reuse the
-        # active orchestrator model so Work never requires multiple models and avoids unnecessary cold loads.
-        if role != "lead":
-            lead = lead_of(s, run_or_conv.id)
-            if lead is not None and lead.model_id and lead.model_id not in exclude:
-                lead_info = mc.get_model(st, s, principal, lead.model_id)
-                if lead_info is not None and _ok_model(lead_info, pool) is None and lead_info.state != "unavailable":
-                    if lead_info.real_id not in exclude:
-                        return lead_info
         prefs["in_run"] = sorted({m for (m,) in s.execute(select(WkAgent.model_id).where(WkAgent.run_id == run_or_conv.id)).all() if m})
     prefs.setdefault("org_id", run_or_conv.org_id)
-    info = mc.choose(st, s, principal, ROLE_PREF.get(role, "subagent"), prefs=prefs, pool=pool, need=frozenset(),
-                     prefer_loaded=True, exclude=frozenset(exclude))
+    extra_exclude = set(exclude)
+    info = None
+    for _ in range(8):
+        info = mc.choose(st, s, principal, pref_role, prefs=prefs, pool=pool, need=frozenset(),
+                         prefer_loaded=True, exclude=frozenset(extra_exclude))
+        if info is None or role == "lead" or has_role_pref or not _loads_context(s, run_or_conv, info):
+            break
+        extra_exclude.add(info.id)
     if _ok_model(info, pool):
         raise WorkError("no_model", "No work-ready model is available to you for this work. An administrator can enable one "
                                     "(it needs tool calling and enough context).", 409)
@@ -1657,7 +1672,9 @@ def run_view(st, s, run: WkRun) -> dict:
     # the run's saved artifacts ride with its snapshot, so the panel can list them without replaying the run's events
     saved = [{**x, "agent_id": aid, "run_id": rid} for rid, aid, x in artifact_records(s, run=run)]
     return {**run_out(run), "plan": plan_of(st, s, run), "tasks": [task_out(st, t, run.org_id) for t in tasks],
-            "agents": [agent_out(a) for a in agents], "pending_approvals": pending, "approvals": approvals,
+            "agents": [agent_out(a) for a in agents],
+            "running_agents": running_agents(st, s, run) if run.status not in RUN_TERMINAL else [],
+            "pending_approvals": pending, "approvals": approvals,
             "answer_speed": answer_speed(st, s, run) if run.result_enc else None,
             "artifact_count": len(saved), "artifacts": saved}
 

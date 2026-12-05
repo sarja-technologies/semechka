@@ -41,6 +41,7 @@ from .sarness_media import SarnessMediaMixin, clean_error
 PRELOAD_OFF = ("Loading a chat model ahead of time is turned off for this engine: it switches its one chat model even "
                "while another client's reply is being written, and offers no way to reserve it. A chat model loads "
                "when someone first uses it.")
+EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")
 
 
 def endpoint_id(ref: str) -> str | None:
@@ -157,6 +158,8 @@ def llm_meta(a: dict, cm: dict, im: dict, repo: str | None) -> dict:
         "runtime": cm.get("runtime"),
         "source_repo": repo,
         "reasoning": True if "reasoning" in kinds else None,
+        "effort_levels": ([str(x).strip().lower() for x in (icaps.get("effort_levels") or imeta.get("effort_levels") or [])
+                           if str(x).strip().lower() in EFFORTS] or None),
         "multi_token_prediction": True if (imeta.get("mtp") or imeta.get("nextn_layers")) else None,
     })
 
@@ -401,8 +404,17 @@ class SarnessAdapter(SarnessMediaMixin, Adapter):
                    "frequency_penalty", "max_tokens", "seed", "ctx")  # ctx: context window the engine loads the model with
         body = {"model_ref": model, "messages": messages,
                 "params": {k: params[k] for k in allowed if params.get(k) is not None}}
-        if isinstance(params.get("thinking"), bool):
-            body["params"]["thinking"] = params["thinking"]  # reasoning on/off; the engine ignores it for models without it
+        effort = str(params.get("reasoning_effort") or "").strip().lower()
+        if effort not in EFFORTS:
+            effort = ""
+        thinking = params.get("thinking") if isinstance(params.get("thinking"), bool) else None
+        if thinking is False:
+            body["params"]["thinking"] = False  # reasoning on/off; the engine ignores it for models without it
+        elif effort:
+            body["params"]["thinking"] = True if thinking is None else thinking
+            body["params"]["reasoning_effort"] = effort
+        elif thinking is not None:
+            body["params"]["thinking"] = thinking  # reasoning on/off; the engine ignores it for models without it
         finish = usage = timings = trinodal = None
         keep_trinodal = is_local_endpoint(model, self.options)  # only an endpoint declared local may add run metadata
         try:

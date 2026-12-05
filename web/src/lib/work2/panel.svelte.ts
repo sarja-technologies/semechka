@@ -4,34 +4,39 @@
 import { app } from '../session.svelte';
 import { readSaved } from './sidebar.ts';
 
-export type PrimaryTab = 'artifacts' | 'files' | 'agents';
-export type Tab = PrimaryTab | 'terminal' | 'browser' | 'sources';
+export type PrimaryTab = 'overview' | 'artifacts' | 'files' | 'agents';
+export type Tab = PrimaryTab | 'terminal' | 'browser' | 'sources' | 'inspector';
 export const PRIMARY_TABS: { id: PrimaryTab; label: string; icon: string }[] = [
-  { id: 'artifacts', label: 'Artifacts', icon: 'file' },
+  { id: 'overview', label: 'Overview', icon: 'panel' },
+  { id: 'artifacts', label: 'Outputs', icon: 'file' },
   { id: 'files', label: 'Files', icon: 'folder' },
-  { id: 'agents', label: 'Agents', icon: 'network' }
+  { id: 'agents', label: 'Subagents', icon: 'network' }
 ];
 export const VIEW_TITLE: Record<Tab, string> = {
-  artifacts: 'Artifacts',
+  overview: 'Context',
+  artifacts: 'Outputs',
   files: 'Files',
-  agents: 'Agents',
+  agents: 'Subagents',
   terminal: 'Terminal',
   browser: 'Browser',
-  sources: 'Sources'
+  sources: 'Sources',
+  inspector: 'Execution Inspector'
 };
-export const PANEL_MIN = 320, PANEL_MAX = 760, PANEL_DEFAULT = 420;
+export const PANEL_MIN = 290, PANEL_MAX = 820, PANEL_DEFAULT = 310;
 
 export const panel = $state({
   open: false,
-  /** Active view tab: defaults to one of the three primary views ('artifacts' | 'files' | 'agents') or a contextual subview. */
-  tab: 'files' as Tab | null,
-  /** Remembered primary view ('artifacts' | 'files' | 'agents') when opening contextual views like Sources or Terminal. */
-  primary: 'files' as PrimaryTab,
+  /** Active view tab: defaults to compact Overview ('Outputs | Sources | Subagents'), or splits out full view. */
+  tab: 'overview' as Tab | null,
+  /** Remembered primary view ('overview' | 'artifacts' | 'files' | 'agents') when opening contextual views. */
+  primary: 'overview' as PrimaryTab,
   /** Whether the user explicitly picked a primary tab in this conversation. */
   userPickedTab: false,
   width: PANEL_DEFAULT,
-  /** Private chain-of-thought is never rendered in the conversation (kept false permanently). */
-  thinking: false,
+  /** Expanded panel width when viewing/editing artifacts or inspecting code/terminal. */
+  wide: false,
+  /** Toggle to view provider reasoning summaries ONLY when real reasoning exists. Never fabricated. */
+  thinking: true,
   /** Subagent whose detailed execution view is open in the main column, if any. */
   agent: null as string | null,
   /** Source number highlighted in Sources. */
@@ -55,9 +60,10 @@ export function loadPanel() {
   try {
     const v = JSON.parse(localStorage.getItem(k) ?? 'null');
     const s = readSaved(v);
+    const isMobile = typeof matchMedia === 'function' && matchMedia('(max-width: 899px)').matches;
     if (s.width != null) panel.width = clampWidth(s.width);
-    if (s.open != null) panel.open = s.open;
-    if (v && typeof v === 'object' && (v.primaryTab === 'artifacts' || v.primaryTab === 'files' || v.primaryTab === 'agents')) {
+    panel.open = isMobile ? false : (s.open ?? true);
+    if (v && typeof v === 'object' && (v.primaryTab === 'overview' || v.primaryTab === 'artifacts' || v.primaryTab === 'files' || v.primaryTab === 'agents')) {
       panel.primary = v.primaryTab;
       panel.tab = v.primaryTab;
     }
@@ -78,19 +84,21 @@ export function savePanel() {
 export const clampWidth = (w: number) => Math.round(Math.max(PANEL_MIN, Math.min(PANEL_MAX, w)));
 
 export function isPrimaryTab(t: Tab | null | undefined): t is PrimaryTab {
-  return t === 'artifacts' || t === 'files' || t === 'agents';
+  return t === 'overview' || t === 'artifacts' || t === 'files' || t === 'agents';
 }
 
-/** Switch directly to one of the three primary Work sidebar views. */
+/** Switch directly to one of the primary Work right-panel views. */
 export function selectPrimaryTab(t: PrimaryTab) {
   panel.primary = t;
   panel.tab = t;
   panel.userPickedTab = true;
   panel.open = true;
   panel.deep = false;
+  panel.wide = false;
   panel.row = null;
   if (t !== 'files') panel.file = null;
   if (t !== 'artifacts') { panel.artifact = null; panel.artifactRun = null; }
+  if (t !== 'agents') panel.agent = null;
   panel.source = null;
   savePanel();
 }
@@ -116,11 +124,13 @@ export function showTab(t: Tab, sel: Partial<Pick<typeof panel, 'agent' | 'sourc
 /** Back one level: from an open file to Files tree, from an open artifact to Artifacts list, or from a contextual view to the primary tab. */
 export function backOne() {
   if (panel.tab === 'files' && panel.file) { panel.file = null; panel.deep = false; return; }
-  if (panel.tab === 'artifacts' && panel.artifact) { panel.artifact = null; panel.deep = false; return; }
+  if (panel.tab === 'artifacts' && panel.artifact) { panel.artifact = null; panel.deep = false; panel.wide = false; panel.tab = panel.primary; return; }
   panel.tab = panel.primary;
   panel.file = null;
   panel.artifact = null;
+  panel.agent = null;
   panel.deep = false;
+  panel.wide = false;
   panel.source = null;
   panel.artifactRun = null;
 }
@@ -144,5 +154,5 @@ export const askFor = (cid: string, agent: string, run: string) => void (asked =
 export function takeAsked(cid: string) { const a = asked?.cid === cid ? asked : null; asked = null; return a; }
 export function closePanel() { panel.open = false; savePanel(); }
 
-export function openAgent(run: string, agent: string | null) { panel.run = run; panel.agent = agent; }
-export function backToConversation() { panel.agent = null; panel.run = null; }
+export function openAgent(run: string, agent: string | null) { panel.open = true; panel.run = run; panel.agent = agent; panel.tab = agent ? 'agents' : panel.primary; }
+export function backToConversation() { panel.agent = null; panel.run = null; panel.tab = 'overview'; panel.wide = false; }

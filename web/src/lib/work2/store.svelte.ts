@@ -26,7 +26,11 @@ export const w2 = $state({
   sheet: false,
   /** shown in the app header next to the tabs */
   title: '',
-  open: {} as Record<string, boolean>
+  open: {} as Record<string, boolean>,
+  capabilities: null as import('./client').CapabilitiesRec | null,
+  suggestions: [] as import('./client').SuggestionRec[],
+  suggestionsError: '',
+  selectedProjectId: null as string | null
 });
 
 const uid = () => app.me?.user?.id ?? 'anon';
@@ -192,17 +196,61 @@ export function effectiveMode(p: { profile?: Mode | null; project?: Mode | null;
 
 export const CONTEXT_ORDER = ['', 'fast', 'long', 'max', 'extended-long', 'extended-max'];
 export const CONTEXT_LABEL: Record<string, string> = { '': 'Standard', fast: 'Fast', long: 'Long', max: 'Max', 'extended-long': 'Extended', 'extended-max': 'Extended max' };
-export const REASONING_LABEL: Record<string, string> = { on: 'Reasoning on', off: 'Reasoning off', low: 'Low reasoning', medium: 'Medium reasoning', high: 'High reasoning' };
+export const REASONING_LABEL: Record<string, string> = {
+  on: 'Reasoning on', off: 'Reasoning off', minimal: 'Light', low: 'Light', medium: 'Medium', high: 'High', xhigh: 'Extra High', max: 'Max'
+};
 export const REASONING_HINT: Record<string, string> = {
   default: 'What the model does on its own.', on: 'Thinks before each step.', off: 'Answers straight away. Faster.',
-  low: 'Thinks briefly. Fastest.', medium: 'A balance of speed and depth.', high: 'Thinks longest. Slowest.'
+  minimal: 'Quick light reasoning.', low: 'Thinks briefly. Fastest.', medium: 'Balanced speed and reasoning depth.',
+  high: 'Deep reasoning for hard tasks.', xhigh: 'Extra deep reasoning.', max: 'Maximum reasoning effort.'
 };
 /** The choice in this model's own terms, the way the server applies it (runs.fit_reasoning). null = the model's default. */
 export function fitReasoning(choice: string | null | undefined, levels: string[]): string | null {
   if (!choice) return null;
   if (levels.includes(choice)) return choice;
-  if (levels.includes('low')) return choice === 'off' ? 'low' : null;
-  return levels.includes('on') && ['low', 'medium', 'high'].includes(choice) ? 'on' : null;
+  if (levels.includes('low')) {
+    if (choice === 'off') return levels.includes('minimal') ? 'minimal' : 'low';
+    if (choice === 'xhigh' || choice === 'max') {
+      if (levels.includes('high') && !levels.includes('xhigh')) return 'high';
+    }
+    if (choice === 'on') return levels.includes('medium') ? 'medium' : 'low';
+    return null;
+  }
+  return levels.includes('on') && ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(choice) ? 'on' : null;
+}
+
+export async function loadCapabilities(profileId?: string | null) {
+  try {
+    w2.capabilities = await W.capabilities(profileId ?? (w2.profileId || undefined));
+  } catch { /* fallback to /me flags in UI */ }
+}
+
+export async function loadSuggestions(projectId?: string | null, profileId?: string | null) {
+  try {
+    const r = await W.suggestions(projectId ?? w2.selectedProjectId, profileId ?? (w2.profileId || undefined));
+    w2.suggestions = Array.isArray(r) ? r : (r?.suggestions ?? r?.items ?? []);
+    w2.suggestionsError = '';
+  } catch (e) {
+    w2.suggestions = [];
+    w2.suggestionsError = W.errMsg(e);
+  }
+}
+
+export async function pinWorkConversation(cid: string, pinned: boolean) {
+  const c = await W.updateConversation(cid, { pinned });
+  upsertConversation(c);
+  return c;
+}
+
+export async function renameWorkConversation(cid: string, title: string) {
+  const c = await W.updateConversation(cid, { title });
+  upsertConversation(c);
+  return c;
+}
+
+export async function removeWorkConversation(cid: string) {
+  await W.deleteConversation(cid);
+  dropConversation(cid);
 }
 /** Context sizes of one model share this key. */
 export const baseKey = (m: ModelRec) => `${m.backend_id ?? ''}:${m.base ?? m.id}`;

@@ -2,7 +2,7 @@
   // One tool call as a single line (what it did, who did it, how it ended, how long it took) that opens to the arguments,
   // the output and the file diff. Output the stream did not carry is fetched once from /tool_calls/{id}/result on opening.
   import Icon from '$lib/components/Icon.svelte';
-  import DiffView from '$lib/components/workmode/DiffView.svelte';
+  import DiffView from './DiffView.svelte';
   import Markdown from '$lib/components/Markdown.svelte';
   import { documentMarkdown, plainTitle, splitReadResult } from '$lib/mdfix';
   import StatusMark from './StatusMark.svelte';
@@ -53,7 +53,11 @@
       try { const r = await toolResult(t.id); const c = r.output ?? r.content ?? ''; full = isExec ? execOutput(c).output : c; } catch (e) { loadErr = errMsg(e); full = ''; } finally { loading = false; }
     }
   }
-  const output = $derived(t.output || full || '');
+  const output = $derived.by(() => {
+    const raw = t.output || full || '';
+    if (!raw) return '';
+    return isExec && !running ? execOutput(raw).output : raw;
+  });
   // wait_for and get_result read as their parts (title, status, body); anything else, or a running call, stays in the output box
   const waited = $derived(!running && t.tool === 'wait_for' && output ? parseWaitFor(output) : null);
   const got = $derived(!running && t.tool === 'get_result' && output ? parseGetResult(output) : null);

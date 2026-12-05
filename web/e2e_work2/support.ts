@@ -159,20 +159,64 @@ export async function startConversation(page: Page, text: string) {
   await page.waitForURL(/\/work\/c\//);
 }
 export const mobile = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true };
-/** The run's agents, from the button on its line (the panel never opens on its own). */
-export async function openAgents(page: Page) { await page.getByRole('button', { name: /^\d+ agents$/ }).first().click({ timeout: 45_000 }); }
-/** Open a view of the Work sidebar: Agents, Files and Artifacts are the three switchable tabs; Sources, Terminal and Browser are
- *  opened from the quiet row under them (and Back returns to the tab that was open). */
-export async function openTab(panel: Locator, name: string) {
-  const back = panel.getByTestId('panel-back');
-  for (let i = 0; i < 3 && (await back.count()); i++) { await back.click(); await panel.page().waitForTimeout(50); }
-  if (['Agents', 'Files', 'Artifacts'].includes(name)) {
-    await panel.getByRole('tab', { name: new RegExp(`^${name}`) }).click();
-    await expect(panel.getByRole('tab', { name: new RegExp(`^${name}`), selected: true })).toBeVisible();
+/** The run's agents, opening Subagents view in the right panel (or Overview when none open). */
+export async function openAgents(page: Page) {
+  const batchBtn = page.getByTestId('subagent-batch').locator('button').first();
+  if (await batchBtn.count()) {
+    await batchBtn.click({ timeout: 30_000 });
     return;
   }
-  await panel.locator(`[data-panel-ctx="${name.toLowerCase()}"]`).click();
-  await expect(panel.getByTestId('panel-back')).toBeVisible();
+  const panel = page.getByTestId('right-panel');
+  if (!(await panel.isVisible())) await page.getByTestId('panel-toggle').click();
+}
+/** Open a view of the floating contextual Work right panel (Overview by default, or contextual views via Back -> strip). */
+export async function openTab(panel: Locator, name: string) {
+  const back = panel.getByTestId('panel-back').or(panel.getByTestId('back-to-conversation')).first();
+  for (let i = 0; i < 3 && (await back.count()); i++) { await back.click(); await panel.page().waitForTimeout(50); }
+  const low = name.toLowerCase();
+  if (low === 'overview') return;
+  if (low === 'artifacts' || low === 'outputs') {
+    const showAll = panel.getByRole('button', { name: /Show all .*outputs/i });
+    if (await showAll.count()) { await showAll.click(); return; }
+    const firstArt = panel.locator('[data-row^="artifact:"]').first();
+    if (await firstArt.count()) { await firstArt.click(); return; }
+    await panel.locator('[data-panel-ctx="files"]').click().catch(() => undefined);
+    return;
+  }
+  if (low === 'agents' || low === 'subagents') {
+    const allAgents = panel.getByRole('button', { name: 'All', exact: true });
+    if (await allAgents.count()) {
+      await allAgents.click();
+      await expect(panel.getByTestId('panel-back')).toBeVisible();
+      return;
+    }
+    const firstAg = panel.locator('[data-agent]').first();
+    if (await firstAg.count()) await firstAg.click();
+    return;
+  }
+  if (low === 'files') {
+    const fBtn = panel.locator('[data-panel-tab="files"]');
+    if (await fBtn.count()) {
+      await fBtn.click();
+      await expect(panel.getByTestId('panel-back')).toBeVisible();
+      return;
+    }
+  }
+  if (low === 'sources') {
+    const webBtn = panel.getByRole('button', { name: /^Web search/ });
+    if (await webBtn.count()) {
+      const viewAll = panel.getByRole('button', { name: /View all \d+ sources/i });
+      if (!(await viewAll.count())) await webBtn.click();
+      await panel.getByRole('button', { name: /View all \d+ sources/i }).click();
+      await expect(panel.getByTestId('panel-back')).toBeVisible();
+      return;
+    }
+  }
+  const ctxBtn = panel.locator(`[data-panel-ctx="${low}"]`);
+  if (await ctxBtn.count()) {
+    await ctxBtn.click();
+    await expect(panel.getByTestId('panel-back')).toBeVisible();
+  }
 }
 /** The document itself never scrolls, sideways or down: the app fills the screen and only its panes scroll. */
 export async function noOverflow(page: Page) {

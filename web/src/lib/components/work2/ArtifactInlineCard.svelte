@@ -14,6 +14,7 @@
   const pathHint = $derived(a.workspace_path ?? a.title ?? '');
   const isImage = $derived(a.kind === 'image' || mime.startsWith('image/'));
   const isVideo = $derived(a.kind === 'video' || mime.startsWith('video/') || /\.(mp4|webm|mov)$/i.test(pathHint));
+  const isAudio = $derived(a.kind === 'audio' || mime.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|flac)$/i.test(pathHint));
   const icon = $derived(
     a.kind === 'chart' ? 'usage'
       : a.kind === 'presentation' ? 'presentation'
@@ -32,6 +33,11 @@
     <div class="media video">
       <!-- svelte-ignore a11y_media_has_caption -->
       <video controls preload="metadata" src={artifactPreviewUrl(a.id)}></video>
+    </div>
+  {:else if isAudio}
+    <div class="media audio">
+      <!-- svelte-ignore a11y_media_has_caption -->
+      <audio controls preload="metadata" src={artifactPreviewUrl(a.id)}></audio>
     </div>
   {/if}
   <div class="bar">
@@ -73,7 +79,9 @@
     overflow: hidden;
     cursor: pointer;
   }
-  .media.video { cursor: default; }
+  .media.video, .media.audio { cursor: default; }
+  .media.audio { padding: 10px 12px; }
+  .media audio { width: 100%; }
   .media img, .media video { display: block; max-width: 100%; max-height: 280px; object-fit: contain; }
   .bar { display: flex; align-items: center; gap: 8px; padding: 8px 10px; min-width: 0; }
   .open {

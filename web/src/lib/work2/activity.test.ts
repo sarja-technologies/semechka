@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { apply, emptyRun, stripThink } from './fold.ts';
-import { groupTools, liveRunHeadline, runActivityGroups } from './activity.ts';
+import { combineActivityGroups, dedupeSources, groupTools, liveRunHeadline, publicFaviconUrl, runActivityGroups } from './activity.ts';
 
 test('stripThink removes closed, orphan and unclosed thought blocks cleanly', () => {
   assert.equal(stripThink('<think>private plan</think>Visible answer'), 'Visible answer');
@@ -46,4 +46,67 @@ test('liveRunHeadline reflects active operations and stopping modes rather than 
   f = apply(f, [{ id: 5, type: 'run_status', status: 'cancelled' }]);
   assert.equal(liveRunHeadline(f, '6 s'), 'Stopped after 6 s');
   assert.equal(runActivityGroups(f).length, 1);
+});
+
+test('combineActivityGroups merges adjacent completed execution groups while preserving all tool IDs and sources', () => {
+  const sources = [
+    { id: 's1', n: 1, url: 'https://www.ushmm.org/stalingrad', title: 'Stalingrad — USHMM', tool_call_id: 'w1', snippet: 'Historical overview' },
+    { id: 's2', n: 2, url: 'https://academic.oup.com/history', title: 'Oxford Academic', tool_call_id: 'w1' }
+  ];
+  const groups = groupTools([
+    { id: 'c1', agent_id: 'L', tool: 'run_command', title: '$ echo 1', args: { command: 'echo 1' }, status: 'succeeded', output: '1' },
+    { id: 'c2', agent_id: 'L', tool: 'run_command', title: '$ echo 2', args: { command: 'echo 2' }, status: 'succeeded', output: '2' },
+    { id: 'c3', agent_id: 'L', tool: 'run_command', title: '$ echo 3', args: { command: 'echo 3' }, status: 'succeeded', output: '3' },
+    { id: 'w1', agent_id: 'L', tool: 'search_web', title: 'Search', args: { q: 'Battle of Stalingrad' }, status: 'succeeded', output: '' }
+  ], sources);
+  const combined = combineActivityGroups(groups);
+  assert.equal(combined.length, 1);
+  assert.equal(combined[0].label, 'Ran 3 commands and searched the web');
+  assert.deepEqual(combined[0].tools.map((t) => t.id), ['c1', 'c2', 'c3', 'w1']);
+  assert.deepEqual(combined[0].sources.map((s) => s.domain), ['ushmm.org', 'academic.oup.com']);
+
+  const sixFiles = combineActivityGroups(groupTools(
+    ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts', 'f.ts'].map((p, i) => ({
+      id: `r${i}`, agent_id: 'L', tool: 'read_file', title: `Read ${p}`, args: { path: `src/${p}` }, status: 'succeeded', output: ''
+    }))
+  ));
+  assert.equal(sixFiles[0].label, 'Inspected 6 project files');
+
+  const twoArtifacts = combineActivityGroups(groupTools([
+    { id: 'd1', agent_id: 'L', tool: 'create_document', title: 'Brief', args: { title: 'Brief.docx' }, status: 'succeeded', output: '' },
+    { id: 'd2', agent_id: 'L', tool: 'publish_artifact', title: 'Chart', args: { title: 'Chart.html' }, status: 'succeeded', output: '' }
+  ]));
+  assert.equal(twoArtifacts[0].label, 'Created 2 artifacts');
+
+  // Running group never combines with completed predecessor
+  const splitRunning = combineActivityGroups(groupTools([
+    { id: 'c4', agent_id: 'L', tool: 'run_command', title: '$ ls', args: { command: 'echo ok' }, status: 'succeeded', output: '' },
+    { id: 'w2', agent_id: 'L', tool: 'web_search', title: 'Search', args: { q: 'live query' }, status: 'running', output: '' }
+  ]));
+  assert.equal(splitRunning.length, 2);
+  assert.equal(splitRunning[1].label, 'Researching live query');
+});
+
+test('dedupeSources and research groups collect deduplicated favicon metadata and guard private hosts', () => {
+  const deduped = dedupeSources([
+    { id: '1', url: 'https://www.iwm.org.uk/', title: '', snippet: 'Imperial War Museums' },
+    { id: '2', n: 1, url: 'https://iwm.org.uk', title: 'Battle of Stalingrad | IWM' },
+    { id: '3', n: 2, url: 'https://academic.oup.com/article', title: 'Oxford Study', query: 'stalingrad' },
+    { id: '4', url: 'http://localhost:8080/internal', title: 'Local' }
+  ]);
+  assert.equal(deduped.length, 3);
+  assert.equal(deduped[0].domain, 'iwm.org.uk');
+  assert.equal(deduped[0].n, 1);
+  assert.equal(deduped[0].title, 'Battle of Stalingrad | IWM');
+  assert.equal(deduped[0].snippet, 'Imperial War Museums');
+  assert.equal(deduped[0].favicon_url, '/api/work/v2/favicon?domain=iwm.org.uk');
+  assert.equal(deduped[2].favicon_url, null);
+  assert.equal(publicFaviconUrl('http://192.168.1.10/admin'), null);
+  assert.equal(publicFaviconUrl('http://svc.local/api'), null);
+
+  const groups = groupTools([
+    { id: 'rd1', agent_id: 'L', tool: 'read_docs', title: 'Read', args: { url: 'https://academic.oup.com/article' }, status: 'succeeded', output: '' }
+  ], deduped);
+  assert.equal(groups[0].sources.length, 1);
+  assert.equal(groups[0].sources[0].domain, 'academic.oup.com');
 });

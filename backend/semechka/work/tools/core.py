@@ -425,7 +425,8 @@ async def _publish_artifact(ctx: ToolCtx, args: dict) -> ToolResult:
             return old.id, old.title, old.kind, False
         row = prof_mod.save_artifact(ctx.st, s, org_id=run.org_id, owner_user_id=run.user_id, profile_id=run.profile_id,
                                      project_id=run.project_id, run_id=run.id, conversation_id=run.conversation_id, title=title,
-                                     kind=kind, mime=mime, data=data, workspace_path=path or None)
+                                     kind=kind, mime=mime, data=data, workspace_path=path or None,
+                                     agent_id=ctx.agent_id, tool_call_id=ctx.tool_call_id)
         return row.id, row.title, row.kind, True
     aid, t, k, new = await _fenced(ctx, tx)
     return ToolResult(content=f"Published the artifact \"{t}\" (id {aid}, {len(data)} bytes). The person sees it in the "
@@ -462,7 +463,8 @@ async def _save_generated_deliverable(ctx: ToolCtx, *, title: str, kind: str, mi
                                       data: bytes) -> ToolResult:
     rel = _safe_filename(title, ext, path_arg)
     saved_ws = None
-    if ctx.exec is not None and ctx.workspace_id:
+    caps = set(getattr(ctx.exec, "capabilities", None) or set()) if ctx.exec is not None else set()
+    if ctx.exec is not None and ctx.workspace_id and "persistent" in caps:
         await _refuse_other_agents_file(ctx, rel, "write")
         await ctx.exec.ensure_workspace(ctx.workspace_id)
         await ctx.exec.write_file(ctx.workspace_id, rel, data)
@@ -475,13 +477,28 @@ async def _save_generated_deliverable(ctx: ToolCtx, *, title: str, kind: str, mi
         old = s.execute(select(WorkArtifact2).where(WorkArtifact2.run_id == run.id, WorkArtifact2.sha256 == digest,
                                                     WorkArtifact2.title == title)).scalars().first()
         if old is not None:
-            return old.id, old.title, old.kind
+            return old.id, old.title, old.kind, old.created_at, False
         row = prof_mod.save_artifact(ctx.st, s, org_id=run.org_id, owner_user_id=run.user_id, profile_id=run.profile_id,
                                      project_id=run.project_id, run_id=run.id, conversation_id=run.conversation_id,
-                                     title=title, kind=kind, mime=mime, data=data, workspace_path=saved_ws)
-        return row.id, row.title, row.kind
+                                     title=title, kind=kind, mime=mime, data=data, workspace_path=saved_ws,
+                                     agent_id=ctx.agent_id, tool_call_id=ctx.tool_call_id)
+        return row.id, row.title, row.kind, row.created_at, True
 
-    aid, t, k = await _fenced(ctx, tx)
+    aid, t, k, created_at, is_new = await _fenced(ctx, tx)
+    if is_new and callable(getattr(ctx, "emit", None)):
+        ctx.emit("artifact_added", {
+            "id": aid,
+            "artifact_id": aid,
+            "title": t,
+            "kind": k,
+            "mime": mime,
+            "size": len(data),
+            "workspace_path": saved_ws,
+            "agent_id": ctx.agent_id,
+            "tool_call_id": ctx.tool_call_id,
+            "version_n": 1,
+            "created_at": created_at,
+        })
     where = f" (saved to /work/{saved_ws} and Artifacts)" if saved_ws else " (published to Artifacts)"
     return ToolResult(content=f"Generated {t}{where} (artifact {aid}, {len(data)} bytes).",
                       summary=f"Created {t} ({ext.lstrip('.')})",
@@ -690,6 +707,9 @@ async def _spawn_agent(ctx: ToolCtx, args: dict) -> ToolResult:
                                  budget=args.get("budget") if isinstance(args.get("budget"), dict) else None,
                                  mode=args.get("mode") or None, key=args.get("key") or None,
                                  depends_on=args.get("depends_on") or None)
+        if child is not None:
+            runs._ev(ctx.st, s, run, "agent_status", {"agent": runs.agent_out(child)},
+                     agent_id=child.id, task_id=task.id)
         return task.key, task.id, (child.id if child else None), (child.model_id if child else None), task.status
     key, tid, aid, model, status = await _fenced(ctx, tx)
     _kick(ctx)

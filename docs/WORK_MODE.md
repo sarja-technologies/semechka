@@ -1,4 +1,11 @@
-# Work Mode: isolated, persistent agent sessions (design and contract)
+# Work Mode: isolated, persistent agent sessions (v1 historical reference)
+
+> **Historical reference (Work v1, 0.6.0–0.7.0).** This document describes the original single-container Work Mode (`/api/work/*`, `work_svc.py`, `work_sessions` / `work_events`).
+>
+> **Current Work Architecture (0.24.0 / Work v2):** Semechka Work has been rebuilt around the durable multi-agent orchestrator (`backend/semechka/work/`, `/api/work/v2/*`), `wp_*` / `wk_*` tables, typed SSE streaming, unified SPA navigation, artifact versioning, and Spotlight search. See:
+> - [Work 0.24.0 Overhaul Reference](work2/WORK_OVERHAUL_024.md) — current backend/frontend contracts, APIs, and components
+> - [Work v2 Implementation Plan](work2/PLAN.md) — Phase One overhaul design and infrastructure layout
+> - [Architecture](ARCHITECTURE.md) — system-wide overview including Work v2 and `search_svc`
 
 Status: implemented (0.7.0: backend core 0.6.0, engine tools, delegation and skills, web UI, reconciled). Branch `feature/work-mode-integration`. Written 2026-11-04.
 

@@ -155,16 +155,27 @@ export class ConvView {
 
   /** Send a message. Without a running run it starts one; while one runs, `kind` says how it reaches the lead. `files` are
    *  uploaded first (they become attachments of this message). Returns false when nothing was sent. */
-  async send(text: string, kind: Delivery = 'message', files: { file: File; to: 'conversation' | 'knowledge' }[] = []): Promise<boolean> {
+  async send(
+    text: string,
+    kind: Delivery = 'message',
+    files: { file?: File; to: 'conversation' | 'knowledge' | 'artifact'; libraryAsset?: { id: string; name?: string; title?: string }; title?: string }[] = []
+  ): Promise<boolean> {
     const cid = this.cid;
-    const bodyText = text.trim() || (files.length ? `Attached: ${files.map((f) => f.file.name).join(', ')}` : '');
+    const names = files.map((f) => f.file?.name || f.title || f.libraryAsset?.title || f.libraryAsset?.name || 'attachment');
+    const bodyText = text.trim() || (files.length ? `Attached: ${names.join(', ')}` : '');
     if (!cid || !bodyText) return false;
     const p: Pending = { client_msg_id: cmid(), text: bodyText, kind: this.busy ? kind : 'message', state: 'sending', files: files.length };
     this.pending = [...this.pending, p];
     this.actionError = '';
     try {
       const attachments = [];
-      for (const f of files) attachments.push(await this.attach(f.file, f.to));
+      for (const f of files) {
+        if (f.libraryAsset) {
+          attachments.push({ source_id: f.libraryAsset.id, title: f.libraryAsset.title || f.libraryAsset.name || 'Library item' });
+        } else if (f.file) {
+          attachments.push(await this.attach(f.file, f.to === 'artifact' ? 'conversation' : f.to));
+        }
+      }
       const r = await W.sendMessage(cid, { text: p.text, kind: p.kind, client_msg_id: p.client_msg_id, ...(attachments.length ? { attachments } : {}) });
       const m = await W.messages(cid).catch(() => null);
       if (cid !== this.cid) return true;
@@ -189,8 +200,20 @@ export class ConvView {
       return { source_id: k.id, title: k.title || file.name };
     }
     const path = `uploads/${file.name}`;
-    await W.wsUpload(c.project_id ? { project: c.project_id } : { conversation: c.id }, path, file);
-    return { workspace_path: path, title: file.name };
+    try {
+      await W.wsUpload(c.project_id ? { project: c.project_id } : { conversation: c.id }, path, file);
+      return { workspace_path: path, title: file.name };
+    } catch (e) {
+      // Fallback for non-persistent execution hosts (e.g. sandbox only): store as conversation artifact/knowledge source
+      if (e instanceof ApiError && (e.status === 503 || e.code === 'exec_unavailable' || e.code === 'refused')) {
+        const fd = new FormData();
+        fd.append('file', file, file.name);
+        fd.append('title', file.name);
+        const a = await W.uploadArtifact(c.id, fd);
+        return { artifact_id: a.id, title: a.title || file.name };
+      }
+      throw e;
+    }
   }
 
   private async act(fn: () => Promise<unknown>) {
@@ -202,7 +225,7 @@ export class ConvView {
   resume() { const r = this.current; return r ? this.act(() => W.resumeRun(r)) : Promise.resolve(false); }
   approvePlan(rid: string) { return this.act(() => W.approvePlan(rid)); }
   revisePlan(rid: string, tasks: unknown[]) { return this.act(() => W.revisePlan(rid, tasks)); }
-  cancelAgent(aid: string) { return this.act(() => W.cancelAgent(aid)); }
+  cancelAgent(aid: string, mode?: CancelMode) { return this.act(() => W.cancelAgent(aid, mode)); }
   /** A decision someone else (another tab) already made answers 409: the stream says how it ended, so that is not an error. */
   async decide(tcid: string, d: 'approve' | 'deny', note?: string) {
     this.actionError = '';

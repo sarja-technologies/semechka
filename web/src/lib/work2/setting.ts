@@ -29,7 +29,9 @@ export function reasoningChipText(value: string | null, def: string | null, leve
 }
 
 /** The short word for a reasoning level in the reasoning chip ("Reasoning: High"). */
-export const REASONING_WORD: Record<string, string> = { on: 'On', off: 'Off', low: 'Low', medium: 'Medium', high: 'High' };
+export const REASONING_WORD: Record<string, string> = {
+  on: 'On', off: 'Off', minimal: 'Light', low: 'Light', medium: 'Medium', high: 'High', xhigh: 'Extra High', max: 'Max'
+};
 
 /** The chip for a model that has no reasoning choice at all. */
 export const REASONING_UNSUPPORTED = 'Reasoning: not supported';

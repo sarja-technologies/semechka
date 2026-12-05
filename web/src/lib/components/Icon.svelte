@@ -37,7 +37,14 @@
     spreadsheet: 'M4 4h16v16H4zM4 9h16M4 14h16M10 4v16M15 4v16',
     presentation: 'M3 4h18v12H3zM8 20l4-4 4 4M12 16v4M7 9h10M7 12h6',
     archive: 'M4 4h16v4H4zM5 8h14v12H5zM10 12h4',
-    pdf: 'M6 3h9l4 4v14H6zM14 3v5h5M9 14h6M9 17h4'
+    pdf: 'M6 3h9l4 4v14H6zM14 3v5h5M9 14h6M9 17h4',
+    // ---- work2:overhaul (0.24.0) ---- effort, mic, plugins, versions, execution inspector
+    bolt: 'M13 2L4 14h7l-1 8 9-12h-7z',
+    mic: 'M12 3a3 3 0 00-3 3v5a3 3 0 006 0V6a3 3 0 00-3-3zM5 11a7 7 0 0014 0M12 18v4M8 22h8',
+    micoff: 'M3 3l18 18M9 9v2a3 3 0 005.1 2.1M15 9V6a3 3 0 00-5.4-1.8M5 11a7 7 0 0011.2 5.6M19 11a7 7 0 01-.7 3M12 18v4M8 22h8',
+    plugin: 'M9 3v4M15 3v4M7 7h10v4a5 5 0 01-5 5 5 5 0 01-5-5zM12 16v5',
+    versions: 'M12 2l9 4.5-9 4.5-9-4.5zM3 12l9 4.5 9-4.5M3 17l9 4.5 9-4.5',
+    inspector: 'M4 5h16v14H4zM9 5v14M13 9h4M13 13h4'
   };
 </script>
 <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden={label ? undefined : 'true'} role={label ? 'img' : undefined} aria-label={label || undefined}><path d={P[name] ?? P.info} /></svg>

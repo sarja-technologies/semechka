@@ -4,14 +4,16 @@
 
 <script lang="ts">
   // Work composer matching ChatGPT's execution controls:
-  // - Idle: primary Send arrow.
-  // - Active execution: primary Send arrow is replaced by a square Stop button:
-  //   * Left-click -> Normal Stop (interrupts generation & active ops, preserves work, returns control immediately).
-  //   * Right-click OR adjacent Stop options button (accessible alternative) -> Context menu with Normal Stop, Graceful Stop, Hard Stop.
-  // - Stopping state: clearly shows Stopping… (with optional Hard Stop escalation) while restoring immediate Send capability.
-  import { tick, untrack, type Snippet } from 'svelte';
+  // - Idle: primary Send arrow (+ optional Mic when browser SpeechRecognition is genuinely available & permitted).
+  // - Active execution: square Stop button with tri-mode Stop (Normal, Graceful, Hard).
+  // - Left '+' opens AttachCapMenu (files, library, image hint, web search depth, skills/plugins).
+  import { onDestroy, onMount, tick, untrack, type Snippet } from 'svelte';
   import Icon from '$lib/components/Icon.svelte';
-  import type { CancelMode, Delivery } from '$lib/work2/types';
+  import AttachCapMenu from './AttachCapMenu.svelte';
+  import MediaAssetPicker from '$lib/components/media/MediaAssetPicker.svelte';
+  import { contentUrl, type Asset } from '$lib/media/assets';
+  import { toast } from '$lib/toast.svelte';
+  import type { CancelMode, Delivery, ResearchPrefs } from '$lib/work2/types';
   import { bytes } from '$lib/work2/format';
 
   type Staged = { file: File; to: 'conversation' | 'knowledge' };
@@ -25,9 +27,12 @@
     placeholder = '',
     knowledgeLabel = 'knowledge',
     draftKey = '',
+    researchPrefs = null,
+    placement = 'auto',
     controls,
     onsend,
-    onstop
+    onstop,
+    onresearch
   }: {
     busy?: boolean;
     cancelling?: boolean;
@@ -38,17 +43,37 @@
     placeholder?: string;
     knowledgeLabel?: string;
     draftKey?: string;
+    researchPrefs?: ResearchPrefs | null;
+    placement?: 'auto' | 'up' | 'down';
     controls?: Snippet;
     onsend: (text: string, kind: Delivery, files: Staged[]) => Promise<boolean>;
     onstop?: (mode: CancelMode) => void;
+    onresearch?: (prefs: ResearchPrefs) => void;
   } = $props();
 
-  let text = $state(''), files = $state<Staged[]>([]), kind = $state<Delivery>('message'), sending = $state(false);
-  let ta: HTMLTextAreaElement | undefined = $state(), picker: HTMLInputElement | undefined = $state();
-  let menu = $state<'attach' | 'kind' | 'stop' | null>(null), pickTo: Staged['to'] = 'conversation';
+  let text = $state('');
+  let files = $state<Staged[]>([]);
+  let kind = $state<Delivery>('message');
+  let sending = $state(false);
+  let ta: HTMLTextAreaElement | undefined = $state();
+  let picker: HTMLInputElement | undefined = $state();
+  let plusBtn: HTMLButtonElement | undefined = $state();
+  let menu = $state<'attach' | 'kind' | 'stop' | null>(null);
+  let attachDir = $state<'up' | 'down'>('up');
+  let pickTo: Staged['to'] = 'conversation';
+
+  // Capabilities state
+  let libOpen = $state(false);
+  let libFetching = $state(false);
+  let imageHint = $state(false);
+  let localResearch = $state<ResearchPrefs>({});
+
+  const activeResearchDepth = $derived(researchPrefs?.depth ?? localResearch.depth ?? null);
+  const activeAcademic = $derived(researchPrefs?.academic ?? localResearch.academic ?? false);
 
   export function focus() { ta?.focus(); }
   export function setText(t: string) { text = t; saveDraft(t); tick().then(grow); ta?.focus(); }
+  export function openFiles(to: Staged['to'] = 'conversation') { choose(to); }
 
   function saveDraft(val: string) {
     if (!draftKey) return;
@@ -72,6 +97,77 @@
     });
   });
 
+  // Honest SpeechRecognition check (only shown when genuinely supported and not denied)
+  let hasSpeech = $state(false);
+  let voicePermitted = $state(true);
+  let listening = $state(false);
+  let rec: any = null;
+  let permStatus: PermissionStatus | null = null;
+
+  onMount(() => {
+    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    hasSpeech = typeof SR === 'function';
+    if (hasSpeech && navigator.permissions?.query) {
+      navigator.permissions.query({ name: 'microphone' as PermissionName }).then((st) => {
+        permStatus = st;
+        voicePermitted = st.state !== 'denied';
+        st.onchange = () => { voicePermitted = st.state !== 'denied'; };
+      }).catch(() => { /* permissions query unsupported for microphone */ });
+    }
+  });
+
+  onDestroy(() => {
+    try { rec?.stop(); } catch { /* ignore */ }
+    rec = null;
+    if (permStatus) permStatus.onchange = null;
+  });
+
+  const showMic = $derived(hasSpeech && voicePermitted && !disabled);
+
+  function toggleMic() {
+    if (!showMic) return;
+    if (listening && rec) {
+      try { rec.stop(); } catch { /* ignore */ }
+      listening = false;
+      return;
+    }
+    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (typeof SR !== 'function') return;
+    try {
+      const r = new SR();
+      r.continuous = true;
+      r.interimResults = false;
+      r.onresult = (ev: any) => {
+        let added = '';
+        for (let i = ev.resultIndex; i < ev.results.length; i++) {
+          if (ev.results[i].isFinal) {
+            added += ev.results[i][0]?.transcript ?? '';
+          }
+        }
+        const chunk = added.trim();
+        if (chunk) {
+          text = text.trimEnd() ? `${text.trimEnd()} ${chunk}` : chunk;
+          saveDraft(text);
+          void tick().then(grow);
+        }
+      };
+      r.onerror = (ev: any) => {
+        listening = false;
+        if (ev?.error === 'not-allowed' || ev?.error === 'service-not-allowed') {
+          voicePermitted = false;
+          toast('Microphone permission was denied.', 'bad');
+        }
+      };
+      r.onend = () => { listening = false; };
+      rec = r;
+      listening = true;
+      r.start();
+    } catch {
+      listening = false;
+      toast('Could not start voice dictation.', 'bad');
+    }
+  }
+
   const KIND: Record<Delivery, [string, string]> = {
     message: ['Next step', 'Read as soon as the current step ends.'],
     queue: ['Queue', 'Starts a new run when this one ends.'],
@@ -79,7 +175,7 @@
     redirect: ['Redirect', 'Stops the current steps and makes a new plan from your message.']
   };
   const KIND_ICON: Record<Delivery, string> = { message: 'arrowup', queue: 'list', interrupt: 'stop', redirect: 'branch' };
-  const canSend = $derived((!!text.trim() || files.length > 0) && !disabled && !sending);
+  const canSend = $derived((!!text.trim() || files.length > 0) && !disabled && !sending && !libFetching);
 
   function focusFirst(node: HTMLElement) { node.querySelector<HTMLElement>('[role="menuitem"], [role="menuitemradio"]')?.focus(); }
   function menuKey(e: KeyboardEvent) {
@@ -92,12 +188,25 @@
 
   async function send() {
     if (!canSend) return;
+    if (listening && rec) {
+      try { rec.stop(); } catch { /* ignore */ }
+      listening = false;
+    }
     sending = true;
-    const t = text, f = files, k = busy ? kind : 'message';
-    text = ''; files = []; saveDraft(''); await tick(); grow();
-    const ok = await onsend(t, k, f);
+    const rawText = text;
+    let outText = rawText;
+    if (imageHint) {
+      const trimmed = outText.trim();
+      if (trimmed && !/\b(generate|create|draw|render|make)\b.*\bimage\b/i.test(trimmed)) {
+        outText = `Create an image: ${trimmed}`;
+      }
+    }
+    const f = files;
+    const k = busy ? kind : 'message';
+    text = ''; files = []; imageHint = false; saveDraft(''); await tick(); grow();
+    const ok = await onsend(outText, k, f);
     sending = false;
-    if (!ok) { text = t; files = f; saveDraft(t); await tick(); grow(); }
+    if (!ok) { text = rawText; files = f; saveDraft(rawText); await tick(); grow(); }
     else kind = 'message';
     ta?.focus();
   }
@@ -125,7 +234,74 @@
   }
   function onInput() { saveDraft(text); grow(); }
   function grow() { if (!ta) return; ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight, 280)}px`; }
+
+  function toggleAttachMenu() {
+    if (menu === 'attach') { menu = null; return; }
+    if (placement === 'down' || placement === 'up') {
+      attachDir = placement;
+    } else if (plusBtn && typeof window !== 'undefined') {
+      const rect = plusBtn.getBoundingClientRect();
+      const below = window.innerHeight - rect.bottom;
+      attachDir = below >= 280 || below > rect.top ? 'down' : 'up';
+    }
+    menu = 'attach';
+  }
+
   function choose(to: Staged['to']) { pickTo = to; menu = null; picker?.click(); }
+
+  async function addLibraryAssets(assets: Asset[]) {
+    if (!assets.length) return;
+    libFetching = true;
+    try {
+      const loaded: Staged[] = [];
+      for (const a of assets) {
+        const res = await fetch(contentUrl(a), { credentials: 'same-origin' });
+        if (!res.ok) throw new Error(`Could not load ${a.name || a.id}`);
+        const blob = await res.blob();
+        const ext = a.mime?.split('/')[1]?.split(';')[0] || (a.kind === 'video' ? 'mp4' : a.kind === 'audio' ? 'mp3' : 'png');
+        const fname = a.name || `${a.kind}-${a.id}.${ext}`;
+        loaded.push({ file: new File([blob], fname, { type: a.mime || blob.type }), to: 'conversation' });
+      }
+      files = [...files, ...loaded];
+      ta?.focus();
+    } catch {
+      toast('Could not attach selected library item.', 'bad');
+    } finally {
+      libFetching = false;
+    }
+  }
+
+  function handleToggleImage() {
+    imageHint = !imageHint;
+    menu = null;
+    if (imageHint && !text.trim()) {
+      text = 'Create an image of ';
+      saveDraft(text);
+      void tick().then(grow);
+    }
+    ta?.focus();
+  }
+
+  function handleSetResearch(depth: 'quick' | 'standard' | 'deep' | null, academic: boolean) {
+    const next: ResearchPrefs = {
+      ...(researchPrefs ?? localResearch),
+      depth: depth ?? undefined,
+      academic: academic || undefined
+    };
+    if (!depth) delete next.depth;
+    if (!academic) delete next.academic;
+    localResearch = next;
+    onresearch?.(next);
+  }
+
+  function handleSelectSkill(skillName: string) {
+    menu = null;
+    const tag = `Use skill "${skillName}": `;
+    text = text.trim() ? `${text.trimEnd()}\n${tag}` : tag;
+    saveDraft(text);
+    void tick().then(() => { grow(); ta?.focus(); });
+  }
+
   function wheel(e: WheelEvent) {
     if ((e.target as Element | null)?.closest?.('[role="dialog"]')) return;
     const el = e.currentTarget as HTMLElement;
@@ -133,6 +309,7 @@
     e.preventDefault();
     el.scrollLeft += e.deltaY;
   }
+
   function picked(e: Event) {
     const inp = e.currentTarget as HTMLInputElement;
     files = [...files, ...[...(inp.files ?? [])].map((file) => ({ file, to: pickTo }))];
@@ -149,7 +326,10 @@
     e.preventDefault();
     files = [...files, ...[...e.dataTransfer.files].map((file) => ({ file, to: 'conversation' as const }))];
   }
-  function outside(e: MouseEvent) { if (menu && !(e.target as HTMLElement).closest('.wc-pop, .wc-trig')) menu = null; }
+  function outside(e: MouseEvent) {
+    const t = e.target as HTMLElement | null;
+    if (menu && t && t.isConnected && !t.closest('.wc-pop, .wc-trig, [data-testid="attach-cap-menu"]')) menu = null;
+  }
 
   const stoppingLabel = $derived(
     cancelMode === 'graceful' ? 'Stopping gracefully…'
@@ -162,8 +342,22 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="wc" ondragover={(e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); }} ondrop={onDrop}>
   <div class="box" class:off={disabled}>
-    {#if files.length}
-      <ul class="tray" aria-label="Files to send">
+    {#if files.length || imageHint || activeResearchDepth || activeAcademic}
+      <ul class="tray" aria-label="Attached files and tools">
+        {#if imageHint}
+          <li class="fc tool-chip">
+            <Icon name="image" size={13} />
+            <span>Create image</span>
+            <button type="button" class="x" aria-label="Remove Create image" onclick={() => (imageHint = false)}><Icon name="x" size={12} /></button>
+          </li>
+        {/if}
+        {#if activeResearchDepth || activeAcademic}
+          <li class="fc tool-chip">
+            <Icon name="globe" size={13} />
+            <span>Web search: {activeResearchDepth ?? 'standard'}{activeAcademic ? ' · Academic' : ''}</span>
+            <button type="button" class="x" aria-label="Reset web search preference" onclick={() => handleSetResearch(null, false)}><Icon name="x" size={12} /></button>
+          </li>
+        {/if}
         {#each files as s, i (i)}
           <li class="fc"><Icon name="file" size={14} /><span class="fn" title={s.file.name}>{s.file.name}</span><span class="tiny muted">{bytes(s.file.size)}, {s.to === 'knowledge' ? knowledgeLabel : 'this conversation'}</span>
             <button type="button" class="x" aria-label={`Remove ${s.file.name}`} onclick={() => (files = files.filter((_, j) => j !== i))}><Icon name="x" size={13} /></button></li>
@@ -172,14 +366,37 @@
     {/if}
     <label class="sr-only" for="wk-msg">Message</label>
     <textarea id="wk-msg" bind:this={ta} bind:value={text} rows="1" oninput={onInput} onkeydown={key} onpaste={onPaste} {disabled}
-      placeholder={disabled ? why : placeholder || (busy ? 'Send a follow-up or steer the active run' : 'Describe the work')}></textarea>
+      placeholder={disabled ? why : placeholder || (busy ? 'Send a follow-up or steer the active run' : 'Work with Semechka')}></textarea>
     <div class="bar">
       <span class="pop-wrap">
-        <button type="button" class="round wc-trig" aria-label="Add files" aria-haspopup="menu" aria-expanded={menu === 'attach'} disabled={disabled} onclick={() => (menu = menu === 'attach' ? null : 'attach')} title="Add files"><Icon name="plus" size={18} /></button>
+        <button
+          type="button"
+          class="round plus-btn wc-trig"
+          bind:this={plusBtn}
+          aria-label="Add files and tools"
+          aria-haspopup="menu"
+          aria-expanded={menu === 'attach'}
+          disabled={disabled}
+          onclick={toggleAttachMenu}
+          title="Add files and tools"
+          data-testid="composer-plus"
+        >
+          <Icon name="plus" size={18} />
+        </button>
         {#if menu === 'attach'}
-          <div class="wc-pop up" role="menu" tabindex="-1" use:focusFirst onkeydown={menuKey}>
-            <button role="menuitem" onclick={() => choose('conversation')}><Icon name="attach" size={15} /><span>Attach to this conversation<small>Uploaded to the workspace as a source file</small></span></button>
-            <button role="menuitem" onclick={() => choose('knowledge')}><Icon name="knowledge" size={15} /><span>Add to {knowledgeLabel}<small>Indexed and searchable across conversations</small></span></button>
+          <div class="wc-pop {attachDir}" tabindex="-1">
+            <AttachCapMenu
+              {knowledgeLabel}
+              researchDepth={activeResearchDepth}
+              academic={activeAcademic}
+              {imageHint}
+              onAttachFiles={choose}
+              onOpenLibrary={() => { menu = null; libOpen = true; }}
+              onToggleImage={handleToggleImage}
+              onSetResearch={handleSetResearch}
+              onSelectSkill={handleSelectSkill}
+              onClose={() => { menu = null; plusBtn?.focus(); }}
+            />
           </div>
         {/if}
       </span>
@@ -194,6 +411,21 @@
               <button type="button" class="force-btn" onclick={() => triggerStop('hard')} title="Immediately terminate all agents and processes">Hard stop</button>
             {/if}
           </span>
+        {/if}
+
+        {#if showMic}
+          <button
+            type="button"
+            class="round mic-btn"
+            class:listening
+            aria-pressed={listening}
+            aria-label={listening ? 'Stop voice dictation' : 'Start voice dictation'}
+            title={listening ? 'Listening… click to stop' : 'Voice dictation'}
+            onclick={toggleMic}
+            data-testid="composer-mic"
+          >
+            <Icon name={listening ? 'micoff' : 'mic'} size={17} />
+          </button>
         {/if}
 
         {#if busy}
@@ -270,20 +502,26 @@
   </div>
 </div>
 
+<MediaAssetPicker bind:open={libOpen} accept="studio" title="Add from Library" onpick={addLibraryAssets} />
+
 <style>
-  .wc { width: 100%; container: wc / inline-size; }
-  .box { position: relative; background: var(--composer-bg); border: 1px solid var(--border); border-radius: var(--radius-composer); box-shadow: var(--shadow-sm); padding: 10px 10px 8px 14px; display: grid; gap: 6px; transition: border-color var(--fast) var(--ease); }
+  .wc { width: 100%; container: wc / inline-size; position: relative; z-index: 2; }
+  .box { position: relative; background: var(--composer-bg); border: 1px solid var(--border); border-radius: 22px; box-shadow: var(--shadow-sm); padding: 12px 12px 10px 16px; display: grid; gap: 8px; transition: border-color var(--fast) var(--ease); }
   .box:focus-within { border-color: var(--border-strong); box-shadow: var(--shadow-sm), 0 0 0 1px var(--border-strong); }
   .box.off { opacity: 0.7; }
   textarea { all: unset; box-sizing: border-box; width: 100%; min-height: 24px; max-height: 280px; overflow-y: auto; font: inherit; font-size: 15px; line-height: 1.5; color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; padding: 2px 0; }
   textarea::placeholder { color: var(--fg-muted); }
   .bar { display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; min-width: 0; margin-left: -4px; }
-  .ctl { position: relative; flex: 1 1 0; display: flex; align-items: center; gap: 4px; min-width: 0; overscroll-behavior: contain; }
-  .acts { display: flex; align-items: center; gap: 6px; margin-left: auto; flex: none; }
+  .ctl { position: relative; flex: 1 1 0; display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; overscroll-behavior: contain; }
+  .acts { display: flex; align-items: center; gap: 6px; flex: none; }
   .round { all: unset; box-sizing: border-box; flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; cursor: pointer; color: var(--fg-2); border: 1px solid var(--border); background: var(--composer-bg); }
   .round:hover:not(:disabled) { background: var(--hover); color: var(--fg); }
   .round:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .round:disabled { opacity: 0.45; cursor: not-allowed; }
+  .plus-btn { border-color: transparent; background: transparent; color: var(--fg-2); }
+  .plus-btn:hover:not(:disabled) { background: var(--hover); color: var(--fg); }
+  .mic-btn { border-color: transparent; background: transparent; color: var(--fg-2); }
+  .mic-btn.listening { color: var(--danger); background: var(--danger-soft); border-color: var(--danger); }
   .send { background: var(--btn-primary-bg); color: var(--btn-primary-fg); border-color: var(--btn-primary-bg); }
   .send:hover:not(:disabled) { background: color-mix(in srgb, var(--btn-primary-bg) 88%, var(--bg)); color: var(--btn-primary-fg); }
 
@@ -351,20 +589,24 @@
   .steer-send { font-weight: 500; color: var(--fg); border: 1px solid var(--border); }
 
   .pop-wrap { position: relative; display: inline-flex; }
-  .wc-pop { position: absolute; z-index: 40; left: 0; bottom: calc(100% + 6px); min-width: 270px; max-width: min(350px, 88vw); padding: 4px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-menu); box-shadow: var(--shadow); display: grid; gap: 1px; }
-  .wc-pop.right { left: auto; right: 0; }
-  .wc-pop button { all: unset; box-sizing: border-box; display: flex; gap: 8px; align-items: flex-start; padding: 7px 10px; border-radius: var(--radius-sm); cursor: pointer; font-size: 13.5px; color: var(--fg); }
-  .wc-pop button :global(svg) { flex: none; margin-top: 2px; color: var(--fg-muted); }
-  .wc-pop button.danger-item { color: var(--danger); }
-  .wc-pop button.danger-item :global(svg) { color: var(--danger); }
-  .wc-pop button:hover, .wc-pop button:focus-visible { background: var(--hover); outline: none; }
+  .wc-pop { position: absolute; z-index: 46; left: 0; padding: 6px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-menu); box-shadow: var(--shadow); display: grid; gap: 1px; max-height: min(70vh, 480px); overflow-y: auto; overscroll-behavior: contain; }
+  .wc-pop.up { bottom: calc(100% + 8px); }
+  .wc-pop.down { top: calc(100% + 8px); }
+  .wc-pop.right { left: auto; right: 0; min-width: 270px; max-width: min(350px, 88vw); }
+  .wc-pop :global(button[role="menuitem"]), .wc-pop :global(button[role="menuitemradio"]) { font-size: 13.5px; }
+  .wc-pop > button { all: unset; box-sizing: border-box; display: flex; gap: 8px; align-items: flex-start; padding: 7px 10px; border-radius: var(--radius-sm); cursor: pointer; font-size: 13.5px; color: var(--fg); }
+  .wc-pop > button :global(svg) { flex: none; margin-top: 2px; color: var(--fg-muted); }
+  .wc-pop > button.danger-item { color: var(--danger); }
+  .wc-pop > button.danger-item :global(svg) { color: var(--danger); }
+  .wc-pop > button:hover, .wc-pop > button:focus-visible { background: var(--hover); outline: none; }
   .wc-pop small { display: block; font-size: 12px; color: var(--fg-muted); font-weight: 400; margin-top: 1px; }
   .ck { width: 14px; flex: none; display: grid; margin-top: 2px; }
   .tray { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
   .fc { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 4px 3px 8px; border-radius: var(--radius-sm); background: var(--bg-2); font-size: 13px; }
+  .tool-chip { border: 1px solid var(--border); color: var(--fg-2); font-size: 12.5px; border-radius: 999px; padding: 2px 6px 2px 9px; }
   .fn { max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .x { all: unset; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; cursor: pointer; color: var(--fg-muted); }
+  .x { all: unset; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; cursor: pointer; color: var(--fg-muted); }
   .x:hover { background: var(--hover); color: var(--fg); } .x:focus-visible { outline: 2px solid var(--accent); }
   @media (pointer: coarse) { .round, .stop-sq { width: 40px; height: 40px; } .stop-opt { width: 28px; height: 36px; } .chipb { height: 36px; } }
-  @container wc (max-width: 560px) { .ctl { position: static; flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; padding: 3px; margin: -3px; } .ctl::-webkit-scrollbar { display: none; } .ctl::after { content: ''; flex: 0 0 3px; } .ctl > :global(*) { flex: 0 0 auto; } }
+  @container wc (max-width: 560px) { .ctl { position: static; flex-wrap: nowrap; justify-content: flex-start; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; padding: 3px; margin: -3px; } .ctl::-webkit-scrollbar { display: none; } .ctl::after { content: ''; flex: 0 0 3px; } .ctl > :global(*) { flex: 0 0 auto; } }
 </style>

@@ -135,6 +135,38 @@ def _emit(ctx: ToolCtx, kind: str, payload: dict) -> None:
         log.debug("emit %s failed", kind)
 
 
+def _remember_query(ctx: ToolCtx, urls: list[str], query: str) -> None:
+    if not query or not hasattr(ctx.st, "__dict__"):
+        return
+    reg = ctx.st.__dict__.setdefault("work2_url_queries", {})
+    if len(reg) > 2000:
+        reg.clear()
+    for u in urls:
+        if u:
+            reg[(ctx.run_id, str(u))] = query
+
+
+def _lookup_query(ctx: ToolCtx, *urls: str) -> str | None:
+    reg = ctx.st.__dict__.get("work2_url_queries") if hasattr(ctx.st, "__dict__") else None
+    if not reg:
+        return None
+    for u in urls:
+        if u and (ctx.run_id, str(u)) in reg:
+            return reg[(ctx.run_id, str(u))]
+    return None
+
+
+def _emit_source(ctx: ToolCtx, payload: dict) -> None:
+    from .. import events
+    p = events.enrich_source_payload(
+        dict(payload),
+        agent_id=ctx.agent_id,
+        tool_call_id=ctx.tool_call_id,
+        query=payload.get("query") or _lookup_query(ctx, str(payload.get("url") or "")),
+    )
+    _emit(ctx, "source_added", p)
+
+
 def _research(ctx: ToolCtx):
     if ctx.research is None:
         raise ToolFail("unavailable", "Web research is not available on this server right now.")
@@ -267,8 +299,16 @@ async def _get_page(ctx: ToolCtx, url: str, *, render: bool = False, via_robots:
 
     created = await _db(ctx, commit, write=True)
     if created:
-        _emit(ctx, "source_added", {"source_id": page["source_id"], "n": page["n"], "url": final, "title": page["title"],
-                                    "kind": page["kind"]})
+        _emit_source(ctx, {
+            "source_id": page["source_id"],
+            "n": page["n"],
+            "url": final,
+            "title": page["title"],
+            "kind": page["kind"],
+            "snippet": " ".join(text.split())[:500],
+            "query": _lookup_query(ctx, nurl, final),
+            "retrieved_at": page.get("retrieved_at"),
+        })
     return page
 
 
@@ -362,6 +402,7 @@ async def _web_search(ctx: ToolCtx, a: dict) -> ToolResult:
                       "published": str(r.get("published") or "")[:40]})
         if len(items) >= n:
             break
+    _remember_query(ctx, [it["url"] for it in items], q)
     # workhost API.md: engines_failed is [{"engine", "reason"}]; plain names are accepted too
     failed = [str((e.get("engine") or e.get("name") or "?") if isinstance(e, dict) else e)[:40] for e in res["engines_failed"]]
     lines = [f"{it['rank']}. {it['title']}\n   {it['url']}" + (f"  ({it['published']})" if it["published"] else "") +
@@ -495,7 +536,14 @@ async def _read_pdf(ctx: ToolCtx, a: dict) -> ToolResult:
 
         sid, n, created = await _db(ctx, commit, write=True)
         if created:
-            _emit(ctx, "source_added", {"source_id": sid, "n": n, "url": f"workspace://{norm}", "title": title, "kind": "pdf"})
+            _emit_source(ctx, {
+                "source_id": sid,
+                "n": n,
+                "url": f"workspace://{norm}",
+                "title": title,
+                "kind": "pdf",
+                "snippet": " ".join(text.split())[:500],
+            })
         meta = {"source_id": sid, "n": n, "sha256": sha, "title": title, "final_url": f"workspace://{norm}",
                 "retrieved_at": None, "pdf_pages": len(pages)}
     total = len(pages)
@@ -753,6 +801,7 @@ async def _academic_search(ctx: ToolCtx, a: dict) -> ToolResult:
     report = {o["provider"]: ({"ok": True, "count": len(o["records"])} if o["ok"] else
                               {"ok": False, **({"skipped": o["skipped"]} if o.get("skipped") else {"error": o.get("error")})})
               for o in outs}
+    _remember_query(ctx, [r["url"] for r in merged if r.get("url")], q)
     recorded: list[dict] = []
     if a.get("record"):
         def commit(s):
@@ -765,12 +814,20 @@ async def _academic_search(ctx: ToolCtx, a: dict) -> ToolResult:
                     content_sha256=sha256_hex(payload), snippet=r["abstract"][:500],
                     meta={"doi": r["doi"], "authors": r["authors"], "year": r["year"], "venue": r["venue"],
                           "provider": r["provider"], "query": q, "metadata_only": True}, text=_record_text(r))
-                res.append((r["id"], row.id, S.citation_number(row), created))
+                res.append((r["id"], row.id, S.citation_number(row), created, r["url"], r["title"], (r.get("abstract") or "")[:500]))
             return res
-        for rid, sid, n, created in await _db(ctx, commit, write=True):
+        for rid, sid, n, created, r_url, r_title, r_snip in await _db(ctx, commit, write=True):
             recorded.append({"id": rid, "source_id": sid, "n": n})
             if created:
-                _emit(ctx, "source_added", {"source_id": sid, "n": n, "kind": "academic"})
+                _emit_source(ctx, {
+                    "source_id": sid,
+                    "n": n,
+                    "url": r_url,
+                    "title": r_title,
+                    "kind": "academic",
+                    "snippet": r_snip,
+                    "query": q,
+                })
     nmap = {x["id"]: x["n"] for x in recorded}
     lines = []
     for i, r in enumerate(merged, start=1):
@@ -986,7 +1043,15 @@ async def _browser_text_result(ctx: ToolCtx, resp: dict, sess: _Detached, *, lea
             data.update(source_id=sid, n=n, sha256=sha)
             cite = f"Recorded as source [{n}] (sha256 {sha[:12]}). Cite it as [{n}].\n"
             if created:
-                _emit(ctx, "source_added", {"source_id": sid, "n": n, "url": url, "title": title, "kind": "browser"})
+                _emit_source(ctx, {
+                    "source_id": sid,
+                    "n": n,
+                    "url": url,
+                    "title": title,
+                    "kind": "browser",
+                    "snippet": " ".join(text.split())[:500],
+                    "query": _lookup_query(ctx, url),
+                })
         shown, more = _slice(text, 0, max_chars)
         inner += "\n\n" + shown
         if resp.get("links"):
