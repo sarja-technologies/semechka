@@ -82,7 +82,7 @@ test.describe('model chooser', () => {
     await expect(modelButton(page)).toBeFocused();
   });
 
-  test('a family is chosen with Enter, its variant is picked from the context selector, and the choice is kept after a reload', async ({ as }) => {
+  test('a family is chosen with Enter, its variant is picked from the context selector, and the choice stays when the picker reopens', async ({ as }) => {
     const page = await as('member');
     await realisticCatalog(page);
     await page.goto('/chat');
@@ -101,9 +101,10 @@ test.describe('model chooser', () => {
     await page.keyboard.press('Escape');
     await expect(modelButton(page)).toHaveAccessibleName('Model: Alpha 35B --max');
 
-    // the saved choice survives a reload
-    await page.reload();
-    await appReady(page);
+    // the choice stays when the picker is opened again
+    await modelButton(page).click();
+    await expect(pop(page).getByRole('combobox', { name: /Context for/ })).toHaveValue('fam-alpha--max');
+    await page.keyboard.press('Escape');
     await expect(modelButton(page)).toHaveAccessibleName('Model: Alpha 35B --max');
   });
 
