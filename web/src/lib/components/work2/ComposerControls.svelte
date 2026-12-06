@@ -1,11 +1,12 @@
 <script lang="ts">
   // Composer controls for Work:
   // 1. Compact Permissions pill (Ask / Auto / Skip permissions)
-  // 2. Unified Model + Effort pill opening EffortPopover (notched discrete slider + inline ModelPicker switch)
+  // 2. Unified Model + Effort pill opening EffortPopover via shared Popover primitive
   import { tick } from 'svelte';
   import ChipMenu from './ChipMenu.svelte';
   import ModeMenu from './ModeMenu.svelte';
   import EffortPopover from './EffortPopover.svelte';
+  import Popover from '$lib/components/ui/Popover.svelte';
   import Icon from '$lib/components/Icon.svelte';
   import ModelIcon from '$lib/components/chat/ModelIcon.svelte';
   import * as W from '$lib/work2/client';
@@ -86,18 +87,14 @@
   const reasoningDefault = $derived(setting?.reasoning.default ?? null);
   const ownReasoning = $derived(overrides?.reasoning ?? null);
   const inheritedReasoningLine = $derived(
-    inherited ? S.inheritedReasoningLine(inherited, (v) => REASONING_LABEL[v] ?? v) : "Model's own setting"
+    inherited ? S.inheritedReasoningLine(inherited, (v) => REASONING_LABEL[v] ?? v) : S.compactInheritLabel(null)
   );
   const inheritedModelLine = $derived(inherited ? S.inheritedModelLine(inherited, nameOf) : '');
   const unusable = $derived(setting ? S.unusableNote(setting) : '');
 
-  const effortWord = $derived.by(() => {
-    if (!levels.length || reasoningMode === 'none') return '';
-    const v = reasoning ?? reasoningDefault;
-    if (!v) return '';
-    if (reasoningMode === 'toggle') return v === 'on' ? 'Reasoning On' : 'Reasoning Off';
-    return effortLabels[v] || S.REASONING_WORD[v] || REASONING_LABEL[v] || v;
-  });
+  const effortWord = $derived(
+    S.compactEffortWord(reasoningMode, levels, reasoning ?? reasoningDefault, effortLabels, REASONING_LABEL)
+  );
 
   let saving = $state(false);
   let err = $state('');
@@ -149,53 +146,17 @@
         : 'Permissions: the setting could not be loaded. Choose one here, or reload the page.'
   );
 
-  // EffortPopover open state + smart placement (down on landing page, up when docked at bottom)
   let epOpen = $state(false);
-  let epDir = $state<'up' | 'down'>('up');
   let epBtn: HTMLButtonElement | undefined = $state();
-  let epPop: HTMLDivElement | undefined = $state();
+  let epBody: HTMLDivElement | undefined = $state();
 
   async function toggleEffort() {
     if (epOpen) { epOpen = false; return; }
-    if (placement === 'down' || placement === 'up') {
-      epDir = placement;
-    } else if (epBtn && typeof window !== 'undefined') {
-      const rect = epBtn.getBoundingClientRect();
-      const spaceBelow = window.innerHeight - rect.bottom;
-      const spaceAbove = rect.top;
-      epDir = spaceBelow >= 230 || spaceBelow > spaceAbove ? 'down' : 'up';
-    }
     epOpen = true;
     await tick();
-    epPop?.querySelector<HTMLElement>('button:not([disabled]), [tabindex="0"]')?.focus();
-  }
-
-  function closeEffort(focus = true) {
-    epOpen = false;
-    if (focus) epBtn?.focus();
-  }
-
-  function epKey(e: KeyboardEvent) {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      closeEffort(true);
-    }
-  }
-
-  function outsideEffort(e: MouseEvent) {
-    if (!epOpen) return;
-    const t = e.target as HTMLElement | null;
-    if (!t || !t.isConnected) return;
-    const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
-    if ((epPop && path.includes(epPop)) || (epBtn && path.includes(epBtn))) return;
-    if (epPop?.contains(t) || epBtn?.contains(t)) return;
-    if (t.closest('[role="dialog"]') && !t.closest('.ep-pop')) return;
-    closeEffort(false);
+    epBody?.querySelector<HTMLElement>('button:not([disabled]), [tabindex="0"]')?.focus();
   }
 </script>
-
-<svelte:window onclick={outsideEffort} />
 
 <ChipMenu
   label={modeLabel}
@@ -249,15 +210,18 @@
     <Icon name="chevdown" size={12} />
   </button>
 
-  {#if epOpen}
-    <div
-      class="ep-pop {epDir}"
-      role="dialog"
-      tabindex="-1"
-      aria-label="Model and reasoning effort"
-      bind:this={epPop}
-      onkeydown={epKey}
-    >
+  <Popover
+    bind:open={epOpen}
+    anchor={epBtn}
+    verticalAnchor={epBtn?.closest('.box') as HTMLElement | null}
+    {placement}
+    align="right"
+    width={316}
+    maxHeight={480}
+    ariaLabel="Model and reasoning effort"
+    class="ep-pop"
+  >
+    <div class="ep-body" bind:this={epBody}>
       <EffortPopover
         modelLabel={shortModelText}
         {reasoningMode}
@@ -281,7 +245,7 @@
         onModels={onmodels}
       />
     </div>
-  {/if}
+  </Popover>
 </span>
 
 <style>
@@ -311,28 +275,10 @@
   .me-eff { color: var(--fg-muted); font-size: 12.5px; flex: none; }
   .me-pill :global(svg:last-child) { color: var(--fg-muted); flex: none; }
 
-  .ep-pop {
-    position: absolute;
-    z-index: 46;
-    right: 0;
-    width: 316px;
-    max-width: calc(100vw - 24px);
-    max-height: min(72vh, 520px);
-    overflow: auto;
-    overscroll-behavior: contain;
-    padding: 12px 14px;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-menu);
-    box-shadow: var(--shadow);
-  }
-  .ep-pop.up { bottom: calc(100% + 8px); }
-  .ep-pop.down { top: calc(100% + 8px); }
+  .ep-body { padding: 12px 14px; }
 
   @media (pointer: coarse) { .me-pill { height: 36px; } }
   @container wc (max-width: 560px) {
-    .ep-wrap { position: static; }
-    .ep-pop { left: 0; right: 0; width: auto; max-width: none; }
     .me-name { max-width: 14ch; }
   }
   @container wc (max-width: 420px) {

@@ -1,6 +1,8 @@
 <script lang="ts">
-  // Minimal stroke icon set (24x24, 1.75 stroke). Product icons only; never decorative, never emoji.
-  let { name, size = 18, label = '' }: { name: string; size?: number; label?: string } = $props();
+  // Unified stroke icon set (24x24, 1.75 stroke). Product icons only; never decorative, never emoji.
+  let { name, size = 18, label = '', filled = false }:
+    { name: string; size?: number; label?: string; filled?: boolean } = $props();
+
   const P: Record<string, string> = {
     chat: 'M4 5h16v11H9l-5 4V5z', code: 'M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16', image: 'M4 5h16v14H4zM4 15l5-5 4 4 3-3 4 4M9 9.5h.01',
     video: 'M3 6h12v12H3zM15 10l6-3v10l-6-3', cube: 'M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9', audio: 'M5 10v4M9 7v10M13 4v16M17 8v8M21 11v2', knowledge: 'M5 4h11a3 3 0 013 3v13H8a3 3 0 01-3-3zM5 17a3 3 0 013-3h11',
@@ -12,7 +14,7 @@
     plus: 'M12 5v14M5 12h14', phone: 'M8 3h8a1 1 0 011 1v16a1 1 0 01-1 1H8a1 1 0 01-1-1V4a1 1 0 011-1zM10.5 18h3', trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6', edit: 'M4 20h4L19 9l-4-4L4 16zM13 7l4 4', branch: 'M6 4v10a4 4 0 004 4h4M6 4a2 2 0 100 .01M18 18a2 2 0 100 .01M6 8a4 4 0 004 4h4',
     globe: 'M3 12a9 9 0 1018 0 9 9 0 10-18 0M3 12h18M12 3c2.4 2.5 3.6 5.5 3.6 9s-1.2 6.5-3.6 9M12 3c-2.4 2.5-3.6 5.5-3.6 9s1.2 6.5 3.6 9',
     stop: 'M6 6h12v12H6z', send: 'M4 12l16-8-6 16-3-7z', search: 'M11 4a7 7 0 100 14 7 7 0 000-14zM21 21l-5-5', check: 'M5 12l5 5 9-10', x: 'M6 6l12 12M18 6L6 18',
-    chevron: 'M9 6l6 6-6 6', chevdown: 'M6 9l6 6 6-6', menu: 'M4 7h16M4 12h16M4 17h16', lock: 'M6 11h12v9H6zM8 11V8a4 4 0 018 0v3', eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 9a3 3 0 100 6 3 3 0 000-6z',
+    chevron: 'M9 6l6 6-6 6', chevdown: 'M6 9l6 6 6-6', chevup: 'M6 15l6-6 6 6', menu: 'M4 7h16M4 12h16M4 17h16', lock: 'M6 11h12v9H6zM8 11V8a4 4 0 018 0v3', eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 9a3 3 0 100 6 3 3 0 000-6z',
     copy: 'M9 9h11v11H9zM5 15V4h11', download: 'M12 4v11M7 11l5 5 5-5M5 20h14', refresh: 'M20 11a8 8 0 00-14-4M4 13a8 8 0 0014 4M4 4v4h4M20 20v-4h-4', sun: 'M12 8a4 4 0 100 8 4 4 0 000-8zM12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M5 19l1.5-1.5M17.5 6.5L19 5',
     moon: 'M20 14A8 8 0 019.5 4 8 8 0 1020 14z', server: 'M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01', key: 'M14 10a4 4 0 11-8 0 4 4 0 018 0zM12.5 13l8 8M17 17.5l2-2', log: 'M6 3h9l4 4v14H6zM9 12h7M9 16h7M9 8h3',
     palette: 'M12 3a9 9 0 100 18c1.5 0 2-1 1.5-2s0-2 1.5-2h2a3 3 0 003-3c0-6-4-11-8-11zM7.5 11h.01M10 7.5h.01M14.5 7.5h.01', nav: 'M3 12l18-9-6 18-3-8z', mail: 'M3 6h18v12H3zM3 7l9 7 9-7',
@@ -44,7 +46,61 @@
     micoff: 'M3 3l18 18M9 9v2a3 3 0 005.1 2.1M15 9V6a3 3 0 00-5.4-1.8M5 11a7 7 0 0011.2 5.6M19 11a7 7 0 01-.7 3M12 18v4M8 22h8',
     plugin: 'M9 3v4M15 3v4M7 7h10v4a5 5 0 01-5 5 5 5 0 01-5-5zM12 16v5',
     versions: 'M12 2l9 4.5-9 4.5-9-4.5zM3 12l9 4.5 9-4.5M3 17l9 4.5 9-4.5',
-    inspector: 'M4 5h16v14H4zM9 5v14M13 9h4M13 13h4'
+    inspector: 'M4 5h16v14H4zM9 5v14M13 9h4M13 13h4',
+    // ---- 0.25.0 modern iconography additions ----
+    logout: 'M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9',
+    cog: 'M12 9a3 3 0 100 6 3 3 0 000-6zM19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 01-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09a1.65 1.65 0 00-1-1.51 1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09a1.65 1.65 0 001.51-1 1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z',
+    chart: 'M3 3v18h18M7 15l4-4 3 3 5-6',
+    markdown: 'M3 6a2 2 0 012-2h14a2 2 0 012 2v12a2 2 0 01-2 2H5a2 2 0 01-2-2zM7 15V9l2.5 3L12 9v6M16.5 9v6M14.5 13l2 2 2-2',
+    html: 'M4 5h16v14H4zM4 9h16M9 13l-2 2 2 2M15 13l2 2-2 2M12.5 12.5l-1 5',
+    'globe-code': 'M12 21a9 9 0 118.4-12.3M3 12h11M12 3a14 14 0 010 18M12 3a14 14 0 000 18M16.5 14.5l-2 2 2 2M20.5 14.5l2 2-2 2',
+    report: 'M6 3h9l4 4v14H6zM14 3v5h5M9 11h2v3H9zM13 10h2v4h-2zM9 17h6',
+    filezip: 'M6 3h9l4 4v14H6zM14 3v5h5M10 7h2M10 10h2M10 13h2M10 16h2v2h-2z',
+    hardstop: 'M8 3h8l5 5v8l-5 5H8l-5-5V8zM9 9l6 6M15 9l-6 6',
+    regenerate: 'M4 12a8 8 0 0114.9-4M20 4v4h-4M20 12a8 8 0 01-14.9 4M4 20v-4h4',
+    bot: 'M12 3v3M5 8h14a2 2 0 012 2v7a2 2 0 01-2 2H5a2 2 0 01-2-2v-7a2 2 0 012-2zM9 13h.01M15 13h.01M9 16.5h6',
+    project: 'M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2zM8 13h8M8 16h5'
   };
+
+  type ExtraShape =
+    | { tag: 'path'; d: string; fill?: string; stroke?: string }
+    | { tag: 'circle'; cx: number; cy: number; r: number; fill?: string }
+    | { tag: 'rect'; x: number; y: number; width: number; height: number; rx?: number };
+
+  const MULTI: Record<string, ExtraShape[]> = {
+    bot: [{ tag: 'circle', cx: 9, cy: 13, r: 1, fill: 'currentColor' }, { tag: 'circle', cx: 15, cy: 13, r: 1, fill: 'currentColor' }]
+  };
+
+  $effect(() => {
+    const isDev = typeof import.meta !== 'undefined' && Boolean((import.meta as { env?: { DEV?: boolean } }).env?.DEV);
+    if (isDev && name && !P[name]) {
+      console.warn(`[Icon] Unknown icon name: "${name}"`);
+    }
+  });
 </script>
-<svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden={label ? undefined : 'true'} role={label ? 'img' : undefined} aria-label={label || undefined}><path d={P[name] ?? P.info} /></svg>
+<svg
+  width={size}
+  height={size}
+  viewBox="0 0 24 24"
+  fill={filled ? 'currentColor' : 'none'}
+  stroke="currentColor"
+  stroke-width="1.75"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  aria-hidden={label ? undefined : 'true'}
+  role={label ? 'img' : undefined}
+  aria-label={label || undefined}
+>
+  <path d={P[name] ?? P.info} />
+  {#if MULTI[name]}
+    {#each MULTI[name] as sh, idx (idx)}
+      {#if sh.tag === 'path'}
+        <path d={sh.d} fill={sh.fill ?? 'none'} stroke={sh.stroke ?? 'currentColor'} />
+      {:else if sh.tag === 'circle'}
+        <circle cx={sh.cx} cy={sh.cy} r={sh.r} fill={sh.fill ?? 'none'} stroke="none" />
+      {:else if sh.tag === 'rect'}
+        <rect x={sh.x} y={sh.y} width={sh.width} height={sh.height} rx={sh.rx ?? 0} />
+      {/if}
+    {/each}
+  {/if}
+</svg>

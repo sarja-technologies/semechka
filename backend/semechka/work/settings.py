@@ -9,7 +9,7 @@ from __future__ import annotations
 from ..work import deps2
 from .modelcaps import base_id
 from ..work import profiles as P
-from . import runs
+from . import gate, runs
 from .models import WorkProfile, WorkProject
 
 
@@ -80,7 +80,13 @@ def resolve(st, s, principal, profile_id: str, project_id: str | None = None, ch
     own = {k: v for k, v in (choice or {}).items() if v not in (None, "")}
     p_prefs = (proj.model_prefs if proj else None) or {}
     f_prefs = (prof.model_prefs if prof else None) or {}
-    setting_chain = [("conversation", own), ("project", p_prefs), ("profile", f_prefs)]
-    inherited_chain = [("project", p_prefs), ("profile", f_prefs)]
+    up = gate.user_work_prefs(st, s, principal)
+    acct_prefs: dict = {}
+    if up.get("default_model_work"):
+        acct_prefs["orchestrator"] = up["default_model_work"]
+    if up.get("default_reasoning"):
+        acct_prefs["reasoning"] = up["default_reasoning"]
+    setting_chain = [("conversation", own), ("project", p_prefs), ("profile", f_prefs), ("account", acct_prefs)]
+    inherited_chain = [("project", p_prefs), ("profile", f_prefs), ("account", acct_prefs)]
     return {"setting": _resolve(st, s, principal, sc.org_id, setting_chain),
             "inherited": _resolve(st, s, principal, sc.org_id, inherited_chain)}

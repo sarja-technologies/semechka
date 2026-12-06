@@ -93,8 +93,48 @@ export type Project = {
   model_prefs?: ModelPrefs | null;
   workspace_id?: string;
   status?: 'active' | 'archived';
+  pinned?: boolean;
+  pinned_at?: number | null;
   created_at?: number;
   updated_at?: number;
+  counts?: { knowledge?: number; decisions?: number; conversations?: number; chat_conversations?: number };
+};
+
+export type ProjectConvItem = {
+  id: string;
+  title: string;
+  kind: 'work' | 'chat';
+  mode: string;
+  project_id?: string | null;
+  profile_id?: string;
+  model_id?: string | null;
+  pinned?: boolean;
+  pinned_at?: number | null;
+  archived?: boolean;
+  active_run_id?: string | null;
+  running?: boolean;
+  created_at?: number;
+  updated_at?: number;
+  last_active_at?: number;
+};
+
+export type ProjectConversationsResponse = {
+  work: ProjectConvItem[];
+  chat: ProjectConvItem[];
+  items: ProjectConvItem[];
+};
+
+export type ProjectSearchHit = {
+  kind: string;
+  mode?: string;
+  id: string;
+  title: string;
+  snippet: string;
+  score: number;
+  href?: string;
+  project_id?: string;
+  conversation_id?: string;
+  artifact_id?: string;
 };
 
 export type Conversation = {

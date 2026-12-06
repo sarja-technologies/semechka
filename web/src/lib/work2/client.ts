@@ -3,7 +3,7 @@
 import { get, post, patch, del, qs, sendForm, upload, ApiError } from '../api';
 import type {
   ArtifactRec, BrowserSession, CancelMode, Conversation, DecisionRec, Delivery, FileEntry, FindingRec, KnowledgeRec, MemoryRec, Message,
-  ModelLogo, ModelRec, Profile, Project, RunRec, SendResult, SourceRec, Status
+  ModelLogo, ModelRec, Profile, Project, ProjectConversationsResponse, ProjectSearchHit, RunRec, SendResult, SourceRec, Status
 } from './types';
 
 export const BASE = '/api/work/v2';
@@ -55,8 +55,10 @@ export const projects = async (pid: string) => items<Project>(await get(`${BASE}
 export const createProject = (pid: string, b: Partial<Project> & { name: string }) => post<Project>(`${BASE}/profiles/${e(pid)}/projects`, b);
 export const project = (prj: string) => get<Project>(`${BASE}/projects/${e(prj)}`);
 export const updateProject = (prj: string, b: Partial<Project>) => patch<Project>(`${BASE}/projects/${e(prj)}`, b);
-export const deleteProject = (prj: string) => del(`${BASE}/projects/${e(prj)}`);
-export const searchProject = async (prj: string, q: string) => items<{ kind: string; id: string; title: string; snippet: string; score: number }>(await get(`${BASE}/projects/${e(prj)}/search${qs({ q })}`), 'results');
+export const deleteProject = (prj: string, purge = false) => del(`${BASE}/projects/${e(prj)}${qs({ purge: purge ? 1 : '' })}`);
+export const projectConversations = (prj: string, archived = false) =>
+  get<ProjectConversationsResponse>(`${BASE}/projects/${e(prj)}/conversations${qs({ archived: archived ? 1 : '' })}`);
+export const searchProject = async (prj: string, q: string) => items<ProjectSearchHit>(await get(`${BASE}/projects/${e(prj)}/search${qs({ q })}`), 'results');
 export const decisions = async (prj: string) => items<DecisionRec>(await get(`${BASE}/projects/${e(prj)}/decisions`), 'decisions');
 export const addDecision = (prj: string, b: { title: string; decision: string; rationale?: string }) => post<DecisionRec>(`${BASE}/projects/${e(prj)}/decisions`, b);
 export const updateDecision = (id: string, b: Partial<DecisionRec>) => patch<DecisionRec>(`${BASE}/decisions/${e(id)}`, b);
@@ -76,7 +78,7 @@ export const artifactPreviewUrl = (aid: string, interactive = false) => `${BASE}
 // ---- conversations and messages -----------------------------------------------------------------------------------------
 export const conversations = async (f: { profile_id: string; project_id?: string; standalone?: boolean }) =>
   items<Conversation>(await get(`${BASE}/conversations${qs({ profile_id: f.profile_id, project_id: f.project_id, standalone: f.standalone ? 1 : '' })}`), 'conversations');
-export const createConversation = (b: { profile_id: string; project_id?: string | null; title?: string }) => post<Conversation>(`${BASE}/conversations`, b);
+export const createConversation = (b: { profile_id: string; project_id?: string | null; title?: string; idempotency_key?: string }) => post<Conversation>(`${BASE}/conversations`, b);
 export const conversation = (cid: string) => get<Conversation>(`${BASE}/conversations/${e(cid)}`);
 export const updateConversation = (cid: string, b: Partial<Pick<Conversation, 'title' | 'permission_mode' | 'model_overrides' | 'archived' | 'pinned' | 'project_id' | 'research_prefs'>>) => patch<Conversation>(`${BASE}/conversations/${e(cid)}`, b);
 export const deleteConversation = (cid: string) => del(`${BASE}/conversations/${e(cid)}`);

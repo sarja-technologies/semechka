@@ -205,3 +205,98 @@ def validate_css(value) -> str:
     if css.count("{") != css.count("}"):
         raise SettingError("Unbalanced braces.")
     return css
+
+
+# ---- user personalisation presets & contrast safety ------------------------------------------------
+BG_PRESETS: list[dict[str, str]] = [
+    {"id": "paper-warm", "label": "Warm Paper", "kind": "texture", "light": "#F7F5F0", "dark": "#1C1B19"},
+    {"id": "slate-mist", "label": "Slate Mist", "kind": "pattern", "light": "#F3F5F7", "dark": "#181C20"},
+    {"id": "sage-linen", "label": "Sage Linen", "kind": "texture", "light": "#F2F5F2", "dark": "#171C18"},
+    {"id": "sand-grain", "label": "Sand Grain", "kind": "pattern", "light": "#F6F3EC", "dark": "#1E1B16"},
+    {"id": "technical-grid", "label": "Technical Grid", "kind": "grid", "light": "#F4F6F6", "dark": "#1A1E20"},
+    {"id": "dot-matrix", "label": "Dot Matrix", "kind": "dots", "light": "#F5F6F5", "dark": "#191B1A"},
+]
+BG_PRESET_IDS: frozenset[str] = frozenset(p["id"] for p in BG_PRESETS)
+
+ACCENT_SWATCHES: list[dict[str, str]] = [
+    {"id": "teal", "label": "Teal", "light": "#0B6E69", "dark": "#6CC3B9"},
+    {"id": "ocean", "label": "Ocean Blue", "light": "#1D568C", "dark": "#78B7F0"},
+    {"id": "forest", "label": "Forest Green", "light": "#1F6B48", "dark": "#6ED0A1"},
+    {"id": "amber", "label": "Amber", "light": "#875308", "dark": "#E6AC4E"},
+    {"id": "crimson", "label": "Crimson", "light": "#B02A2A", "dark": "#F28B86"},
+    {"id": "slate", "label": "Slate", "light": "#3C4E62", "dark": "#9AB4CE"},
+]
+
+USER_COLOR_FIELDS = ("chat_bg_color", "sidebar_bg_color", "accent_color", "user_bubble_color", "assistant_bg_color")
+_COLOR_LABELS = {
+    "chat_bg_color": "Chat background",
+    "sidebar_bg_color": "Sidebar background",
+    "accent_color": "Accent colour",
+    "user_bubble_color": "Your message colour",
+    "assistant_bg_color": "Assistant message colour",
+}
+
+
+def validate_user_personalisation_colors(
+    base_values: dict[str, str],
+    user_prefs: dict,
+    *,
+    fallback_values: dict[str, str] | None = None,
+) -> tuple[dict[str, str], list[str]]:
+    """Normalise and WCAG-verify optional user colour overrides against active theme surfaces.
+
+    Returns ``(cleaned_dict, errors_list)``.
+    """
+    norm: dict[str, str] = {}
+    errors: list[str] = []
+    for key in USER_COLOR_FIELDS:
+        raw = (user_prefs or {}).get(key)
+        if raw in (None, ""):
+            continue
+        label = _COLOR_LABELS[key]
+        if not isinstance(raw, str) or any(ch in raw for ch in (";", "{", "}", "<", ">", "\\")):
+            errors.append(f"{label}: invalid colour value.")
+            continue
+        try:
+            rgba = parse_color(raw)
+        except SettingError as e:
+            errors.append(f"{label}: {e}")
+            continue
+        if rgba[3] < 0.999:
+            errors.append(f"{label}: transparent colours are not supported.")
+            continue
+        norm[key] = to_hex(rgba)
+
+    variants = [base_values] + ([fallback_values] if fallback_values else [])
+    bad_keys: set[str] = set()
+
+    def _chk(key: str, fg: str, bg: str, min_ratio: float, desc: str) -> None:
+        ratio = contrast(fg, bg, bg)
+        if ratio + 1e-9 < min_ratio:
+            bad_keys.add(key)
+            errors.append(f"{_COLOR_LABELS[key]}: {desc} contrast is {ratio:.2f}:1, needs at least {min_ratio:.1f}:1.")
+
+    for vals in variants:
+        eff_bg = norm.get("chat_bg_color") or vals["bg"]
+        if "chat_bg_color" in norm:
+            c = norm["chat_bg_color"]
+            _chk("chat_bg_color", vals["fg"], c, 4.5, "primary text")
+            _chk("chat_bg_color", vals["fg-2"], c, 4.5, "secondary text")
+            _chk("chat_bg_color", vals["fg-muted"], c, 4.5, "muted text")
+            _chk("chat_bg_color", vals["border-strong"], c, 3.0, "control border")
+        if "sidebar_bg_color" in norm:
+            c = norm["sidebar_bg_color"]
+            _chk("sidebar_bg_color", vals["fg"], c, 4.5, "primary text")
+            _chk("sidebar_bg_color", vals["fg-muted"], c, 4.5, "muted text")
+        if "accent_color" in norm:
+            c = norm["accent_color"]
+            _chk("accent_color", c, eff_bg, 3.0, "accent on background")
+            _chk("accent_color", c, eff_bg, 4.5, "link text on background")
+            _chk("accent_color", c, vals["card-bg"], 4.5, "link text on cards")
+        if "user_bubble_color" in norm:
+            _chk("user_bubble_color", vals["fg"], norm["user_bubble_color"], 4.5, "text in your messages")
+        if "assistant_bg_color" in norm:
+            _chk("assistant_bg_color", vals["fg"], norm["assistant_bg_color"], 4.5, "text in assistant messages")
+
+    cleaned = {k: v for k, v in norm.items() if k not in bad_keys}
+    return cleaned, errors

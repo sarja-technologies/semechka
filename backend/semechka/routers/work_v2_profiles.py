@@ -8,15 +8,17 @@ from __future__ import annotations
 import asyncio
 import mimetypes
 import re
+import threading
+import time
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from starlette.datastructures import UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from .. import audit
+from .. import audit, search_svc
 from ..deps import Ctx, abegin_write, begin_write, current
 from ..work import context as wctx
 from ..work import deps2
@@ -223,11 +225,19 @@ def project_search(prj: str, q: str = "", limit: int = 12, ctx: Ctx = Depends(cu
     sc = run(P.project_scope, ctx.st, ctx.s, ctx.principal, prj)
     if not q.strip():
         return []
-    rows, res = wctx.project_search(ctx.st, ctx.s, sc, q[:500], max(1, min(limit, 30)))
-    if any(h.granted for h in res.hits):
+    pj = P._project(ctx.s, sc)
+    rows, res = P.unified_project_search(ctx.st, ctx.s, sc, pj, q[:500], max(1, min(limit, 30)))
+    if res is not None and any(h.granted for h in res.hits):
         begin_write(ctx)
         K.audit_cross_read(ctx.s, sc, res)
     return rows
+
+
+@router.get("/projects/{prj}/conversations")
+def list_project_conversations(prj: str, archived: int = 0, ctx: Ctx = Depends(current)):
+    sc = run(P.project_scope, ctx.st, ctx.s, ctx.principal, prj)
+    pj = P._project(ctx.s, sc)
+    return P.list_project_conversations(ctx.st, ctx.s, ctx.principal, pj, include_archived=bool(archived))
 
 
 # ---- memories -----------------------------------------------------------------------------------------------------------------
@@ -296,12 +306,18 @@ class ProjectPatch(BaseModel):
     permission_mode: Mode | None = None
     model_prefs: dict | None = None
     status: Literal["active", "archived"] | None = None
+    pinned: bool | None = None
+
+
+def _project_views(ctx: Ctx, rows: list[P.WorkProject]) -> list[dict]:
+    metas = P.project_meta_map(ctx.s, [p.id for p in rows])
+    return [P.project_view(ctx.st, ctx.s, p, meta=metas.get(p.id)) for p in rows]
 
 
 @router.get("/profiles/{pid}/projects")
 def list_projects(pid: str, archived: int = 0, ctx: Ctx = Depends(current)):
     sc = _scope(ctx, pid)
-    return [P.project_view(ctx.st, ctx.s, p) for p in P.list_projects(ctx.st, ctx.s, sc, include_archived=bool(archived))]
+    return _project_views(ctx, P.list_projects(ctx.st, ctx.s, sc, include_archived=bool(archived)))
 
 
 @router.post("/profiles/{pid}/projects")
@@ -309,6 +325,7 @@ def create_project(pid: str, body: ProjectIn, ctx: Ctx = Depends(current)):
     sc = _scope(ctx, pid)
     pj = run(P.create_project, ctx.st, ctx.s, sc, **body.model_dump())
     _audit(ctx, "work.project.create", pj.id, sc.org_id, profile=pid)
+    search_svc.invalidate(ctx.st, user_id=ctx.user.id)
     return P.project_view(ctx.st, ctx.s, pj)
 
 
@@ -321,9 +338,12 @@ def get_project(prj: str, ctx: Ctx = Depends(current)):
 @router.patch("/projects/{prj}")
 def patch_project(prj: str, body: ProjectPatch, ctx: Ctx = Depends(current)):
     sc = run(P.project_scope, ctx.st, ctx.s, ctx.principal, prj)
+    if body.pinned is not None and not ctx.st.settings.value_for(ctx.s, "ui.pinning", ctx.principal):
+        raise HTTPException(403, {"code": "disabled", "message": "Pinning is turned off by your administrator."})
     patch = body.model_dump(exclude_unset=True)
     pj = run(P.update_project, ctx.st, ctx.s, sc, patch)
     _audit(ctx, "work.project.update", prj, sc.org_id, fields=sorted(patch))
+    search_svc.invalidate(ctx.st, user_id=ctx.user.id)
     return P.project_view(ctx.st, ctx.s, pj)
 
 
@@ -333,9 +353,11 @@ def delete_project(prj: str, purge: int = 0, ctx: Ctx = Depends(current)):
     if purge:
         res = run(P.purge_project, ctx.st, ctx.s, sc)
         _audit(ctx, "work.project.purge", prj, sc.org_id)
+        search_svc.invalidate(ctx.st, user_id=ctx.user.id)
         return {"purged": True, "removed": res}
     pj = run(P.archive_project, ctx.st, ctx.s, sc)
     _audit(ctx, "work.project.archive", prj, sc.org_id)
+    search_svc.invalidate(ctx.st, user_id=ctx.user.id)
     return {"archived": True, "project": P.project_view(ctx.st, ctx.s, pj)}
 
 
@@ -680,6 +702,7 @@ async def create_conversation_artifact(cid: str, request: Request, ctx: Ctx = De
             data=data, workspace_path=workspace_path, user_id=ctx.user.id, note=note)
     meta = ctx.s.get(WorkArtifactMeta, a.id)
     _audit(ctx, "work.artifact.create", a.id, c.org_id, profile=c.profile_id, conversation=c.id, kind=a.kind)
+    search_svc.invalidate(ctx.st, user_id=ctx.user.id)
     return P.artifact_view(a, meta=meta)
 
 
@@ -772,14 +795,28 @@ def delete_artifact(aid: str, ctx: Ctx = Depends(current)):
     a = run(P.get_artifact, ctx.st, ctx.s, ctx.principal, aid)
     P.delete_artifact(ctx.st, ctx.s, a)
     _audit(ctx, "work.artifact.delete", aid, a.org_id, profile=a.profile_id)
+    search_svc.invalidate(ctx.st, user_id=ctx.user.id)
     return {"deleted": True}
 
 
 # ---- conversations ------------------------------------------------------------------------------------------------------------
+_WORK_CONV_IDEM_TTL_S = 120.0
+
+
+def _work_idem_cache(st) -> tuple[dict[tuple[str, str], tuple[str, float]], threading.Lock]:
+    cache = st.__dict__.get("_work2_conv_idem")
+    lock = st.__dict__.get("_work2_conv_idem_lock")
+    if cache is None or lock is None:
+        cache = st.__dict__["_work2_conv_idem"] = {}
+        lock = st.__dict__["_work2_conv_idem_lock"] = threading.Lock()
+    return cache, lock
+
+
 class ConversationIn(BaseModel):
     profile_id: str
     project_id: str | None = None
     title: str = Field(default="", max_length=200)
+    idempotency_key: str | None = Field(default=None, max_length=64)
 
 
 class ConversationPatch(BaseModel):
@@ -802,8 +839,26 @@ def list_conversations(profile_id: str | None = None, project_id: str | None = N
 
 @router.post("/conversations")
 def create_conversation(body: ConversationIn, ctx: Ctx = Depends(current)):
+    idem = (body.idempotency_key or "").strip()
+    if idem:
+        cache, lock = _work_idem_cache(ctx.st)
+        now_m = time.monotonic()
+        with lock:
+            for k in [k for k, (_cid, ts) in cache.items() if now_m - ts > _WORK_CONV_IDEM_TTL_S]:
+                cache.pop(k, None)
+            hit = cache.get((ctx.user.id, idem))
+        if hit is not None:
+            existing = ctx.s.get(P.WorkConversation, hit[0])
+            if (existing is not None and existing.owner_user_id == ctx.user.id
+                    and existing.profile_id == body.profile_id and existing.project_id == body.project_id):
+                return _conv_views(ctx, [existing])[0]
     c = run(P.create_conversation, ctx.st, ctx.s, ctx.principal, profile_id=body.profile_id, project_id=body.project_id, title=body.title)
+    if idem:
+        cache, lock = _work_idem_cache(ctx.st)
+        with lock:
+            cache[(ctx.user.id, idem)] = (c.id, time.monotonic())
     _audit(ctx, "work.conversation.create", c.id, c.org_id, profile=c.profile_id)
+    search_svc.invalidate(ctx.st, user_id=ctx.user.id)
     return P.conversation_view(ctx.st, c)
 
 
@@ -818,9 +873,10 @@ def patch_conversation(cid: str, body: ConversationPatch, ctx: Ctx = Depends(cur
     c = run(P.get_conversation, ctx.st, ctx.s, ctx.principal, cid)
     patch = body.model_dump(exclude_unset=True)
     run(P.update_conversation, ctx.st, ctx.s, c, patch)
-    if "permission_mode" in patch:
+    if "permission_mode" in patch or "project_id" in patch:
         work_runs.apply_mode(ctx.st, ctx.s, ctx.principal, c)
     _audit(ctx, "work.conversation.update", cid, c.org_id, fields=sorted(patch))
+    search_svc.invalidate(ctx.st, user_id=ctx.user.id)
     return _conv_views(ctx, [c])[0]
 
 
@@ -832,6 +888,7 @@ def delete_conversation(cid: str, ctx: Ctx = Depends(current)):
         raise WorkError("busy", "A run is still active in this conversation. Stop it first.", 409).http()
     P.delete_conversation(ctx.st, ctx.s, c)
     _audit(ctx, "work.conversation.delete", cid, c.org_id)
+    search_svc.invalidate(ctx.st, user_id=ctx.user.id)
     return {"deleted": True}
 
 

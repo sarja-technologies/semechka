@@ -22,6 +22,10 @@ Merge rules when a value is set at several scopes: **specific** = the most speci
 | `brand.theme_default` | enum | `light` | deployment, role, team | specific | `admin.branding` |  |
 | `theme.follow_system` | bool | `True` | deployment | specific | `admin.branding` |  |
 | `theme.user_choice` | bool | `True` | deployment | specific | `admin.branding` |  |
+| `theme.user_accent` | bool | `True` | deployment, role, team | false_wins | `admin.branding` |  |
+| `theme.user_background` | bool | `True` | deployment, role, team | false_wins | `admin.branding` |  |
+| `theme.user_background_image` | bool | `True` | deployment, role, team | false_wins | `admin.branding` |  |
+| `theme.user_typography` | bool | `True` | deployment, role, team | false_wins | `admin.branding` |  |
 | `theme.custom` | json | *(computed)* | deployment | specific | `admin.branding` |  |
 | `theme.draft` | json | *(computed)* | deployment | specific | `admin.branding` |  |
 | `theme.font` | enum | `system` | deployment | specific | `admin.branding` |  |
@@ -62,6 +66,7 @@ Merge rules when a value is set at several scopes: **specific** = the most speci
 | ID | Type | Default | Scopes | Merge | Edit permission | Notes |
 |---|---|---|---|---|---|---|
 | `nav.home` | enum | `chat` | deployment, role, team, user | specific | `admin.navigation` |  |
+| `nav.user_home` | bool | `True` | deployment, role, team | false_wins | `admin.navigation` |  |
 | `nav.sidebar_collapsed` | bool | `False` | deployment, role, team, user | specific | `admin.navigation` |  |
 | `nav.items` | json | `[{'id': 'chat', 'label': '', 'enabled': True}, {'id': 'code | deployment, role, team | specific | `admin.navigation` |  |
 | `nav.suggested_prompts` | list | `[]` | deployment, role, team | specific | `admin.navigation` |  |
@@ -309,6 +314,7 @@ Merge rules when a value is set at several scopes: **specific** = the most speci
 | `models.default.code` | string | `` | deployment, role, team, user | specific | `admin.models.defaults` |  |
 | `models.default.image` | string | `` | deployment, role, team, user | specific | `admin.models.defaults` |  |
 | `models.default.video` | string | `` | deployment, role, team, user | specific | `admin.models.defaults` |  |
+| `models.user_defaults` | bool | `True` | deployment, role, team | false_wins | `admin.models.defaults` |  |
 | `models.display.names` | enum | `both` | deployment, role, team | specific | `admin.models.present` |  |
 | `models.display.group_by` | enum | `groups` | deployment, role, team | specific | `admin.models.present` |  |
 | `models.display.sort` | enum | `custom` | deployment, role, team | specific | `admin.models.present` |  |
@@ -386,6 +392,8 @@ Merge rules when a value is set at several scopes: **specific** = the most speci
 |---|---|---|---|---|---|---|
 | `work2.enabled` | bool | `False` | deployment | specific | `admin.settings.edit` | Model-written code and commands run in containers on the execution host; research tools reach the public internet. |
 | `work2.max_mode` | enum | `auto` | deployment, role, team, user | min | `admin.settings.edit` |  |
+| `work2.user_defaults` | bool | `True` | deployment, role, team | false_wins | `admin.settings.edit` |  |
+| `work2.max_research_depth` | enum | `deep` | deployment, role, team | specific | `admin.settings.edit` |  |
 | `work2.exec_url` | string | `` | deployment | specific | `admin.settings.edit` |  |
 | `work2.exec_key_file` | string | `` | deployment | specific | `admin.settings.edit` |  |
 | `work2.exec_ca_file` | string | `` | deployment | specific | `admin.settings.edit` |  |

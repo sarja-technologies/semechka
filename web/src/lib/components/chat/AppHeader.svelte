@@ -9,12 +9,12 @@
   import { THEME_LABELS, PRESETS } from '$lib/theme/theme';
   import { openPalette } from '$lib/palette.svelte';
   import { experimentalAvailable, modeNav, primaryOf, secondaryNav } from '$lib/nav';
-  import { list, drop, upsert } from '$lib/chat/store.svelte';
+  import { list, drop, upsert, moveChatToProject } from '$lib/chat/store.svelte';
   import { errText } from '$lib/chat/thread.svelte';
   import { gate } from '$lib/work2/gate.svelte';
   import { panel, savePanel } from '$lib/work2/panel.svelte';
   import * as W from '$lib/work2/client';
-  import { dropConversation, pinWorkConversation, removeWorkConversation, renameWorkConversation, w2 } from '$lib/work2/store.svelte';
+  import { dropConversation, moveWorkConversation, pinWorkConversation, removeWorkConversation, renameWorkConversation, w2 } from '$lib/work2/store.svelte';
   import { plainTitle } from '$lib/mdfix';
   import Icon from '$lib/components/Icon.svelte';
   import Modal from '$lib/components/Modal.svelte';
@@ -60,6 +60,8 @@
   const activeChatRow = $derived(activeChatId ? list.items.find((c) => c.id === activeChatId) ?? null : null);
   const activeWorkRow = $derived(activeWorkId ? w2.conversations.find((c) => c.id === activeWorkId) ?? null : null);
   const convPinned = $derived(isWorkConv ? !!activeWorkRow?.pinned : isChatConv ? !!activeChatRow?.pinned : false);
+  const activeConvProjectId = $derived(isWorkConv ? (activeWorkRow?.project_id ?? null) : isChatConv ? (activeChatRow?.project_id ?? null) : null);
+  const activeProjects = $derived(gate.enabled ? w2.projects.filter((p) => p.status !== 'archived') : []);
 
   // ---- account menu (fallback when sidebar is absent/collapsed or on mobile) ----
   let open = $state(false), btn: HTMLButtonElement | undefined = $state();
@@ -91,13 +93,14 @@
   }
 
   // ---- conversation "..." actions menu ----
-  let convOpen = $state(false), convBtn: HTMLButtonElement | undefined = $state();
+  let convOpen = $state(false), moveSubOpen = $state(false), convBtn: HTMLButtonElement | undefined = $state();
   let renameOpen = $state(false), renameVal = $state(''), confirmDel = $state(false);
   async function toggleConvMenu() {
     convOpen = !convOpen;
+    moveSubOpen = false;
     if (convOpen) { await tick(); document.querySelector<HTMLElement>('.cact-menu [role="menuitem"]')?.focus(); }
   }
-  function closeConvMenu(focus = true) { convOpen = false; if (focus) convBtn?.focus(); }
+  function closeConvMenu(focus = true) { convOpen = false; moveSubOpen = false; if (focus) convBtn?.focus(); }
   function convKey(e: KeyboardEvent) {
     const items = [...document.querySelectorAll<HTMLElement>('.cact-menu [role="menuitem"]')];
     const i = items.indexOf(document.activeElement as HTMLElement);
@@ -154,6 +157,23 @@
     } catch (e) { toast(errText(e), 'bad'); }
   }
 
+  async function moveConvToProject(pid: string | null) {
+    closeConvMenu(false);
+    try {
+      if (isWorkConv && activeWorkId) {
+        await moveWorkConversation(activeWorkId, pid);
+        const target = pid ? activeProjects.find((p) => p.id === pid) : null;
+        toast(target ? `Moved to ${plainTitle(target.name)}` : 'Removed from project');
+      } else if (isChatConv && activeChatId) {
+        await moveChatToProject(activeChatId, pid);
+        const target = pid ? activeProjects.find((p) => p.id === pid) : null;
+        toast(target ? `Moved to ${plainTitle(target.name)}` : 'Removed from project');
+      }
+    } catch (e) {
+      if (!isWorkConv) toast(errText(e), 'bad');
+    }
+  }
+
   async function archiveConv() {
     closeConvMenu(false);
     try {
@@ -195,7 +215,7 @@
 
 {#snippet brand()}
   {#if show !== 'none'}
-    <a href="/" class="brand" aria-label={`${b.app_name || name}: home`} style:gap="{b.logo_gap ?? 8}px">
+    <a href="/" class="brand" aria-label={`${(show !== 'logo' || !logo) && name ? name : (b.app_name || name)}: home`} style:gap="{b.logo_gap ?? 8}px">
       {#if logo && show !== 'text'}<img src={`/api/assets/${logo}`} alt="" style:height="{b.logo_height ?? 24}px" />{/if}
       {#if show !== 'logo' || !logo}<span class="bn" style:font-size="{b.header_text_size ?? 15}px" style:font-weight={b.header_text_weight ?? '600'}>{name}</span>{/if}
     </a>
@@ -276,10 +296,30 @@
                 <button role="menuitem" onclick={togglePinConv}><Icon name="pin" size={15} /> {convPinned ? 'Unpin' : 'Pin to top'}</button>
               {/if}
               <button role="menuitem" onclick={startRename}><Icon name="edit" size={15} /> Rename</button>
+              {#if gate.enabled && (activeProjects.length > 0 || activeConvProjectId)}
+                <button role="menuitem" aria-expanded={moveSubOpen} onclick={() => (moveSubOpen = !moveSubOpen)}>
+                  <Icon name="folder" size={15} /> Move to project <span class="ck" class:rot90={moveSubOpen}><Icon name="chevron" size={13} /></span>
+                </button>
+                {#if moveSubOpen}
+                  <div class="sub-proj" role="group" aria-label="Move to project">
+                    {#each activeProjects as p (p.id)}
+                      <button role="menuitem" class="sub-it" onclick={() => moveConvToProject(p.id)}>
+                        <span class="sub-nm">{plainTitle(p.name)}</span>
+                        {#if activeConvProjectId === p.id}<span class="ck"><Icon name="check" size={13} /></span>{/if}
+                      </button>
+                    {/each}
+                    {#if activeConvProjectId}
+                      <button role="menuitem" class="sub-it" onclick={() => moveConvToProject(null)}>
+                        <span>Remove from project</span>
+                      </button>
+                    {/if}
+                  </div>
+                {/if}
+              {/if}
               {#if isChatConv && ui.composer?.export}
                 <button role="menuitem" onclick={exportChatMd}><Icon name="download" size={15} /> Export as Markdown</button>
               {/if}
-              <button role="menuitem" onclick={archiveConv}><Icon name="history" size={15} /> Archive</button>
+              <button role="menuitem" onclick={archiveConv}><Icon name="archive" size={15} /> Archive</button>
               {#if isWorkConv || ui.composer?.delete !== false}
                 <hr />
                 <button role="menuitem" class="danger" onclick={() => { closeConvMenu(false); confirmDel = true; }}><Icon name="trash" size={15} /> Delete…</button>
@@ -341,7 +381,7 @@
             <a role="menuitem" href="/account" onclick={() => closeAcct(false)}><Icon name="user" size={15} /> Account and security</a>
             {#if app.me?.admin}<a role="menuitem" href="/admin" onclick={() => closeAcct(false)}><Icon name="settings" size={15} /> Administration</a>{/if}
             {#if helpUrl}<a role="menuitem" href={helpUrl} target="_blank" rel="noopener noreferrer"><Icon name="help" size={15} /> Help and support</a>{/if}
-            <button role="menuitem" onclick={signOut}><Icon name="external" size={15} /> Sign out</button>
+            <button role="menuitem" onclick={signOut}><Icon name="logout" size={15} /> Sign out</button>
           </div>
         </div>
       {/if}
@@ -440,6 +480,10 @@
   .amenu button, .amenu a { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; padding: 0 10px; min-height: 32px; border-radius: var(--radius-sm); cursor: pointer; font-size: 14px; color: var(--fg); text-decoration: none; }
   .amenu button:hover, .amenu a:hover, .amenu button:focus-visible, .amenu a:focus-visible { background: var(--hover); outline: none; }
   .amenu .danger { color: var(--danger); }
+  .sub-proj { display: grid; padding-left: 16px; border-left: 1px solid var(--border); margin: 2px 0 4px 12px; }
+  .sub-it { min-height: 28px !important; font-size: 13px !important; }
+  .sub-nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rot90 { transform: rotate(90deg); }
   .ck { margin-left: auto; display: grid; }
   .sw { width: 14px; height: 14px; border-radius: 50%; border: 1px solid var(--border-strong); flex: none; }
   .sw[data-sw='system'] { box-shadow: inset -7px 0 0 #141617; }
@@ -452,5 +496,5 @@
     .hdr { grid-template-columns: auto 1fr auto; }
     .pill-tab { padding: 0 10px; font-size: 12.5px; }
   }
-  @media (pointer: coarse) { .amenu button, .amenu a { min-height: 44px; } .av { width: 38px; height: 38px; } }
+  @media (pointer: coarse) { .amenu button, .amenu a { min-height: 44px; } .av { width: 40px; height: 40px; } .pill-tab { min-height: 40px; } }
 </style>

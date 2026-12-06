@@ -77,17 +77,17 @@
   const headingText = $derived.by(() => {
     if (!levels.length || reasoningMode === 'none') return 'Standard';
     if (effectiveVal) return labelFor(effectiveVal);
-    return 'Model default';
+    return 'Automatic';
   });
 
   const hintText = $derived.by(() => {
     if (!levels.length || reasoningMode === 'none') {
-      return 'This model does not expose configurable reasoning effort.';
+      return 'Automatic for this model';
     }
     if (effectiveVal && REASONING_HINT[effectiveVal]) {
       return REASONING_HINT[effectiveVal];
     }
-    return "Uses the model's own default reasoning setting.";
+    return "Uses the model's default effort.";
   });
 
   const canReset = $derived(ownValue !== null && ownValue !== '');
@@ -277,7 +277,7 @@
 
     {#if inheritedFrom && ownValue !== null}
       <button type="button" class="ep-inh" disabled={saving} onclick={() => void onInheritReasoning()}>
-        Use {inheritedReasoningLine || 'inherited setting'}
+        {S.compactInheritLabel(inheritedFrom)}
       </button>
     {/if}
 

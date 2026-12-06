@@ -22,13 +22,13 @@ from sqlalchemy import delete, func, literal_column, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from ..mdtext import auto_title
-from ..models import uid
+from ..models import Conversation, Message, uid
 from ..models_tenancy import OrgMember
 from .gate import WorkError
-from .models import (WkAgent, WkEvent, WkExecSession, WkInbox, WkPlanVersion, WkRun, WkRunCache, WkSource, WkStep, WkTask,
-                     WkToolCall, WorkArtifact2, WorkArtifactMeta, WorkArtifactVersion, WorkChunk, WorkConversation,
-                     WorkConversationMeta, WorkDecision, WorkFinding, WorkMemory, WorkMessage, WorkPackLog, WorkProfile,
-                     WorkProject, WorkSource)
+from .models import (ChatConversationProject, WkAgent, WkEvent, WkExecSession, WkInbox, WkPlanVersion, WkRun, WkRunCache,
+                     WkSource, WkStep, WkTask, WkToolCall, WorkArtifact2, WorkArtifactMeta, WorkArtifactVersion, WorkChunk,
+                     WorkConversation, WorkConversationMeta, WorkDecision, WorkFinding, WorkMemory, WorkMessage, WorkPackLog,
+                     WorkProfile, WorkProject, WorkProjectMeta, WorkSource)
 from .storage import StorageError, get_storage
 
 MODES = ("ask", "auto", "full")
@@ -314,8 +314,10 @@ def _purge(st, s, profile_id: str, project_id: str | None) -> dict:
     convs = [c for (c,) in s.execute(select(WorkConversation.id).where(*where(WorkConversation))).all()]
     if project_id is None:
         conv_runs = []
+        proj_ids = [pid_ for (pid_,) in s.execute(select(WorkProject.id).where(WorkProject.profile_id == profile_id)).all()]
     else:
         conv_runs = [r for (r,) in s.execute(select(WkRun.id).where(WkRun.conversation_id.in_(convs or [""]))).all()]
+        proj_ids = [project_id]
     runs = list(dict.fromkeys(runs + conv_runs))
     agents = [a for (a,) in s.execute(select(WkAgent.id).where(WkAgent.run_id.in_(runs or [""]))).all()]
     n = Counter()
@@ -337,6 +339,11 @@ def _purge(st, s, profile_id: str, project_id: str | None) -> dict:
         s.execute(delete(WorkConversationMeta).where(WorkConversationMeta.conversation_id.in_(convs)))
         s.execute(delete(WorkMessage).where(WorkMessage.conversation_id.in_(convs)))
         n["wp_conversations"] += s.execute(delete(WorkConversation).where(WorkConversation.id.in_(convs))).rowcount or 0
+    if proj_ids:
+        s.execute(delete(WorkProjectMeta).where(WorkProjectMeta.project_id.in_(proj_ids)))
+        s.execute(delete(ChatConversationProject).where(ChatConversationProject.project_id.in_(proj_ids)))
+    if project_id is None:
+        s.execute(delete(ChatConversationProject).where(ChatConversationProject.profile_id == profile_id))
     s.flush()
     for ref in refs:
         try:
@@ -385,11 +392,19 @@ def create_project(st, s, scope: ProfileScope, *, name: str, brief: str = "", ob
     return pj
 
 
+def project_meta_map(s, project_ids: list[str]) -> dict[str, WorkProjectMeta]:
+    if not project_ids:
+        return {}
+    rows = s.execute(select(WorkProjectMeta).where(WorkProjectMeta.project_id.in_(project_ids))).scalars()
+    return {m.project_id: m for m in rows}
+
+
 def update_project(st, s, scope: ProfileScope, patch: dict) -> WorkProject:
     pj = _project(s, scope)
-    bad = set(patch) - {"name", "brief", "objectives", "instructions", "permission_mode", "model_prefs", "status"}
+    bad = set(patch) - {"name", "brief", "objectives", "instructions", "permission_mode", "model_prefs", "status", "pinned"}
     if bad:
         raise WorkError("invalid", f"Unknown field: {sorted(bad)[0]}.", 422)
+    ts = time.time()
     if "name" in patch:
         name = _text(patch["name"], "Name", 160, required=True)
         for (i,) in s.execute(select(WorkProject.id).where(WorkProject.profile_id == pj.profile_id, func.lower(WorkProject.name) == name.lower())).all():
@@ -407,7 +422,16 @@ def update_project(st, s, scope: ProfileScope, patch: dict) -> WorkProject:
         if patch["status"] not in ("active", "archived"):
             raise WorkError("invalid", "Status must be active or archived.", 422)
         pj.status = patch["status"]
-    pj.updated_at = time.time()
+    if "pinned" in patch:
+        meta = s.get(WorkProjectMeta, pj.id)
+        if meta is None:
+            meta = WorkProjectMeta(project_id=pj.id, pinned=False, updated_at=ts)
+            s.add(meta)
+        pinned = bool(patch["pinned"])
+        meta.pinned = pinned
+        meta.pinned_at = ts if pinned else None
+        meta.updated_at = ts
+    pj.updated_at = ts
     s.flush()
     return pj
 
@@ -416,18 +440,42 @@ def list_projects(st, s, scope: ProfileScope, *, include_archived: bool = False)
     q = select(WorkProject).where(WorkProject.profile_id == scope.profile_id)
     if not include_archived:
         q = q.where(WorkProject.status == "active")
-    return list(s.execute(q.order_by(WorkProject.created_at)).scalars())
+    rows = list(s.execute(q.order_by(WorkProject.created_at)).scalars())
+    if not rows:
+        return rows
+    metas = project_meta_map(s, [p.id for p in rows])
+    rows.sort(key=lambda p: (
+        not bool(metas[p.id].pinned) if p.id in metas else True,
+        -(metas[p.id].pinned_at or p.updated_at or p.created_at) if (p.id in metas and metas[p.id].pinned) else p.created_at,
+    ))
+    return rows
 
 
-def project_view(st, s, pj: WorkProject) -> dict:
+def project_view(st, s, pj: WorkProject, *, meta: WorkProjectMeta | None = None) -> dict:
     pid = pj.profile_id
+    if meta is None:
+        meta = s.get(WorkProjectMeta, pj.id)
+    pinned = bool(meta.pinned) if meta is not None else False
+    pinned_at = meta.pinned_at if (meta is not None and pinned) else None
+    now_ts = time.time()
+    chat_count = s.execute(
+        select(func.count()).select_from(ChatConversationProject)
+        .join(Conversation, Conversation.id == ChatConversationProject.conversation_id)
+        .where(
+            ChatConversationProject.project_id == pj.id,
+            Conversation.user_id == pj.owner_user_id,
+            or_(Conversation.expires_at.is_(None), Conversation.expires_at > now_ts),
+        )
+    ).scalar() or 0
     return {"id": pj.id, "profile_id": pid, "name": pj.name, "brief": dec_profile(st, pid, pj.brief_enc),
             "objectives": dec_profile(st, pid, pj.objectives_enc), "instructions": dec_profile(st, pid, pj.instructions_enc),
             "permission_mode": pj.permission_mode, "model_prefs": pj.model_prefs or {}, "workspace_id": pj.workspace_id,
-            "status": pj.status, "created_at": pj.created_at, "updated_at": pj.updated_at,
+            "status": pj.status, "pinned": pinned, "pinned_at": pinned_at,
+            "created_at": pj.created_at, "updated_at": pj.updated_at,
             "counts": {"knowledge": s.execute(select(func.count()).select_from(WorkSource).where(WorkSource.project_id == pj.id)).scalar(),
                        "decisions": s.execute(select(func.count()).select_from(WorkDecision).where(WorkDecision.project_id == pj.id)).scalar(),
-                       "conversations": s.execute(select(func.count()).select_from(WorkConversation).where(WorkConversation.project_id == pj.id)).scalar()}}
+                       "conversations": s.execute(select(func.count()).select_from(WorkConversation).where(WorkConversation.project_id == pj.id)).scalar(),
+                       "chat_conversations": chat_count}}
 
 
 def archive_project(st, s, scope: ProfileScope) -> WorkProject:
@@ -997,12 +1045,86 @@ def update_conversation(st, s, c: WorkConversation, patch: dict) -> WorkConversa
     if "model_overrides" in patch:
         c.model_overrides = _json_dict(patch["model_overrides"], "Model overrides")
     if "project_id" in patch:
-        pid_new = patch["project_id"]
-        if pid_new is not None:
-            pj = s.get(WorkProject, pid_new)
-            if pj is None or pj.profile_id != c.profile_id or pj.owner_user_id != c.owner_user_id:
-                raise _nf("Project")
-        c.project_id = pid_new
+        pid_new = patch["project_id"] or None
+        if pid_new != c.project_id:
+            active = s.execute(
+                select(WkRun.id).where(WkRun.conversation_id == c.id, WkRun.status.in_(ACTIVE_RUN)).limit(1)
+            ).first()
+            if active:
+                raise WorkError("busy", "A run is still active in this conversation. Stop it first.", 409)
+            old_profile_id = c.profile_id
+            new_profile_id = old_profile_id
+            if pid_new is not None:
+                pj = s.get(WorkProject, pid_new)
+                if pj is None or pj.owner_user_id != c.owner_user_id or pj.org_id != c.org_id or pj.status != "active":
+                    raise _nf("Project")
+                new_profile_id = pj.profile_id
+                if new_profile_id != old_profile_id:
+                    tp = s.get(WorkProfile, new_profile_id)
+                    if tp is None or tp.owner_user_id != c.owner_user_id or tp.org_id != c.org_id or tp.archived:
+                        raise _nf("Project")
+            conv_runs = [r for (r,) in s.execute(select(WkRun.id).where(WkRun.conversation_id == c.id)).all()]
+            c.project_id = pid_new
+            if pid_new is None and not c.workspace_id:
+                c.workspace_id = uid("ws_")
+            art_cond = WorkArtifact2.conversation_id == c.id
+            if conv_runs:
+                art_cond = or_(WorkArtifact2.conversation_id == c.id, WorkArtifact2.run_id.in_(conv_runs))
+                s.execute(update(WkRun).where(WkRun.conversation_id == c.id).values(project_id=pid_new))
+                s.execute(update(WkSource).where(WkSource.run_id.in_(conv_runs)).values(project_id=pid_new))
+                s.execute(update(WorkFinding).where(WorkFinding.run_id.in_(conv_runs)).values(project_id=pid_new))
+                s.execute(update(WorkPackLog).where(WorkPackLog.run_id.in_(conv_runs)).values(project_id=pid_new))
+            s.execute(update(WorkArtifact2).where(art_cond).values(project_id=pid_new))
+
+            if new_profile_id != old_profile_id:
+                c.profile_id = new_profile_id
+                if conv_runs:
+                    s.execute(update(WkRun).where(WkRun.conversation_id == c.id).values(profile_id=new_profile_id))
+                    s.execute(update(WorkPackLog).where(WorkPackLog.run_id.in_(conv_runs)).values(profile_id=new_profile_id))
+                    for fn in s.execute(
+                        select(WorkFinding).where(WorkFinding.run_id.in_(conv_runs)).execution_options(populate_existing=True)
+                    ).scalars():
+                        claim_pt = dec_profile(st, old_profile_id, fn.claim_enc)
+                        notes_pt = dec_profile(st, old_profile_id, fn.notes_enc)
+                        fn.profile_id = new_profile_id
+                        fn.claim_enc = enc_profile(st, new_profile_id, claim_pt) if fn.claim_enc else ""
+                        fn.notes_enc = enc_profile(st, new_profile_id, notes_pt) if fn.notes_enc else ""
+                    for src in s.execute(
+                        select(WkSource).where(WkSource.run_id.in_(conv_runs)).execution_options(populate_existing=True)
+                    ).scalars():
+                        snip_pt = dec_profile(st, old_profile_id, src.snippet_enc)
+                        src.profile_id = new_profile_id
+                        src.snippet_enc = enc_profile(st, new_profile_id, snip_pt) if src.snippet_enc else ""
+                    for rc in s.execute(
+                        select(WkRunCache).where(WkRunCache.run_id.in_(conv_runs)).execution_options(populate_existing=True)
+                    ).scalars():
+                        val_pt = dec_profile(st, old_profile_id, rc.value_enc)
+                        rc.value_enc = enc_profile(st, new_profile_id, val_pt) if rc.value_enc else ""
+                store = get_storage(st)
+                arts = list(s.execute(
+                    select(WorkArtifact2).where(art_cond).execution_options(populate_existing=True)
+                ).scalars())
+                art_ids = [a.id for a in arts]
+                for a in arts:
+                    if a.blob_ref:
+                        try:
+                            data = store.get(a.blob_ref)
+                            a.blob_ref = store.put(f"wp/{new_profile_id}/artifacts/{a.id}", data)
+                        except StorageError:
+                            pass
+                    a.profile_id = new_profile_id
+                if art_ids:
+                    for ver in s.execute(
+                        select(WorkArtifactVersion).where(WorkArtifactVersion.artifact_id.in_(art_ids)).execution_options(populate_existing=True)
+                    ).scalars():
+                        if ver.blob_path:
+                            try:
+                                vdata = store.get(ver.blob_path)
+                                ver.blob_path = store.put(f"wp/{new_profile_id}/artifacts/{ver.artifact_id}/v{ver.version_n}", vdata)
+                            except StorageError:
+                                pass
+                        ver.profile_id = new_profile_id
+            s.flush()
     if "archived" in patch:
         c.archived = bool(patch["archived"])
     if "pinned" in patch or "archived" in patch or "research_prefs" in patch:
@@ -1086,3 +1208,283 @@ def list_messages(st, s, conv: WorkConversation, limit: int = 200) -> list[dict]
              "run_id": m.run_id,
              "citations": m.citations or [], "attachments": m.attachments or [], "client_msg_id": m.client_msg_id,
              "created_at": m.created_at} for m in reversed(rows)]
+
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# Unified project workspace conversations & search (Chat + Work)
+# ---------------------------------------------------------------------------------------------------------------------------
+def list_project_conversations(st, s, principal, pj: WorkProject, *, include_archived: bool = False) -> dict:
+    """Return combined Work and Chat conversations belonging to `pj`, sorted pinned-first then recency."""
+    work_rows = list_conversations(st, s, principal, project_id=pj.id, include_archived=include_archived)
+    cids = [c.id for c in work_rows]
+    metas = conversation_meta_map(s, cids)
+    runs_map = active_run_map(s, cids)
+    work_items = []
+    for c in work_rows:
+        v = conversation_view(st, c, meta=metas.get(c.id), active_run_id=runs_map.get(c.id))
+        v["kind"] = "work"
+        v["mode"] = "work"
+        v["running"] = bool(v["active_run_id"])
+        work_items.append(v)
+
+    now_ts = time.time()
+    cq = (
+        select(Conversation)
+        .join(ChatConversationProject, ChatConversationProject.conversation_id == Conversation.id)
+        .where(
+            ChatConversationProject.project_id == pj.id,
+            Conversation.user_id == principal.user_id,
+            or_(Conversation.expires_at.is_(None), Conversation.expires_at > now_ts),
+        )
+    )
+    if not include_archived:
+        cq = cq.where(Conversation.archived == False)  # noqa: E712
+    chat_rows = list(s.execute(cq.order_by(Conversation.pinned.desc(), Conversation.updated_at.desc())).scalars())
+    chat_items = []
+    for c in chat_rows:
+        try:
+            title = st.vault.decrypt(c.title_enc, "title")
+        except Exception:
+            title = ""
+        chat_items.append({
+            "id": c.id,
+            "title": title,
+            "kind": "chat",
+            "mode": c.mode or "chat",
+            "project_id": pj.id,
+            "profile_id": pj.profile_id,
+            "model_id": c.model_id,
+            "folder_id": c.folder_id,
+            "expires_at": c.expires_at,
+            "pinned": bool(c.pinned),
+            "pinned_at": None,
+            "archived": bool(c.archived),
+            "active_run_id": None,
+            "running": False,
+            "created_at": c.created_at,
+            "updated_at": c.updated_at,
+            "last_active_at": c.updated_at,
+        })
+
+    def _sort_key(item: dict):
+        pinned = bool(item.get("pinned"))
+        ts_val = (
+            item.get("pinned_at") or item.get("last_active_at") or item.get("updated_at") or item.get("created_at") or 0.0
+            if pinned
+            else item.get("last_active_at") or item.get("updated_at") or item.get("created_at") or 0.0
+        )
+        return (not pinned, -float(ts_val))
+
+    work_items.sort(key=_sort_key)
+    chat_items.sort(key=_sort_key)
+    items = sorted(work_items + chat_items, key=_sort_key)
+    return {"work": work_items, "chat": chat_items, "items": items}
+
+
+def _score_project_hit(text: str, q_str: str, terms: list[str]) -> float:
+    tl = (text or "").lower()
+    if not tl:
+        return 0.0
+    ql = q_str.lower()
+    if ql in tl:
+        return max(similarity(text, q_str), 0.85)
+    if terms and all(t in tl for t in terms):
+        return max(similarity(text, q_str), 0.65)
+    sc = similarity(text, q_str)
+    return sc if sc >= 0.25 else 0.0
+
+
+def _clip_match(text: str, ql: str, limit_chars: int = 240) -> str:
+    clean = " ".join((text or "").split())
+    if len(clean) <= limit_chars:
+        return clean
+    pos = clean.lower().find(ql)
+    if pos < 0:
+        return clean[: limit_chars - 1].rstrip() + "…"
+    start = max(0, pos - limit_chars // 3)
+    end = min(len(clean), start + limit_chars)
+    chunk = clean[start:end].strip()
+    if start > 0:
+        chunk = "…" + chunk
+    if end < len(clean):
+        chunk = chunk.rstrip() + "…"
+    return chunk
+
+
+def _is_text_artifact(a: WorkArtifact2) -> bool:
+    m = (a.mime or "").lower().split(";")[0].strip()
+    if m.startswith("text/") or m in (
+        "application/json", "application/xml", "application/javascript",
+        "application/x-yaml", "application/yaml", "application/toml", "image/svg+xml",
+    ):
+        return True
+    return a.kind in ("report", "document", "code", "data", "html")
+
+
+def unified_project_search(st, s, scope: ProfileScope, pj: WorkProject, q: str, limit: int = 12):
+    """Search within `pj` across knowledge/memories/decisions/findings, brief/objectives/instructions,
+    Work & Chat conversations (titles + messages), and WorkArtifact2 deliverables."""
+    from . import context as wctx
+
+    q_clean = (q or "").strip()
+    if not q_clean:
+        return [], None
+    ql = q_clean.lower()
+    terms = [t for t in re.findall(r"\w+", ql) if t][:16]
+
+    out, res = wctx.project_search(st, s, scope, q_clean, limit)
+    for item in out:
+        item.setdefault("href", f"/work/p/{pj.id}")
+        item.setdefault("project_id", pj.id)
+
+    # Brief / Objectives / Instructions
+    brief = dec_profile(st, pj.profile_id, pj.brief_enc)
+    obj = dec_profile(st, pj.profile_id, pj.objectives_enc)
+    inst = dec_profile(st, pj.profile_id, pj.instructions_enc)
+    meta_text = "\n".join(x for x in (pj.name, brief, obj, inst) if x and x.strip())
+    if meta_text:
+        sc_meta = _score_project_hit(meta_text, q_clean, terms)
+        if sc_meta > 0:
+            out.append({
+                "kind": "brief",
+                "id": pj.id,
+                "title": pj.name,
+                "snippet": _clip_match(meta_text, ql),
+                "score": round(sc_meta, 3),
+                "href": f"/work/p/{pj.id}",
+                "project_id": pj.id,
+            })
+
+    # Work conversations + messages
+    wconvs = list(s.execute(
+        select(WorkConversation)
+        .where(WorkConversation.project_id == pj.id, WorkConversation.owner_user_id == scope.user_id)
+        .order_by(WorkConversation.last_active_at.desc())
+        .limit(200)
+    ).scalars())
+    for wc in wconvs:
+        title = dec_org(st, wc.org_id, wc.title_enc).strip() or "Work conversation"
+        sc_t = _score_project_hit(title, q_clean, terms)
+        if sc_t > 0:
+            out.append({
+                "kind": "conversation",
+                "mode": "work",
+                "id": wc.id,
+                "conversation_id": wc.id,
+                "title": title,
+                "snippet": title,
+                "score": round(sc_t + 0.3, 3),
+                "href": f"/work/c/{wc.id}",
+                "project_id": pj.id,
+            })
+        for wm in s.execute(
+            select(WorkMessage).where(WorkMessage.conversation_id == wc.id).order_by(WorkMessage.created_at.desc()).limit(200)
+        ).scalars():
+            txt = dec_org(st, wc.org_id, wm.content_enc).strip()
+            if not txt:
+                continue
+            sc_m = _score_project_hit(txt, q_clean, terms)
+            if sc_m > 0:
+                out.append({
+                    "kind": "message",
+                    "mode": "work",
+                    "id": wm.id,
+                    "conversation_id": wc.id,
+                    "title": title,
+                    "snippet": _clip_match(txt, ql),
+                    "score": round(sc_m, 3),
+                    "href": f"/work/c/{wc.id}?m={wm.id}",
+                    "project_id": pj.id,
+                })
+
+    # Chat conversations + messages
+    now_ts = time.time()
+    cconvs = list(s.execute(
+        select(Conversation)
+        .join(ChatConversationProject, ChatConversationProject.conversation_id == Conversation.id)
+        .where(
+            ChatConversationProject.project_id == pj.id,
+            Conversation.user_id == scope.user_id,
+            or_(Conversation.expires_at.is_(None), Conversation.expires_at > now_ts),
+        )
+        .order_by(Conversation.updated_at.desc())
+        .limit(200)
+    ).scalars())
+    for cc in cconvs:
+        try:
+            title = st.vault.decrypt(cc.title_enc, "title").strip() or "New chat"
+        except Exception:
+            title = "New chat"
+        sc_t = _score_project_hit(title, q_clean, terms)
+        if sc_t > 0:
+            out.append({
+                "kind": "conversation",
+                "mode": cc.mode or "chat",
+                "id": cc.id,
+                "conversation_id": cc.id,
+                "title": title,
+                "snippet": title,
+                "score": round(sc_t + 0.3, 3),
+                "href": f"/chat/{cc.id}",
+                "project_id": pj.id,
+            })
+        for cm in s.execute(
+            select(Message).where(Message.conversation_id == cc.id).order_by(Message.created_at.desc()).limit(200)
+        ).scalars():
+            try:
+                txt = st.vault.decrypt(cm.content_enc, "content").strip()
+            except Exception:
+                txt = ""
+            if not txt:
+                continue
+            sc_m = _score_project_hit(txt, q_clean, terms)
+            if sc_m > 0:
+                out.append({
+                    "kind": "message",
+                    "mode": cc.mode or "chat",
+                    "id": cm.id,
+                    "conversation_id": cc.id,
+                    "title": title,
+                    "snippet": _clip_match(txt, ql),
+                    "score": round(sc_m, 3),
+                    "href": f"/chat/{cc.id}?m={cm.id}",
+                    "project_id": pj.id,
+                })
+
+    # WorkArtifact2 deliverables
+    arts = list(s.execute(
+        select(WorkArtifact2)
+        .where(WorkArtifact2.profile_id == pj.profile_id, WorkArtifact2.project_id == pj.id)
+        .order_by(WorkArtifact2.created_at.desc())
+        .limit(200)
+    ).scalars())
+    for a in arts:
+        parts = [x for x in (a.title, a.workspace_path, a.kind) if x]
+        body_txt = ""
+        if a.blob_ref and 0 < (a.size or 0) <= 256 * 1024 and _is_text_artifact(a):
+            try:
+                raw = artifact_bytes(st, a)
+                if raw and b"\x00" not in raw[:4096]:
+                    body_txt = raw.decode("utf-8", errors="ignore")
+                    if body_txt:
+                        parts.append(body_txt[:32768])
+            except WorkError:
+                pass
+        joined = "\n".join(parts)
+        sc_a = _score_project_hit(joined, q_clean, terms)
+        if sc_a > 0:
+            href = f"/work/c/{a.conversation_id}?artifact={a.id}" if a.conversation_id else f"/work/p/{pj.id}?artifact={a.id}"
+            out.append({
+                "kind": "artifact",
+                "id": a.id,
+                "title": a.title,
+                "snippet": _clip_match(body_txt or joined, ql),
+                "score": round(sc_a, 3),
+                "href": href,
+                "project_id": pj.id,
+                "conversation_id": a.conversation_id,
+                "artifact_id": a.id,
+            })
+
+    out.sort(key=lambda r: -float(r.get("score") or 0.0))
+    return out[:limit], res

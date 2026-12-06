@@ -6,6 +6,7 @@
   import Markdown from '$lib/components/Markdown.svelte';
   import CopyAndSpeed from '$lib/components/CopyAndSpeed.svelte';
   import AgentIcon from './AgentIcon.svelte';
+  import StatusMark from './StatusMark.svelte';
   import ActivityGroupRow from './ActivityGroupRow.svelte';
   import ApprovalCard from './ApprovalCard.svelte';
   import LiveTurn from './LiveTurn.svelte';
@@ -26,8 +27,7 @@
   const waiting = $derived(pendingApprovals(f));
   const displayName = $derived(a.name?.trim() || agentName(a));
 
-  type ConciseBadge = { word: 'Queued' | 'Working' | 'Done' | 'Failed' | 'Cancelled'; tone: 'idle' | 'run' | 'ok' | 'bad'; icon: string };
-  const badge = $derived.by<ConciseBadge>(() => {
+  const badgeWord = $derived.by<'Queued' | 'Working' | 'Done' | 'Failed' | 'Cancelled'>(() => {
     const ui = (a.ui_status ?? '').toLowerCase();
     const st = (a.status ?? '').toLowerCase();
     const key = ui || (
@@ -38,11 +38,11 @@
       'working'
     );
     switch (key) {
-      case 'queued': return { word: 'Queued', tone: 'idle', icon: 'ring' };
-      case 'done': return { word: 'Done', tone: 'ok', icon: 'check' };
-      case 'failed': return { word: 'Failed', tone: 'bad', icon: 'x' };
-      case 'cancelled': return { word: 'Cancelled', tone: 'idle', icon: 'stop' };
-      default: return { word: 'Working', tone: 'run', icon: 'dot' };
+      case 'queued': return 'Queued';
+      case 'done': return 'Done';
+      case 'failed': return 'Failed';
+      case 'cancelled': return 'Cancelled';
+      default: return 'Working';
     }
   });
 
@@ -94,12 +94,7 @@
     </button>
     <AgentIcon agentId={a.id} iconKey={a.icon_key} size={16} />
     <h3>{displayName}</h3>
-    <span class="st-badge {badge.tone}" data-status={a.status}>
-      {#if badge.icon === 'dot'}<span class="dot" aria-hidden="true"></span>
-      {:else if badge.icon === 'ring'}<span class="ring" aria-hidden="true"></span>
-      {:else}<Icon name={badge.icon} size={12} />{/if}
-      <span>{badge.word}</span>
-    </span>
+    <StatusMark status={a.status} label={badgeWord} pill />
     <span class="grow"></span>
     {#if a.id !== lead && agentActive(a) && !isDone(f)}
       {#if confirmStop}
@@ -200,16 +195,6 @@
   .grow { flex: 1; }
   h3 { font-size: 16px; min-width: 0; overflow-wrap: anywhere; }
   h4 { font-size: 13px; margin-bottom: 2px; }
-  .st-badge {
-    display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px;
-    font-size: 12px; font-weight: 500; line-height: 1.2; flex: none; background: var(--bg-2); color: var(--fg-muted);
-  }
-  .st-badge.run { background: var(--info-soft); color: var(--info); }
-  .st-badge.ok { background: var(--success-soft); color: var(--success); }
-  .st-badge.bad { background: var(--danger-soft); color: var(--danger); }
-  .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
-  .ring { width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid currentColor; flex: none; box-sizing: border-box; }
-  @media (prefers-reduced-motion: no-preference) { .st-badge.run .dot { animation: pulse 1.1s ease-in-out infinite; } @keyframes pulse { 50% { opacity: 0.3; } } }
   .term-btn { color: var(--danger); }
   .kv2 { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 0; font-size: 13px; }
   .kv2 dt { color: var(--fg-muted); } .kv2 dd { margin: 0; color: var(--fg-2); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }

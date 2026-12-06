@@ -488,6 +488,24 @@ class WorkConversationMeta(Base):
     updated_at: Mapped[float] = mapped_column(Float, default=now)
 
 
+class WorkProjectMeta(Base):
+    """Additive metadata for Work projects (pinning)."""
+    __tablename__ = "wp_project_meta"
+    project_id: Mapped[str] = mapped_column(String(32), ForeignKey("wp_projects.id", ondelete="CASCADE"), primary_key=True)
+    pinned: Mapped[bool] = mapped_column(Boolean, default=False)
+    pinned_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    updated_at: Mapped[float] = mapped_column(Float, default=now)
+
+
+class ChatConversationProject(Base):
+    """Links a Chat/Code conversation to a WorkProject (additive membership)."""
+    __tablename__ = "chat_conversation_projects"
+    conversation_id: Mapped[str] = mapped_column(String(32), ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(32), index=True)
+    profile_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    updated_at: Mapped[float] = mapped_column(Float, default=now)
+
+
 class WorkArtifactMeta(Base):
     """Additive provenance and version tracking metadata for Work artifacts."""
     __tablename__ = "wp_artifact_meta"
@@ -522,7 +540,7 @@ class WorkArtifactVersion(Base):
 
 
 WORK2_TABLES = [
-    "wp_conversation_meta", "wp_artifact_meta", "wp_artifact_versions",
+    "wp_conversation_meta", "wp_project_meta", "chat_conversation_projects", "wp_artifact_meta", "wp_artifact_versions",
     "wp_profiles", "wp_projects", "wp_sources", "wp_chunks", "wp_memories", "wp_decisions", "wp_findings", "wp_artifacts",
     "wp_conversations", "wp_messages", "wp_pack_log",
     "wk_runs", "wk_plan_versions", "wk_tasks", "wk_agents", "wk_steps", "wk_tool_calls", "wk_inbox", "wk_events",

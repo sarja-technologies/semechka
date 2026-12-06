@@ -42,6 +42,7 @@ from .work import journal as work_journal
 from .work import profiles as work_profiles
 from .work import storage as work_storage
 from .work.models import (
+    ChatConversationProject,
     WorkArtifact2,
     WorkChunk,
     WorkConversation,
@@ -50,6 +51,7 @@ from .work.models import (
     WorkMessage,
     WorkProfile,
     WorkProject,
+    WorkProjectMeta,
     WorkSource,
 )
 
@@ -404,6 +406,16 @@ def _fingerprint(st, s, user_id: str, principal, org_ids: list[str], admin_flag:
             WorkProject.owner_user_id == user_id
         )
     ).one()
+    ccp_n, ccp_mx = s.execute(
+        select(func.count(), func.coalesce(func.max(ChatConversationProject.updated_at), 0.0))
+        .join(Conversation, Conversation.id == ChatConversationProject.conversation_id)
+        .where(Conversation.user_id == user_id)
+    ).one()
+    wpm_n, wpm_mx = s.execute(
+        select(func.count(), func.coalesce(func.max(WorkProjectMeta.updated_at), 0.0))
+        .join(WorkProject, WorkProject.id == WorkProjectMeta.project_id)
+        .where(WorkProject.owner_user_id == user_id)
+    ).one()
     wa_n, wa_mx = s.execute(
         select(func.count(), func.coalesce(func.max(WorkArtifact2.created_at), 0.0)).where(
             WorkArtifact2.owner_user_id == user_id
@@ -444,7 +456,7 @@ def _fingerprint(st, s, user_id: str, principal, org_ids: list[str], admin_flag:
         admin_flag,
         modes_sig,
         gates_sig,
-        (c_n, c_mx, m_n, m_mx, wc_n, wc_mx, wm_n, wm_mx, wp_n, wp_mx, wa_n, wa_mx),
+        (c_n, c_mx, m_n, m_mx, wc_n, wc_mx, wm_n, wm_mx, wp_n, wp_mx, ccp_n, ccp_mx, wpm_n, wpm_mx, wa_n, wa_mx),
         (att_n, ma_n, tuple(mod_n), mg_n, sk_n, sk_mx, wsrc_n, wsrc_mx, wmem_n, wmem_mx, wfn_n, wfn_mx, ws_n, ws_mx, acl_n, wsm_n, set_n, set_mx),
     )
 
@@ -521,8 +533,17 @@ def _build_index(st, s, user, principal, org_ids: list[str], az: authz.Authz, ad
             .order_by(Conversation.updated_at.desc())
             .limit(MAX_CONVS)
         ).scalars().all()
+        chat_proj_map: dict[str, str] = {}
+        if convs:
+            for ccp in s.execute(
+                select(ChatConversationProject).where(
+                    ChatConversationProject.conversation_id.in_([c.id for c in convs])
+                )
+            ).scalars():
+                chat_proj_map[ccp.conversation_id] = ccp.project_id
         msg_count = 0
         for c in convs:
+            c_pid = chat_proj_map.get(c.id)
             title = _safe_dec(st.vault.decrypt, c.title_enc, "title").strip() or "New chat"
             sub = f"{'Code' if c.mode == 'code' else 'Chat'} conversation" + (" · Archived" if c.archived else "")
             add(
@@ -534,6 +555,7 @@ def _build_index(st, s, user, principal, org_ids: list[str], az: authz.Authz, ad
                 title,
                 f"/chat/{c.id}",
                 conversation_id=c.id,
+                project_id=c_pid,
                 updated_at=c.updated_at,
             )
             if msg_count >= MAX_TOTAL_MSGS:
@@ -561,6 +583,7 @@ def _build_index(st, s, user, principal, org_ids: list[str], az: authz.Authz, ad
                     f"/chat/{c.id}?m={m.id}",
                     conversation_id=c.id,
                     message_id=m.id,
+                    project_id=c_pid,
                     updated_at=m.created_at,
                 )
 
@@ -610,7 +633,7 @@ def _build_index(st, s, user, principal, org_ids: list[str], az: authz.Authz, ad
                     pj.name,
                     sub,
                     body,
-                    f"/work?project={pj.id}",
+                    f"/work/p/{pj.id}",
                     project_id=pj.id,
                     updated_at=pj.updated_at,
                 )
@@ -638,7 +661,7 @@ def _build_index(st, s, user, principal, org_ids: list[str], az: authz.Authz, ad
                     title,
                     sub,
                     title,
-                    f"/work?c={wc.id}",
+                    f"/work/c/{wc.id}",
                     conversation_id=wc.id,
                     project_id=wc.project_id,
                     updated_at=wc.last_active_at or wc.updated_at,
@@ -665,7 +688,7 @@ def _build_index(st, s, user, principal, org_ids: list[str], az: authz.Authz, ad
                         title,
                         f"Work {wm.role} message in {title}",
                         content,
-                        f"/work?c={wc.id}&m={wm.id}",
+                        f"/work/c/{wc.id}?m={wm.id}",
                         conversation_id=wc.id,
                         message_id=wm.id,
                         project_id=wc.project_id,
@@ -689,7 +712,7 @@ def _build_index(st, s, user, principal, org_ids: list[str], az: authz.Authz, ad
                 text_parts = [_safe_dec(work_profiles.dec_profile, st, src.profile_id, ch.text_enc) for ch in chunks]
                 body = "\n".join(x for x in [src.filename, *text_parts] if x)
                 title = src.title or src.filename or "Knowledge source"
-                href = f"/work?project={src.project_id}" if src.project_id else "/work"
+                href = f"/work/p/{src.project_id}" if src.project_id else "/work"
                 add(
                     f"wsrc:{src.id}",
                     "knowledge",
@@ -713,7 +736,7 @@ def _build_index(st, s, user, principal, org_ids: list[str], az: authz.Authz, ad
                 txt = _safe_dec(work_profiles.dec_profile, st, mem.profile_id, mem.text_enc).strip()
                 if not txt:
                     continue
-                href = f"/work?project={mem.project_id}" if mem.project_id else "/work"
+                href = f"/work/p/{mem.project_id}" if mem.project_id else "/work"
                 add(
                     f"wmem:{mem.id}",
                     "knowledge",
@@ -738,7 +761,7 @@ def _build_index(st, s, user, principal, org_ids: list[str], az: authz.Authz, ad
                 notes = _safe_dec(work_profiles.dec_profile, st, fn.profile_id, fn.notes_enc).strip()
                 if not claim and not notes:
                     continue
-                href = f"/work?project={fn.project_id}" if fn.project_id else "/work"
+                href = f"/work/p/{fn.project_id}" if fn.project_id else "/work"
                 add(
                     f"wfind:{fn.id}",
                     "knowledge",
@@ -774,9 +797,9 @@ def _build_index(st, s, user, principal, org_ids: list[str], az: authz.Authz, ad
                     except Exception:
                         pass
                 if a.conversation_id:
-                    href = f"/work?c={a.conversation_id}&artifact={a.id}"
+                    href = f"/work/c/{a.conversation_id}?artifact={a.id}"
                 elif a.project_id:
-                    href = f"/work?project={a.project_id}&artifact={a.id}"
+                    href = f"/work/p/{a.project_id}?artifact={a.id}"
                 else:
                     href = f"/work?artifact={a.id}"
                 add(
@@ -1049,9 +1072,20 @@ def _build_index(st, s, user, principal, org_ids: list[str], az: authz.Authz, ad
 
     # 6. Settings & Quick Actions
     user_prefs = (
-        ("theme", "Theme & Appearance", "Switch between Light, Dark, Graphite, or System theme", "/account#appearance"),
-        ("density", "Appearance Density", "Adjust interface spacing: compact, comfortable, or spacious", "/account#appearance"),
+        ("theme", "Theme & Appearance", "Switch between Light, Dark, Graphite, Custom, or System theme", "/account#appearance"),
+        ("accent", "Accent Colour", "Customize primary accent and button highlight colour", "/account#appearance"),
+        ("background", "Chat & Sidebar Background", "Customize chat background colour, preset pattern, or uploaded background image", "/account#appearance"),
+        ("messages", "Message Appearance & Alignment", "Customize user message bubble colour, alignment, and assistant card style", "/account#appearance"),
+        ("layout", "Layout & Typography", "Adjust font size, conversation width, and sidebar layout", "/account#appearance"),
+        ("density", "Appearance Density", "Adjust interface spacing: compact or comfortable", "/account#appearance"),
+        ("landing_mode", "Default Landing Mode", "Choose whether Semechka opens in Chat or Work mode", "/account#preferences"),
+        ("default_model", "Default Models", "Set personal default model for Chat and Work conversations", "/account#models"),
+        ("permission_mode", "Default Work Permission Mode", "Set default Work autonomy and permission mode (ask, auto, full)", "/account#work"),
+        ("reasoning", "Default Reasoning Effort", "Set default reasoning effort level and research depth for Work runs", "/account#work"),
+        ("notifications", "Notifications & Alerts", "Configure Work completion, approval, error, sound, and desktop notifications", "/account#notifications"),
+        ("shortcuts", "Keyboard Shortcuts", "Customize keyboard shortcuts for Spotlight, new chat, new work, sidebar, and mode switch", "/account#shortcuts"),
         ("spotlight_shortcut", "Spotlight Search Shortcut", "Customize the keyboard shortcut for Spotlight universal search (default Ctrl+Space)", "/account#appearance"),
+        ("reset", "Reset Personalisation to Defaults", "Reset all personal appearance, layout, and preference overrides to defaults", "/account#appearance"),
         ("account", "Account & Security", "Manage display name, password, MFA, API tokens, and personal data export", "/account"),
     )
     for pid, title, desc, href in user_prefs:

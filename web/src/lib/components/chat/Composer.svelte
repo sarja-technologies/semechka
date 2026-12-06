@@ -7,6 +7,7 @@
   import { loadCatalog, catalog, type Operation } from '$lib/chat/store.svelte';
   import { errText, type Thread, type Turn, type Attachment } from '$lib/chat/thread.svelte';
   import Icon from '$lib/components/Icon.svelte';
+  import Select from '$lib/components/ui/Select.svelte';
   import ContextBar from '$lib/components/ContextBar.svelte';
   import ModelChooser from './ModelChooser.svelte';
   import ModelIcon from './ModelIcon.svelte';
@@ -610,7 +611,7 @@
         {#if presetOn && presetInfo}
           <PresetOptions info={presetInfo} modelId={modelId} sizes={sizeChoices} bind:size={preset.size} bind:scenes={preset.scenes} onpick={(id) => (chosen.image = id)} disabled={busy} />
         {:else if sizes.length}
-          <label class="fld"><span>Size</span><select class="input" bind:value={mp.size}>{#each sizes as s}<option value={s.v}>{s.label}</option>{/each}</select></label>
+          <label class="fld"><span>Size</span><Select compact bind:value={mp.size} options={sizes.map((s) => ({ value: s.v, label: s.label }))} ariaLabel="Picture size" /></label>
         {/if}
         {#if ui.composer.edit_params && !presetOn && imgOpt?.controls?.steps}
           <label class="fld"><span>Steps</span><input class="input" type="number" min={rng('steps')[0] ?? 1} max={rng('steps')[1]} bind:value={mp.steps} /></label>

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import threading
 import time
 import uuid
 from typing import Literal
@@ -18,7 +19,7 @@ from fastapi import (
 )
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 
 from .. import (
     attachments_svc,
@@ -28,6 +29,7 @@ from .. import (
     chat_svc,
     lifecycle_svc,
     media_svc,
+    search_svc,
     services,
 )
 from ..adapters import AdapterError, yaob
@@ -49,6 +51,8 @@ from ..models_knowledge import ConversationContext, MessageSources
 from ..scheduler import QueueError
 from ..speed import generation_speed
 from ..state import AppState
+from ..settings_reg import BY_ID as SETTING_DEFS_BY_ID
+from ..work.models import ChatConversationProject, WorkProject
 from . import media as media_routes
 
 router = APIRouter(prefix="/api/chat")
@@ -145,22 +149,70 @@ def _model_tech(m: Model, b: Backend) -> dict:
     return out
 
 
+_UNSET = object()
+_CHAT_CONV_IDEM_TTL_S = 120.0
+
+
+def _chat_idem_cache(st) -> tuple[dict[tuple[str, str], tuple[str, str | None, str, float]], threading.Lock]:
+    cache = st.__dict__.get("_chat_conv_idem")
+    lock = st.__dict__.get("_chat_conv_idem_lock")
+    if cache is None or lock is None:
+        cache = st.__dict__["_chat_conv_idem"] = {}
+        lock = st.__dict__["_chat_conv_idem_lock"] = threading.Lock()
+    return cache, lock
+
+
+def _own_active_project(ctx: Ctx, project_id: str) -> WorkProject:
+    pj = ctx.s.get(WorkProject, project_id)
+    if pj is None or pj.owner_user_id != ctx.user.id or pj.status != "active":
+        raise HTTPException(404, {"code": "not_found", "message": "Project not found."})
+    return pj
+
+
+def _allow_user_model_defaults(ctx: Ctx) -> bool:
+    if "models.user_defaults" not in SETTING_DEFS_BY_ID:
+        return True
+    return bool(ctx.st.settings.value_for(ctx.s, "models.user_defaults", ctx.principal))
+
+
+def _resolve_default_chat_model(ctx: Ctx, mode: str) -> str | None:
+    if mode != "chat":
+        return None
+    prefs = getattr(ctx.user, "prefs", None) or {}
+    pref_mid = prefs.get("default_model_chat")
+    if not pref_mid or not isinstance(pref_mid, str) or not _allow_user_model_defaults(ctx):
+        return None
+    accessible = {m.id for m, _b in services.accessible_models(ctx.s, ctx.principal, ctx.st, mode)}
+    if pref_mid in accessible:
+        return pref_mid
+    resolved = services.resolve_model(ctx.s, pref_mid)
+    if resolved is not None and resolved.id in accessible:
+        return resolved.id
+    return None
+
+
 class NewConv(BaseModel):
     model_id: str | None = None
     mode: str = Field(default="chat", pattern="^(chat|code)$")
     assistant_id: str | None = None
     collection_ids: list[str] = Field(default_factory=list, max_length=20)
+    project_id: str | None = None
+    idempotency_key: str | None = Field(default=None, max_length=64)
 
 
-def _conv_row(ctx: Ctx, c: Conversation) -> dict:
+def _conv_row(ctx: Ctx, c: Conversation, *, project_id=_UNSET) -> dict:
+    if project_id is _UNSET:
+        link = ctx.s.get(ChatConversationProject, c.id)
+        project_id = link.project_id if link is not None else None
     return {"id": c.id, "title": _title(ctx, c), "updated_at": c.updated_at, "created_at": c.created_at,
             "model_id": c.model_id, "expires_at": c.expires_at, "pinned": bool(c.pinned), "folder_id": c.folder_id,
-            "mode": c.mode, "archived": bool(c.archived)}
+            "mode": c.mode, "archived": bool(c.archived), "project_id": project_id}
 
 
 @router.get("/conversations")
 def list_conversations(ctx: Ctx = Depends(current), q: str | None = None, archived: bool = False, mode: str = "chat",
-                       limit: int = 500, before: float | None = None, folder_id: str | None = None):
+                       limit: int = 500, before: float | None = None, folder_id: str | None = None,
+                       project_id: str | None = None):
     """Newest first. Page with `before` (the last row's updated_at). Pinned rows come first on the first page."""
     if mode not in ("chat", "code"):
         raise HTTPException(422, {"code": "invalid", "message": "Unknown workspace."})
@@ -170,13 +222,30 @@ def list_conversations(ctx: Ctx = Depends(current), q: str | None = None, archiv
                                     Conversation.mode == mode)
     if folder_id:
         qy = qy.where(Conversation.folder_id == folder_id)
+    if project_id == "__none__":
+        qy = qy.where(Conversation.id.not_in(select(ChatConversationProject.conversation_id)))
+    elif project_id:
+        qy = qy.join(ChatConversationProject, ChatConversationProject.conversation_id == Conversation.id).where(
+            ChatConversationProject.project_id == project_id
+        )
     if before is not None:
         qy = qy.where(Conversation.updated_at < before, Conversation.pinned == False)  # noqa: E712
         order = [Conversation.updated_at.desc()]
     else:
         order = [Conversation.pinned.desc(), Conversation.updated_at.desc()]
     rows = ctx.s.execute(qy.order_by(*order).limit(limit if not q else 500)).scalars().all()
-    out = [_conv_row(ctx, c) for c in rows]
+    cids = [c.id for c in rows]
+    proj_map = (
+        {
+            r.conversation_id: r.project_id
+            for r in ctx.s.execute(
+                select(ChatConversationProject).where(ChatConversationProject.conversation_id.in_(cids))
+            ).scalars()
+        }
+        if cids
+        else {}
+    )
+    out = [_conv_row(ctx, c, project_id=proj_map.get(c.id)) for c in rows]
     if q:
         ql = q.lower()
         # Titles and message text are encrypted at rest, so search decrypts in process (bounded to 500 titles).
@@ -259,16 +328,38 @@ def new_conversation(body: NewConv, ctx: Ctx = Depends(current)):
     days = ctx.st.settings.value_for(ctx.s, "privacy.chat_retention_days", ctx.principal)
     if days == 0:
         raise HTTPException(409, {"code": "no_history", "message": "Your organisation does not store chat history. Use a no-save conversation."})
-    c = Conversation(user_id=ctx.user.id, title_enc=ctx.st.vault.encrypt("New conversation", "title"), model_id=body.model_id,
+    pid = body.project_id or None
+    idem = (body.idempotency_key or "").strip()
+    if idem:
+        cache, lock = _chat_idem_cache(ctx.st)
+        now_m = time.monotonic()
+        with lock:
+            for k in [k for k, (_, _, _, ts) in cache.items() if now_m - ts > _CHAT_CONV_IDEM_TTL_S]:
+                cache.pop(k, None)
+            hit = cache.get((ctx.user.id, idem))
+        if hit is not None:
+            existing = ctx.s.get(Conversation, hit[0])
+            if existing is not None and existing.user_id == ctx.user.id and hit[1] == pid and hit[2] == body.mode:
+                return _conv_row(ctx, existing)
+    pj = _own_active_project(ctx, pid) if pid is not None else None
+    model_id = body.model_id if body.model_id is not None else _resolve_default_chat_model(ctx, body.mode)
+    c = Conversation(user_id=ctx.user.id, title_enc=ctx.st.vault.encrypt("New conversation", "title"), model_id=model_id,
                      mode=body.mode, expires_at=time.time() + days * 86400 if days > 0 else None,
                      retention_note=f"Stored for {days} days" if days > 0 else "Stored until you delete it")
     ctx.s.add(c)
     ctx.s.flush()
+    if pj is not None:
+        ctx.s.add(ChatConversationProject(conversation_id=c.id, project_id=pj.id, profile_id=pj.profile_id,
+                                          updated_at=time.time()))
+        ctx.s.flush()
     if body.assistant_id or body.collection_ids:
         _set_context(ctx, c, body.assistant_id, body.collection_ids)
-    return {"id": c.id, "title": "New conversation", "expires_at": c.expires_at, "mode": c.mode, "pinned": False,
-            "folder_id": None, "updated_at": c.updated_at, "created_at": c.created_at, "model_id": c.model_id,
-            "archived": False}
+    if idem:
+        cache, lock = _chat_idem_cache(ctx.st)
+        with lock:
+            cache[(ctx.user.id, idem)] = (c.id, pid, body.mode, time.monotonic())
+    search_svc.invalidate(ctx.st, user_id=ctx.user.id)
+    return _conv_row(ctx, c, project_id=pj.id if pj is not None else None)
 
 
 def _set_context(ctx: Ctx, c: Conversation, assistant_id: str | None, collection_ids: list[str]):
@@ -357,6 +448,7 @@ class Rename(BaseModel):
     collection_ids: list[str] | None = None
     pinned: bool | None = None
     folder_id: str | None = None  # "" moves the conversation out of its folder
+    project_id: str | None = None  # null or "" detaches the conversation from its project
 
 
 @router.patch("/conversations/{cid}")
@@ -387,6 +479,21 @@ def patch_conversation(cid: str, body: Rename, ctx: Ctx = Depends(current)):
             _need_folders(ctx)
             _own_folder(ctx, body.folder_id)
         c.folder_id = body.folder_id or None
+    if "project_id" in body.model_fields_set:
+        if not body.project_id:
+            ctx.s.execute(delete(ChatConversationProject).where(ChatConversationProject.conversation_id == c.id))
+        else:
+            pj = _own_active_project(ctx, body.project_id)
+            link = ctx.s.get(ChatConversationProject, c.id)
+            ts = time.time()
+            if link is None:
+                ctx.s.add(ChatConversationProject(conversation_id=c.id, project_id=pj.id, profile_id=pj.profile_id, updated_at=ts))
+            else:
+                link.project_id = pj.id
+                link.profile_id = pj.profile_id
+                link.updated_at = ts
+        ctx.s.flush()
+    search_svc.invalidate(ctx.st, user_id=ctx.user.id)
     return {"ok": True, **_conv_row(ctx, c)}
 
 
@@ -395,7 +502,9 @@ def remove_conversation(st, s, c: Conversation) -> list[str]:
     Returns media job ids still running on the engine (the caller cancels them)."""
     attachments_svc.delete_for_conversation(st, s, c.user_id, c.id)
     running = media_svc.delete_for_conversation(st, s, c.id)
+    s.execute(delete(ChatConversationProject).where(ChatConversationProject.conversation_id == c.id))
     s.delete(c)
+    search_svc.invalidate(st, user_id=c.user_id)
     return running
 
 
@@ -416,6 +525,7 @@ async def delete_conversation(cid: str, ctx: Ctx = Depends(current)):
     running = remove_conversation(ctx.st, ctx.s, c)
     audit.record(ctx.s, ctx.user.id, "chat.delete", cid, {}, ctx.ip)
     ctx.s.commit()
+    search_svc.invalidate(ctx.st, user_id=ctx.user.id)
     await cancel_jobs(ctx.st, running)
     return {"ok": True}
 

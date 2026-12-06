@@ -57,10 +57,13 @@ export function secondaryNav(ui: any): { id: string; label: string; href: string
   return pages.filter((p) => p.available && SECONDARY[p.id]).map((p) => ({ id: p.id, label: p.label, ...SECONDARY[p.id] }));
 }
 
-/** Where `home` from /api/me lands: the chat unless it is not offered, then the first primary place. */
+/** Where `home` from /api/me lands: the chat unless Work is chosen and enabled, then the first primary place. */
 export function homeHref(ui: any, extra: { work?: boolean } = {}): string {
   const h = ui?.home;
-  const prim = primaryNav(ui, extra);
+  const workOn = extra.work !== undefined ? !!extra.work : !!ui?.modes?.work?.enabled;
+  const prim = primaryNav(ui, { work: workOn });
   if (h && SECONDARY[h]) return SECONDARY[h].href;
+  if (h === 'work' && prim.some((p) => p.id === 'work')) return '/work';
+  if (h === 'chat' && prim.some((p) => p.id === 'chat')) return '/chat';
   return prim.find((p) => p.id === 'chat')?.href ?? prim[0]?.href ?? '/account';
 }

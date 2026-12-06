@@ -38,11 +38,16 @@ export function resolve(choice: string | undefined, b: ThemeBundle, personal = f
 /** Write a token set (and typography/layout values) as CSS variables on an element (document root or a preview box). */
 export function writeTokens(el: HTMLElement, values: TokenValues, variant: 'light' | 'dark', b: ThemeBundle = {}) {
   const st = el.style;
-  for (const t of TOKENS) st.setProperty(`--${t.id}`, values[t.id]);
+  for (const t of TOKENS) {
+    const val = values[t.id] ?? (t.id === 'user-msg-fg' ? values.fg : undefined);
+    if (val !== undefined) st.setProperty(`--${t.id}`, val);
+  }
   st.setProperty('color-scheme', variant);
   el.dataset.variant = variant;
   st.setProperty('--shadow', variant === 'dark' ? '0 12px 32px rgba(0, 0, 0, 0.5)' : '0 12px 32px rgba(0, 0, 0, 0.12)');
   st.setProperty('--shadow-sm', variant === 'dark' ? '0 1px 2px rgba(0, 0, 0, 0.4)' : '0 1px 3px rgba(0, 0, 0, 0.06)');
+  st.setProperty('--focus-ring', `color-mix(in srgb, ${values.accent || '#0B6E69'} 26%, transparent)`);
+  st.setProperty('--surface-tint', `color-mix(in srgb, ${values.fg || '#171717'} 4%, ${values.bg || '#FAFAF9'})`);
   const font = FONTS.find((f) => f.id === b.font) ?? FONTS.find((f) => f.id === 'system') ?? FONTS[0];
   st.setProperty('--font', font.stack);
   if (b.font_size) st.setProperty('--font-size', `${b.font_size}px`);

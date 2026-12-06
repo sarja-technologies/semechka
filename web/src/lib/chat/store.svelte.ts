@@ -1,8 +1,19 @@
 // Conversation list, folders and the model catalogue, shared by the sidebar, the header and the conversation view.
-import { get, qs, ApiError } from '$lib/api';
+import { get, patch, post, qs, ApiError } from '$lib/api';
 
-export type ConvRow = { id: string; title: string; updated_at: number; created_at?: number; model_id: string | null;
-  expires_at: number | null; pinned: boolean; folder_id: string | null; mode: string; archived?: boolean };
+export type ConvRow = {
+  id: string;
+  title: string;
+  updated_at: number;
+  created_at?: number;
+  model_id: string | null;
+  expires_at: number | null;
+  pinned: boolean;
+  folder_id: string | null;
+  mode: string;
+  archived?: boolean;
+  project_id?: string | null;
+};
 export type Folder = { id: string; name: string; sort: number };
 export type Operation = 'text' | 'code' | 'vision' | 'image' | 'video';
 
@@ -18,8 +29,13 @@ export const list = $state({
   archived: false,
   folders: [] as Folder[],
   sidebarOpen: false, // the sheet on narrow screens
-  title: '' // the open conversation's name, shown in the header
+  title: '', // the open conversation's name, shown in the header
+  pendingProjectId: null as string | null
 });
+
+export function setPendingProject(projectId: string | null) {
+  list.pendingProjectId = projectId || null;
+}
 
 let seq = 0;
 export async function loadList(reset = true) {
@@ -39,10 +55,91 @@ export async function loadList(reset = true) {
   }
 }
 
+async function refreshProjectCounts(projectIds: (string | null | undefined)[]) {
+  const ids = [...new Set(projectIds.filter((x): x is string => !!x))];
+  if (!ids.length) return;
+  try {
+    const [{ project: fetchProject }, { upsertProject }] = await Promise.all([
+      import('../work2/client'),
+      import('../work2/store.svelte')
+    ]);
+    await Promise.all(ids.map((pid) => fetchProject(pid).then((p) => upsertProject(p)).catch(() => undefined)));
+  } catch { /* ignore when Work is unavailable */ }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('sem:project-conversations-changed', { detail: { projectIds: ids } }));
+  }
+}
+
 export function upsert(row: Partial<ConvRow> & { id: string }) {
   const i = list.items.findIndex((c) => c.id === row.id);
-  if (i >= 0) list.items[i] = { ...list.items[i], ...row };
-  else list.items = [{ title: 'New conversation', updated_at: Date.now() / 1000, model_id: null, expires_at: null, pinned: false, folder_id: null, mode: list.workspace, ...row } as ConvRow, ...list.items];
+  if (i >= 0) {
+    list.items[i] = { ...list.items[i], ...row };
+    return;
+  }
+  const pendingPid = !row.project_id && list.pendingProjectId ? list.pendingProjectId : null;
+  if (pendingPid) list.pendingProjectId = null;
+  const next: ConvRow = {
+    title: 'New conversation',
+    updated_at: Date.now() / 1000,
+    model_id: null,
+    expires_at: null,
+    pinned: false,
+    folder_id: null,
+    mode: list.workspace,
+    project_id: pendingPid,
+    ...row
+  };
+  list.items = [next, ...list.items];
+  if (pendingPid) {
+    void moveChatToProject(row.id, pendingPid).catch(() => undefined);
+  }
+}
+
+export async function newConversation(
+  opts: {
+    model_id?: string | null;
+    mode?: 'chat' | 'code';
+    assistant_id?: string | null;
+    collection_ids?: string[];
+    project_id?: string | null;
+  } = {},
+  idempotencyKey?: string
+): Promise<ConvRow> {
+  const row: ConvRow = await post('/api/chat/conversations', {
+    model_id: opts.model_id ?? null,
+    mode: opts.mode ?? list.workspace,
+    assistant_id: opts.assistant_id ?? null,
+    collection_ids: opts.collection_ids ?? [],
+    ...(opts.project_id !== undefined ? { project_id: opts.project_id } : {}),
+    ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {})
+  });
+  upsert(row);
+  if (row.project_id) void refreshProjectCounts([row.project_id]);
+  return row;
+}
+
+export async function moveChatToProject(cid: string, projectId: string | null): Promise<ConvRow> {
+  const prevPid = list.items.find((c) => c.id === cid)?.project_id ?? null;
+  const res = await patch(`/api/chat/conversations/${encodeURIComponent(cid)}`, { project_id: projectId });
+  const { ok: _ok, ...row } = res ?? {};
+  const updated: ConvRow = {
+    ...(list.items.find((c) => c.id === cid) ?? {
+      id: cid,
+      title: 'New conversation',
+      updated_at: Date.now() / 1000,
+      model_id: null,
+      expires_at: null,
+      pinned: false,
+      folder_id: null,
+      mode: list.workspace
+    }),
+    ...row,
+    id: cid,
+    project_id: row.project_id !== undefined ? row.project_id : projectId
+  };
+  upsert(updated);
+  void refreshProjectCounts([prevPid, projectId]);
+  return updated;
 }
 
 export function touch(id: string, title?: string) {

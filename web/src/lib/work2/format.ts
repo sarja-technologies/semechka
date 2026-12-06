@@ -75,16 +75,30 @@ export function viewKind(path: string, mime = ''): ViewKind {
 export function fileIcon(path: string, kind: 'file' | 'dir' = 'file', mime = ''): string {
   if (kind === 'dir') return 'folder';
   const ext = (path.split('.').pop() ?? '').toLowerCase();
-  if (mime.startsWith('image/') || ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'svg'].includes(ext)) return 'image';
-  if (mime.startsWith('video/') || ['mp4', 'webm', 'mov', 'm4v', 'mkv'].includes(ext)) return 'video';
-  if (mime.startsWith('audio/') || ['mp3', 'wav', 'ogg', 'm4a', 'flac'].includes(ext)) return 'audio';
-  if (mime === 'application/pdf' || ext === 'pdf') return 'pdf';
-  if (['xlsx', 'xls', 'csv', 'tsv', 'ods'].includes(ext) || mime.includes('spreadsheet') || mime === 'text/csv') return 'spreadsheet';
-  if (['pptx', 'ppt', 'odp'].includes(ext) || mime.includes('presentation')) return 'presentation';
-  if (['docx', 'doc', 'odt', 'rtf', 'md', 'markdown', 'txt'].includes(ext) || mime.includes('wordprocessing')) return 'log';
-  if (['zip', 'tar', 'gz', 'tgz', 'bz2', 'xz', '7z'].includes(ext)) return 'archive';
+  const m = mime.toLowerCase();
+  if (m.startsWith('image/') || ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'svg'].includes(ext)) return 'image';
+  if (m.startsWith('video/') || ['mp4', 'webm', 'mov', 'm4v', 'mkv'].includes(ext)) return 'video';
+  if (m.startsWith('audio/') || ['mp3', 'wav', 'ogg', 'm4a', 'flac'].includes(ext)) return 'audio';
+  if (m === 'application/pdf' || ext === 'pdf') return 'pdf';
+  if (['xlsx', 'xls', 'csv', 'tsv', 'ods'].includes(ext) || m.includes('spreadsheet') || m === 'text/csv') return 'spreadsheet';
+  if (['pptx', 'ppt', 'odp'].includes(ext) || m.includes('presentation')) return 'presentation';
+  if (ext === 'md' || ext === 'markdown' || m === 'text/markdown') return 'markdown';
+  if (ext === 'html' || ext === 'htm' || m === 'text/html') return 'html';
+  if (['docx', 'doc', 'odt', 'rtf', 'txt'].includes(ext) || m.includes('wordprocessing')) return 'log';
+  if (['zip', 'tar', 'gz', 'tgz', 'bz2', 'xz', '7z'].includes(ext)) return 'filezip';
   if (LANG[ext] || ['java', 'kt', 'rb', 'php', 'cpp', 'hpp', 'cs', 'swift', 'dockerfile', 'toml', 'ini'].includes(ext)) return 'code';
   return 'file';
+}
+
+/** Icon name (Icon.svelte) for a deliverable / artifact record. */
+export function iconOfArtifact(a: { kind?: string; workspace_path?: string | null; title?: string; mime?: string | null }): string {
+  if (a.kind === 'chart') return 'chart';
+  if (a.kind === 'report') return 'report';
+  if (a.kind === 'presentation') return 'presentation';
+  if (a.kind === 'spreadsheet') return 'spreadsheet';
+  if (a.kind === 'html') return 'html';
+  if (a.kind === 'image' || a.kind === 'video' || a.kind === 'audio' || a.kind === 'pdf') return a.kind;
+  return fileIcon(a.workspace_path ?? a.title ?? '', 'file', a.mime ?? '');
 }
 
 /** A small CSV parser for previews (quoted fields, commas or tabs). Caps rows so a large file never freezes the page. */

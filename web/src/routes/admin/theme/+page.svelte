@@ -9,6 +9,7 @@
   import Page from '$lib/components/admin/Page.svelte';
   import State from '$lib/components/admin/State.svelte';
   import ColorField from '$lib/components/admin/ColorField.svelte';
+  import SettingsPanel from '$lib/components/admin/SettingsPanel.svelte';
   import ThemePreview from '$lib/components/admin/ThemePreview.svelte';
   import Modal from '$lib/components/Modal.svelte';
   import Icon from '$lib/components/Icon.svelte';
@@ -30,7 +31,26 @@
     } catch (e) { error = errMsg(e); }
     loading = false;
   }
-  onMount(load);
+  onMount(() => {
+    void load();
+    const onSettings = async () => {
+      try {
+        const fresh = await get('/api/admin/theme');
+        if (b && fresh?.published) {
+          b.user_choice = fresh.published.user_choice;
+          if (!dirty) {
+            b = JSON.parse(JSON.stringify(fresh.draft ?? fresh.published));
+            delete b.schema;
+            saved = JSON.stringify(b);
+          }
+        }
+        data = fresh;
+        await Promise.all([loadMe(), loadPublic()]);
+      } catch { /* ignore */ }
+    };
+    window.addEventListener('semechka:settings', onSettings);
+    return () => window.removeEventListener('semechka:settings', onSettings);
+  });
   const dirty = $derived(!!b && JSON.stringify(b) !== saved);
   const hasDraft = $derived(!!data?.draft);
 
@@ -136,6 +156,11 @@
             <span class="hint">Per-role and per-team defaults can be set in All settings → Default theme.</span></div>
           <label class="row"><input type="checkbox" bind:checked={b.follow_system} /> <span>Follow each device's light or dark setting <span class="hint">(Light and Dark switch; Custom switches between its two versions; Graphite stays as it is)</span></span></label>
           <label class="row"><input type="checkbox" bind:checked={b.user_choice} /> <span>Let people choose their own theme in the account menu</span></label>
+        </div></section>
+
+        <section class="panel"><div class="panel-h"><h3>User personalisation policies</h3></div><div class="panel-b">
+          <p class="hint" style="margin:0 0 10px">Control which personalisation options people can adjust for themselves in Account settings and Spotlight. Each toggle saves directly to organisation settings (with optional role, team or user overrides).</p>
+          <SettingsPanel keys={['theme.user_choice', 'theme.user_accent', 'theme.user_background', 'theme.user_background_image', 'theme.user_typography']} searchable={false} />
         </div></section>
 
         <section class="panel"><div class="panel-h"><h3>Custom theme</h3>

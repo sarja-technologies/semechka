@@ -1,5 +1,14 @@
 # Release notes
 
+## 0.25.0 (Personalisation, Navigation & Interface Refinement)
+
+Additive tables only (`wp_project_meta`, `chat_conversation_projects`, plus `film_nodes` / `film_productions` registered in `migrations.UNVERSIONED_TABLES` alongside `WORK2_TABLES`). Full details: `docs/work2/RELEASE_025.md` and `docs/ICONOGRAPHY.md`.
+
+- **Comprehensive Account Personalisation with Server-Side Policy Enforcement**: Theme, curated/custom accent, bubble/assistant surface appearance, background colour/presets/uploads with scrim, sidebar appearance, density, font size, conversation width, reduced motion, default landing mode (`chat` or `work`), default Chat/Work/subagent models, reasoning, permission mode (bounded by `work2.max_mode`), research depth (bounded by `work2.max_research_depth`), disabled tools unioning, notifications, and keyboard shortcuts (`PATCH /api/me`, `POST /api/me/prefs/reset`, `POST /api/me/backgrounds`). Admin allow-policies (`theme.user_*`, `nav.user_home`, `models.user_defaults`, `work2.user_defaults`) enforce `403` on blocked mutations and dynamically clamp resolved preferences.
+- **Universal `Ctrl + Space` Spotlight Command Centre**: Fixed plural `/api/search` category filters, added the `Knowledge` tab, split `Chats` vs `Work`, switched Work search deep-links to `/work/c/<cid>` & `/work/p/<pid>`, and added direct inline setting controls inside Spotlight without full-page redirects.
+- **Rebuilt Left Sidebar & Unified Project Workspaces**: Quiet ChatGPT-inspired left rail with `Pinned`, `Projects` (`Show more` + drop targets opening `/work/p/<pid>`), and collapsible `Recents` with filter/compose controls, plain rows, `Move to project` context menus, and drag-and-drop. Both Chat and Work conversations can be created inside, searched inside, or moved into/between/out of projects preserving runs, messages, sources, and artifacts.
+- **Simplified Model Chooser, Accessible Menus & Modern Iconography**: Clean inline model & effort pickers with optional toggled details, reusable `Popover` / `Menu` / `Select` primitives, interactive `PluginsPopover` and `FilesMenu`, uniform `24×24` (`1.75` stroke) SVG icons, and resolution of the `test_upgrade_020.py` `film_nodes` / `film_productions` downgrade table regression.
+
 ## 0.21.0 (Pictures and videos are separate pipelines)
 
 No schema change. Full description: `docs/IMAGES_PIPELINE.md`.

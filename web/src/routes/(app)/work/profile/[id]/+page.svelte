@@ -10,10 +10,19 @@
   import KnowledgeList from '$lib/components/work2/KnowledgeList.svelte';
   import MemoryList from '$lib/components/work2/MemoryList.svelte';
   import * as W from '$lib/work2/client';
-  import { MODE_HINT, MODE_LABEL, modeAllowed, selectProfile, upsertProfile, w2, loadProfiles } from '$lib/work2/store.svelte';
+  import { MODE_HINT, MODE_LABEL, ROLE_LABEL, modeAllowed, modelDisplay, selectProfile, upsertProfile, w2, loadProfiles } from '$lib/work2/store.svelte';
   import { MODES, type ExecPrefs, type Mode, type ModelPrefs, type Profile, type ResearchPrefs } from '$lib/work2/types';
   import { toast } from '$lib/toast.svelte';
   import { ApiError } from '$lib/api';
+
+  const f2Ui = import.meta.glob('/src/lib/components/ui/Select.svelte', { eager: true }) as Record<string, { default: any }>;
+  const SelectComp = f2Ui['/src/lib/components/ui/Select.svelte']?.default ?? null;
+  const SUBAGENT_ROLES = ['subagent', 'research', 'coding', 'review'] as const;
+  const workReadyModels = $derived(w2.models.filter((m) => m.work_ready));
+  const roleModelOptions = $derived([
+    { value: '', label: 'Same as orchestrator' },
+    ...workReadyModels.map((m) => ({ value: m.id, label: modelDisplay(m) }))
+  ]);
 
   const pid = $derived(page.params.id ?? '');
   let p = $state<Profile | null>(null), phase = $state<'loading' | 'ready' | 'missing' | 'error'>('loading'), loadErr = $state('');
@@ -84,6 +93,40 @@
           <p class="hint">The model that runs your Work. It chooses and loads every other model it needs itself: helpers, pictures and videos.</p>
           <ModelPicker scope="profile" overrides={models} onchange={async (next) => { models = { ...next }; }} />
         </section>
+
+        <details class="adv-roles">
+          <summary>Advanced subagent role routing</summary>
+          <p class="hint">Optionally pin specific models for specialised subagent roles.</p>
+          <div class="role-grid">
+            {#each SUBAGENT_ROLES as role (role)}
+              <div class="field">
+                <label for={`pf-role-${role}`}>{ROLE_LABEL[role] ?? role}</label>
+                {#if SelectComp}
+                  <SelectComp
+                    id={`pf-role-${role}`}
+                    value={models[role] ?? ''}
+                    options={roleModelOptions}
+                    searchable={workReadyModels.length > 6}
+                    placeholder="Same as orchestrator"
+                    ariaLabel={`${ROLE_LABEL[role] ?? role} model`}
+                    onchange={(v: string) => { models = { ...models, [role]: v || undefined }; }}
+                  />
+                {:else}
+                  <select
+                    id={`pf-role-${role}`}
+                    class="input"
+                    value={models[role] ?? ''}
+                    onchange={(e) => { const v = (e.currentTarget as HTMLSelectElement).value; models = { ...models, [role]: v || undefined }; }}
+                  >
+                    {#each roleModelOptions as opt (opt.value)}
+                      <option value={opt.value}>{opt.label}</option>
+                    {/each}
+                  </select>
+                {/if}
+              </div>
+            {/each}
+          </div>
+        </details>
 
         <section id="research">
           <h2>Research</h2>
@@ -171,8 +214,13 @@
   .modes { display: grid; gap: 6px; }
   .mode { align-items: flex-start; } .mode input { margin-top: 3px; } .mode > span { display: grid; gap: 1px; }
   .mode .hint { margin: 0; } .mode.off { opacity: 0.55; cursor: not-allowed; }
+  .adv-roles { margin: 14px 0 4px; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 12px; background: var(--surface); }
+  .adv-roles summary { cursor: pointer; font-size: 13.5px; font-weight: 500; color: var(--fg); }
+  .adv-roles .hint { margin: 6px 0 10px; }
+  .role-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; }
+  .role-grid .field { margin-bottom: 4px; }
   .savebar { position: sticky; bottom: 0; z-index: 5; display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 10px 0; background: var(--bg); border-top: 1px solid var(--border); margin-top: -1px; }
   .savebar span { margin-right: auto; }
   @media (max-width: 1000px) { .toc { display: none; } .set { padding: 16px 16px 64px; } }
-  @media (max-width: 520px) { .two { grid-template-columns: 1fr; } }
+  @media (max-width: 520px) { .two, .role-grid { grid-template-columns: 1fr; } }
 </style>

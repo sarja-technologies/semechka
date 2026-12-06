@@ -2,7 +2,8 @@
 
 > **Historical reference (Work v1, 0.6.0–0.7.0).** This document describes the original single-container Work Mode (`/api/work/*`, `work_svc.py`, `work_sessions` / `work_events`).
 >
-> **Current Work Architecture (0.24.0 / Work v2):** Semechka Work has been rebuilt around the durable multi-agent orchestrator (`backend/semechka/work/`, `/api/work/v2/*`), `wp_*` / `wk_*` tables, typed SSE streaming, unified SPA navigation, artifact versioning, and Spotlight search. See:
+> **Current Work Architecture (0.25.0 / Work v2):** Semechka Work has been rebuilt around the durable multi-agent orchestrator (`backend/semechka/work/`, `/api/work/v2/*`), `wp_*` / `wk_*` tables, typed SSE streaming, unified SPA navigation, unified Project Workspaces (`/work/p/<pid>` for both Chat & Work), policy-enforced personalisation, artifact versioning, and the `Ctrl + Space` Spotlight command centre. See:
+> - [Release 0.25.0 Reference](work2/RELEASE_025.md) — personalisation policies, navigation fixes, project workspaces, Spotlight inline controls, and iconography
 > - [Work 0.24.0 Overhaul Reference](work2/WORK_OVERHAUL_024.md) — current backend/frontend contracts, APIs, and components
 > - [Work v2 Implementation Plan](work2/PLAN.md) — Phase One overhaul design and infrastructure layout
 > - [Architecture](ARCHITECTURE.md) — system-wide overview including Work v2 and `search_svc`

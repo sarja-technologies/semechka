@@ -4,7 +4,7 @@
   import Icon from '$lib/components/Icon.svelte';
   import ArtifactViewer from './ArtifactViewer.svelte';
   import { artifact as loadArtifact, artifactContentUrl } from '$lib/work2/client';
-  import { bytes, day, fileIcon } from '$lib/work2/format';
+  import { bytes, day, iconOfArtifact } from '$lib/work2/format';
   import { panel, showAllArtifacts } from '$lib/work2/panel.svelte';
   import { artifactName, kindLabel } from '$lib/work2/sidebar.ts';
   import type { ArtifactRec } from '$lib/work2/types';
@@ -65,10 +65,7 @@
   const list = $derived(filter === 'all' ? allShown : allShown.filter((a) => bucketOf(a) === filter));
 
   function iconOf(a: ArtifactRec): string {
-    if (a.kind === 'chart') return 'usage';
-    if (a.kind === 'presentation') return 'presentation';
-    if (a.kind === 'spreadsheet') return 'spreadsheet';
-    return fileIcon(a.workspace_path ?? a.title, 'file', a.mime ?? '');
+    return iconOfArtifact(a);
   }
 
   function open(a: ArtifactRec) {

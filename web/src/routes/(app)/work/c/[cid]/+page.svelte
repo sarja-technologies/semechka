@@ -4,22 +4,27 @@
   import WorkConversation from '$lib/components/work2/WorkConversation.svelte';
   import * as W from '$lib/work2/client';
   import { panel, showTab } from '$lib/work2/panel.svelte';
-  import { openProject, selectProfile, w2 } from '$lib/work2/store.svelte';
+  import { openProject, selectProfile, upsertConversation, w2 } from '$lib/work2/store.svelte';
 
   const highlightMsgId = $derived(page.url.searchParams.get('m') || null);
   const artifactParam = $derived(page.url.searchParams.get('artifact') || null);
 
-  // A chat keeps its own profile and project, however it was opened (a link, a reload, Back, the sidebar). Its profile becomes
-  // the active one when it is one of this person's, and its project is loaded into the list the conversation screen reads.
-  // A chat that cannot be read here is left to the conversation screen, which shows its own error.
+  // A conversation keeps its own profile and project, however it was opened (a link, a reload, Back, the sidebar).
   $effect(() => {
     const id = page.params.cid ?? '';
     if (!id || !w2.profilesLoaded) return;
     let current = true;
     W.conversation(id).then(async (c) => {
       if (!current) return;
-      if (c.profile_id !== w2.profileId && w2.profiles.some((p) => p.id === c.profile_id)) await selectProfile(c.profile_id);
-      if (current && c.project_id) await openProject(c.project_id).catch(() => undefined);
+      if (c.profile_id !== w2.profileId && w2.profiles.some((p) => p.id === c.profile_id)) {
+        await selectProfile(c.profile_id);
+      }
+      if (!current) return;
+      upsertConversation(c);
+      w2.selectedProjectId = c.project_id ?? null;
+      if (c.project_id) {
+        await openProject(c.project_id).catch(() => undefined);
+      }
     }).catch(() => undefined);
     return () => { current = false; };
   });

@@ -21,7 +21,7 @@ from .gate import WorkError
 from .journal import (clock, closing, finish_plan, run_clock, stage, at_run_second, LEAD_SHARE_FRAC, NESTED_SLOTS, end_reserve, lead_protect, MIN_SHARE, AGENT_LIVE, AGENT_TERMINAL, CALL_TERMINAL, LEAD_KEY, RUN_TERMINAL, TASK_TERMINAL, Limits, agent_title,
                       clip, dec, dec_json, enc, enc_json, final_reserve, first_line, limits, run_closing, take)
 from .models import (WkAgent, WkExecSession, WkInbox, WkPlanVersion, WkRun, WkSource, WkStep, WkTask, WkToolCall,
-                     WorkConversation, WorkMessage, WorkProfile, WorkProject)
+                     WorkConversation, WorkConversationMeta, WorkMessage, WorkProfile, WorkProject)
 from . import policy
 from .models import WkEvent
 
@@ -213,10 +213,9 @@ def fit_reasoning(choice: str, levels: list[str]) -> str | None:
     return None
 
 
-def reasoning_for(s, run: WkRun, info: ModelInfo | None) -> str | None:
-    """The reasoning choice for one model call: the conversation's, else the project's, else the profile's. None (the model's
-    own default) when nothing is chosen or this model does not have that choice. Read on every call, so a change applies at
-    the next step."""
+def reasoning_for(s, run: WkRun, info: ModelInfo | None, *, st=None) -> str | None:
+    """The reasoning choice for one model call: conversation -> project -> profile -> account -> None (model default).
+    Read on every call, so a change applies at the next step."""
     if info is None:
         return None
     conv, proj, prof = (s.get(WorkConversation, run.conversation_id),
@@ -228,7 +227,34 @@ def reasoning_for(s, run: WkRun, info: ModelInfo | None) -> str | None:
             return None
         if v in REASONING:
             return fit_reasoning(v, info.caps.reasoning_levels)
+    if st is not None:
+        _, principal = principal_of(s, run.user_id)
+        if principal is not None:
+            v = gate.user_work_prefs(st, s, principal).get("default_reasoning")
+            if v == "default":
+                return None
+            if v in REASONING:
+                return fit_reasoning(v, info.caps.reasoning_levels)
     return None
+
+
+def effective_research_depth(
+    st, s, principal, conv: WorkConversation | None, prof: WorkProfile | None, *, run_strategy: str | None = None
+) -> str:
+    """conversation -> profile -> user default_research_depth -> 'standard', capped by work2.max_research_depth."""
+    conv_meta = s.get(WorkConversationMeta, conv.id) if conv is not None else None
+    conv_rp = ((conv_meta.tags_json if conv_meta is not None and isinstance(conv_meta.tags_json, dict) else {}).get("research_prefs") or {})
+    prof_rp = (prof.research_prefs if prof is not None else None) or {}
+    up = gate.user_work_prefs(st, s, principal) if principal is not None else {}
+    raw = conv_rp.get("depth") or prof_rp.get("depth")
+    if not raw and run_strategy == "deep":
+        raw = "deep"
+    if not raw:
+        raw = up.get("default_research_depth") or "standard"
+    if raw not in gate.DEPTH_ORDER:
+        raw = "standard"
+    cap = gate.max_research_depth(st, s, principal) if principal is not None else "deep"
+    return gate.cap_research_depth(raw, cap)
 
 
 def apply_mode(st, s, principal, conv: WorkConversation) -> None:
@@ -299,6 +325,16 @@ def choose_model(st, s, principal, role: str, run_or_conv, *, requested: str | N
                                          "one. Give the helper another model, or leave the model out.", 422)
         return info
     pref_role = ROLE_PREF.get(role, "subagent")
+    up = gate.user_work_prefs(st, s, principal)
+    if pref_role == "orchestrator":
+        if "orchestrator" not in prefs and up.get("default_model_work"):
+            prefs["orchestrator"] = up["default_model_work"]
+    elif pref_role not in prefs and not prefs.get("subagent"):
+        dsm = up.get("default_subagent_models") or {}
+        if dsm.get(pref_role):
+            prefs[pref_role] = dsm[pref_role]
+        elif dsm.get("subagent"):
+            prefs["subagent"] = dsm["subagent"]
     has_role_pref = bool(prefs.get(pref_role) or prefs.get("subagent"))
     if role != "lead" and pref_role not in prefs and prefs.get("subagent"):
         prefs[pref_role] = prefs["subagent"]
@@ -411,8 +447,11 @@ def new_run(st, s, *, user, principal, conv: WorkConversation, goal: str, strate
     # policy and credential protection (policy.forbidden) apply in every mode.
     mode = gate.effective_mode(st, s, principal, profile_mode=prof.permission_mode,
                                project_mode=proj.permission_mode if proj else None, conversation_mode=conv.permission_mode)
+    eff_depth = effective_research_depth(st, s, principal, conv, prof)
     if strategy not in STRATEGIES:
-        strategy = "deep" if (prof.research_prefs or {}).get("depth") == "deep" else "auto"
+        strategy = "deep" if eff_depth == "deep" else "auto"
+    elif strategy == "deep" and gate.max_research_depth(st, s, principal) != "deep":
+        strategy = "auto"
     pl = prof.limits or {}
 
     def lim(key, default, ceiling):

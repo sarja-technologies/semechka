@@ -2,7 +2,10 @@
 // the person's profiles, the active profile's projects and conversations, and their background runs. Everything here is what
 // the server returned; nothing is simulated or kept beyond this tab, except two per-browser conveniences in localStorage
 // (the active profile, which projects are expanded).
+import { goto } from '$app/navigation';
+import { ApiError } from '../api';
 import { app } from '../session.svelte';
+import { toast } from '../toast.svelte';
 import { gate, loadGate } from './gate.svelte';
 import * as W from './client';
 import { nameMany, nameOne } from './modelname';
@@ -240,6 +243,42 @@ export async function pinWorkConversation(cid: string, pinned: boolean) {
   const c = await W.updateConversation(cid, { pinned });
   upsertConversation(c);
   return c;
+}
+
+export async function pinWorkProject(prj: string, pinned: boolean) {
+  const p = await W.updateProject(prj, { pinned });
+  upsertProject(p);
+  return p;
+}
+
+export async function moveWorkConversation(cid: string, projectId: string | null) {
+  const prevPid = w2.conversations.find((c) => c.id === cid)?.project_id ?? null;
+  try {
+    const c = await W.updateConversation(cid, { project_id: projectId });
+    if (c.profile_id && c.profile_id !== w2.profileId) {
+      dropConversation(cid);
+    } else {
+      upsertConversation(c);
+    }
+    const ids = [...new Set([prevPid, projectId].filter((x): x is string => !!x))];
+    if (ids.length) {
+      void Promise.all(ids.map((id) => W.project(id).then((p) => upsertProject(p)).catch(() => undefined)));
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('sem:project-conversations-changed', { detail: { projectIds: ids } }));
+      }
+    }
+    return c;
+  } catch (e) {
+    const msg = e instanceof ApiError && e.status === 409
+      ? (e.message || 'Stop the active run before moving this conversation.')
+      : W.errMsg(e);
+    toast(msg, 'bad');
+    throw e;
+  }
+}
+
+export function openConversation(item: { id: string; kind: 'chat' | 'work' }) {
+  return goto(item.kind === 'work' ? `/work/c/${encodeURIComponent(item.id)}` : `/chat/${encodeURIComponent(item.id)}`);
 }
 
 export async function renameWorkConversation(cid: string, title: string) {

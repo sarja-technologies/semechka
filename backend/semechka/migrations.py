@@ -778,7 +778,11 @@ def apply(db: Database, data_dir: Path | None = None) -> list[str]:
 # version is not raised (that would make the previous release refuse the data). `downgrade` still removes them.
 from .work.models import WORK2_TABLES  # noqa: E402  (0.22.0 Work overhaul: additive tables)
 
-UNVERSIONED_TABLES = ["studio_projects", "editor_projects", "studio3d_jobs", "studio3d_uploads", "studio3d_projects", "api_tokens", "agent_job_records"] + WORK2_TABLES  # 0.9.0 OpenJutsu Studio projects; 0.14.0 Video Editor projects; 0.18.0 3D Studio; 0.20.0 MCP scoped tokens & batch/idempotency records
+UNVERSIONED_TABLES = [
+    "film_nodes", "film_productions",
+    "studio_projects", "editor_projects", "studio3d_jobs", "studio3d_uploads", "studio3d_projects",
+    "api_tokens", "agent_job_records",
+] + WORK2_TABLES  # 0.9.0 OpenJutsu Studio projects; 0.14.0 Video Editor projects; 0.18.0 3D Studio; 0.20.0 MCP scoped tokens & batch/idempotency records; 0.25.0 film productions/nodes
 
 
 def downgrade(db: Database, target: int, data_dir: Path | None = None) -> list[str]:

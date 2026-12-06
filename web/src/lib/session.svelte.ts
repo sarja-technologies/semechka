@@ -1,5 +1,12 @@
 import { get, post, setCsrf, ApiError } from './api';
 import { applyTheme, type ThemeBundle } from './theme/theme';
+import {
+  applyPersonalisation,
+  clearPersonalisationPreview,
+  getPersonalisationPreview,
+  setPreviewHook,
+  type ResolvedPersonalisation
+} from './theme/personalise';
 import { loadGate } from './work2/gate.svelte'; // ---- work2:web ----
 
 export type Brand = Record<string, any>;
@@ -58,7 +65,7 @@ export async function logout() {
   // The SSO endpoint ends the local session for everyone and says where to go if the identity provider has its own sign-out.
   let redirect: string | null = null;
   try { redirect = (await post('/api/sso/logout'))?.redirect ?? null; } catch { /* already signed out */ }
-  app.me = null; setCsrf('');
+  app.me = null; setCsrf(''); clearPersonalisationPreview(); refreshTheme();
   if (redirect && typeof location !== 'undefined') location.assign(redirect);
 }
 
@@ -75,13 +82,35 @@ export function applyBrand(b: Brand) {
   }
 }
 
-/** The theme this person sees: their own choice when the organisation allows one, else the organisation's default. */
+/** The theme & personalisation this person sees: their own choices when the organisation allows them, else defaults. */
 export function refreshTheme() {
+  setPreviewHook(refreshTheme);
   const t: ThemeBundle = app.me?.ui?.theme ?? app.publicTheme ?? {};
-  const choice = app.me ? app.me.ui.theme.active : undefined;
+  const preview = app.me ? getPersonalisationPreview() : null;
+  const serverResolved: ResolvedPersonalisation | undefined = app.me?.ui?.personalisation?.resolved;
+  const effectiveResolved: ResolvedPersonalisation | undefined =
+    serverResolved || preview ? { ...(serverResolved ?? {}), ...(preview ?? {}) } : undefined;
+  const choice =
+    preview && 'theme' in preview && preview.theme !== undefined
+      ? (preview.theme || t.default)
+      : (app.me ? app.me.ui.theme.active : undefined);
   app.themePref = choice ?? t.default ?? 'light';
   // the server falls back to the default when the saved choice is no longer allowed, so only a match is personal
-  const personal = !!choice && choice === app.me?.user?.prefs?.theme;
-  const r = applyTheme(choice, t, app.me?.user?.prefs?.density || app.me?.ui?.density || t.density, personal);
-  if (r) { app.themeName = r.name; app.themeVariant = r.variant; }
+  const personal = !!choice && (
+    (preview !== null && 'theme' in preview && preview.theme !== null) ||
+    choice === app.me?.user?.prefs?.theme
+  );
+  const density = effectiveResolved?.density || app.me?.user?.prefs?.density || app.me?.ui?.density || t.density;
+  const r = applyTheme(choice, t, density, personal);
+  if (r) {
+    app.themeName = r.name;
+    app.themeVariant = r.variant;
+    const hasExplicitSidebarWidth =
+      (preview !== null && 'sidebar_width' in preview && preview.sidebar_width != null) ||
+      app.me?.user?.prefs?.sidebar_width != null;
+    applyPersonalisation(effectiveResolved ?? {}, r.values, r.variant, undefined, {
+      hasExplicitSidebarWidth,
+      baseBundle: t
+    });
+  }
 }

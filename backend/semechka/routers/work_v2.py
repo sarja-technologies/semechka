@@ -29,7 +29,7 @@ from ..work import deps2, engine, events, policy, runs, storage
 from ..work import settings as wsettings
 from ..work import profiles as P
 from ..work.contracts import ExecUnavailable
-from ..work.gate import WorkError, ceiling, check, work2_gate
+from ..work.gate import WorkError, ceiling, check, user_work_prefs, work2_gate
 from ..work.journal import limits
 from ..work.models import WkAgent, WkExecSession, WkRun, WorkArtifact2, WorkConversation, WorkProfile, WorkProject, WorkSource
 from ..work.tools import core
@@ -203,6 +203,9 @@ def _compute_capabilities(ctx: Ctx, profile_id: str | None = None) -> dict:
         sc = run(P.for_user, st, s, p, profile_id)
         prof = s.get(WorkProfile, sc.profile_id)
         disabled = set(((prof.tool_prefs or {}).get("disabled") if prof else None) or [])
+    up = user_work_prefs(st, s, p)
+    if up.get("disabled_tool_names"):
+        disabled |= set(up["disabled_tool_names"])
     try:
         be = deps2.exec_backend(st, s)
     except Exception:

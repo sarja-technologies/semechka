@@ -271,6 +271,18 @@ DEFS: list[Def] = [
         "bool", True, edit_perm="admin.branding", public=True),
     Def("theme.user_choice", TH, "Let people choose their own theme", "When off, everyone sees the default theme.",
         "bool", True, edit_perm="admin.branding", public=True),
+    Def("theme.user_accent", TH, "Let people customise accent and message colours",
+        "When off, accent colour, message bubble colour, alignment and appearance follow the organisation theme.",
+        "bool", True, scopes=["deployment", "role", "team"], merge="false_wins", edit_perm="admin.branding", public=False),
+    Def("theme.user_background", TH, "Let people choose chat and sidebar background colours",
+        "When off, surface colours follow the organisation theme.",
+        "bool", True, scopes=["deployment", "role", "team"], merge="false_wins", edit_perm="admin.branding", public=False),
+    Def("theme.user_background_image", TH, "Let people set custom chat background images or presets",
+        "When off, background image presets and uploads are disabled.",
+        "bool", True, scopes=["deployment", "role", "team"], merge="false_wins", edit_perm="admin.branding", public=False),
+    Def("theme.user_typography", TH, "Let people customise typography and density",
+        "Governs user overrides for density, base text size and conversation width.",
+        "bool", True, scopes=["deployment", "role", "team"], merge="false_wins", edit_perm="admin.branding", public=False),
     Def("theme.custom", TH, "Custom theme", "Every colour token for the light and dark variants. Edit it in the theme "
         "editor; publishing checks contrast.", "json", None, edit_perm="admin.branding", public=True, widget="theme",
         validator=lambda v: v if v is None else _theme().validate_custom(v)),
@@ -334,8 +346,11 @@ DEFS: list[Def] = [
         scopes=["deployment"], edit_perm="admin.branding", public=True, validator=lambda v: _strlen(v, 0, 300)),
     # ---- navigation ----
     Def("nav.home", N, "Start page", "Where users land after signing in.", "enum", "chat",
-        choices=["chat", "code", "image", "video", "audio", "knowledge", "usage"],
+        choices=["chat", "work", "code", "image", "video", "audio", "knowledge", "usage"],
         scopes=["deployment", "role", "team", "user"], edit_perm="admin.navigation"),
+    Def("nav.user_home", N, "Let people choose their start page",
+        "When off, everyone lands on the organisation's configured start page.",
+        "bool", True, scopes=["deployment", "role", "team"], merge="false_wins", edit_perm="admin.navigation", public=False),
     Def("nav.sidebar_collapsed", N, "Collapse sidebar by default", "", "bool", False,
         scopes=["deployment", "role", "team", "user"], edit_perm="admin.navigation"),
     Def("nav.items", N, "Navigation items", "Order, labels and visibility. Hiding an item never removes the "
@@ -748,6 +763,9 @@ DEFS: list[Def] = [
           "use is skipped.", "string", "", scopes=["deployment", "role", "team", "user"], edit_perm="admin.models.defaults",
           validator=lambda v: _strlen(v, 0, 32)) for op, lbl in [
         ("chat", "chat"), ("vision", "image analysis"), ("code", "code"), ("image", "image generation"), ("video", "video generation")]],
+    Def("models.user_defaults", N, "Let people set personal default models",
+        "When off, default chat, Work and subagent models follow organisation defaults.",
+        "bool", True, scopes=["deployment", "role", "team"], merge="false_wins", edit_perm="admin.models.defaults", public=False),
     # ---- how models are listed (presentation only; who may use a model is decided by access rules) ----
     Def("models.display.names", N, "Model names shown", "alias: the name an administrator gave it. real: the name the "
         "engine reports. both: the alias with the real name beneath it. A model without an alias always shows its real "
@@ -903,6 +921,13 @@ DEFS: list[Def] = [
         "The most a person may choose in Work: Ask, Automatic, or full (shown as Skip permissions). A conversation's choice wins over its project's and profile's.",
         "enum", "auto", choices=["ask", "auto", "full"], scopes=["deployment", "role", "team", "user"], merge="min",
         edit_perm="admin.settings.edit"),
+    Def("work2.user_defaults", W2, "Let people set personal Work defaults",
+        "When off, Work reasoning, permission mode, disabled tools and research depth follow profile or organisation defaults.",
+        "bool", True, scopes=["deployment", "role", "team"], merge="false_wins", edit_perm="admin.settings.edit", public=False),
+    Def("work2.max_research_depth", W2, "Maximum research depth",
+        "Caps the deepest research depth a person or run can use (quick < standard < deep).",
+        "enum", "deep", choices=["quick", "standard", "deep"], scopes=["deployment", "role", "team"],
+        edit_perm="admin.settings.edit", public=False),
     Def("work2.exec_url", W2, "Execution host address", "HTTPS address of the Work execution host (semechka-workhost), e.g. https://aurora:8871.",
         "string", "", scopes=["deployment"], edit_perm="admin.settings.edit"),
     Def("work2.exec_key_file", W2, "Execution host key file", "File holding the request-signing key for the execution host (never shown).",

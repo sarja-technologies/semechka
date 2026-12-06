@@ -2,6 +2,7 @@
   // Execution Inspector (contextual view): shows chronological WkEvent trace, token/tool-call/wall-clock
   // budgets, active run/lease state, and a toggleable diagnostic JSON snapshot without cluttering the chat.
   import Icon from '$lib/components/Icon.svelte';
+  import Select from '$lib/components/ui/Select.svelte';
   import StatusMark from './StatusMark.svelte';
   import * as W from '$lib/work2/client';
   import { follow } from '$lib/work2/sse';
@@ -177,18 +178,18 @@
     {#if runs.length > 1}
       <div class="run-pick">
         <label for="ip-run-sel" class="tiny muted">Run</label>
-        <select
+        <Select
           id="ip-run-sel"
-          class="input run-sel"
+          compact
+          class="run-sel"
           value={target.run.id}
-          onchange={(e) => (pickedRunId = e.currentTarget.value)}
-        >
-          {#each runs as r, idx (r.run.id)}
-            <option value={r.run.id}>
-              #{idx + 1} · {r.run.status || 'unknown'} ({r.run.id.slice(0, 10)})
-            </option>
-          {/each}
-        </select>
+          options={runs.map((r, idx) => ({
+            value: r.run.id,
+            label: `#${idx + 1} · ${r.run.status || 'unknown'} (${r.run.id.slice(0, 10)})`
+          }))}
+          onchange={(v) => (pickedRunId = v)}
+          ariaLabel="Run"
+        />
       </div>
     {/if}
 
@@ -356,7 +357,7 @@
   .ip { padding: 8px 10px 16px; display: grid; gap: 10px; }
   .pad { margin: 8px 4px; }
   .run-pick { display: flex; align-items: center; gap: 8px; }
-  .run-sel { min-height: 30px; font-size: 12.5px; }
+  :global(.run-sel) { flex: 1; min-width: 0; }
 
   .sec { border: 1px solid var(--border); border-radius: var(--radius); background: var(--card-bg); padding: 10px 12px; display: grid; gap: 8px; }
   .sec-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

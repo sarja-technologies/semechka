@@ -5,6 +5,7 @@
   // - Preserves drag-resize, deep-linking, scroll memory, and mobile drawer behavior.
   import { onMount, tick, untrack } from 'svelte';
   import Icon from '$lib/components/Icon.svelte';
+  import Menu from '$lib/components/ui/Menu.svelte';
   import MediaAssetPicker from '$lib/components/media/MediaAssetPicker.svelte';
   import { contentUrl, type Asset } from '$lib/media/assets';
   import AgentChat from './AgentChat.svelte';
@@ -23,7 +24,7 @@
     openAgent, panel, resetView, savePanel, selectPrimaryTab, showTab, type PrimaryTab
   } from '$lib/work2/panel.svelte';
   import { agentName, isDone, leadId, type AgentView, type RunFold } from '$lib/work2/fold';
-  import { bytes, fileIcon, site } from '$lib/work2/format';
+  import { bytes, fileIcon, iconOfArtifact, site } from '$lib/work2/format';
   import { artifactName, kindLabel } from '$lib/work2/sidebar.ts';
   import { w2 } from '$lib/work2/store.svelte';
   import { toast } from '$lib/toast.svelte';
@@ -312,6 +313,7 @@
   // ---- overview inline interactions ----
   let createOpen = $state(false);
   let sourceMenuOpen = $state(false);
+  let sourceAddBtn: HTMLButtonElement | undefined = $state();
   let libraryOpen = $state(false);
   let uploadTarget = $state<'workspace' | 'knowledge'>('workspace');
   let sourceFilePicker: HTMLInputElement | undefined = $state();
@@ -409,11 +411,12 @@
     }
   }
 
-  function iconOfArtifact(a: ArtifactRec): string {
-    if (a.kind === 'chart') return 'usage';
-    if (a.kind === 'presentation') return 'presentation';
-    if (a.kind === 'spreadsheet') return 'spreadsheet';
-    return fileIcon(a.workspace_path ?? a.title, 'file', a.mime ?? '');
+  function attachedArtifactIcon(att: AttachedItem): string {
+    if (att.artifact_id) {
+      const match = artifacts.find((a) => a.id === att.artifact_id);
+      if (match) return iconOfArtifact(match);
+    }
+    return fileIcon(att.workspace_path ?? att.title, 'file');
   }
 
   // ---- mobile focus management ----
@@ -558,8 +561,10 @@
               <div class="src-add-wrap">
                 <button
                   type="button"
+                  bind:this={sourceAddBtn}
                   class="plus-btn"
                   onclick={() => (sourceMenuOpen = !sourceMenuOpen)}
+                  aria-haspopup="menu"
                   aria-expanded={sourceMenuOpen}
                   aria-label="Attach files or connect sources"
                   title="Attach files or add sources"
@@ -567,26 +572,31 @@
                 >
                   <Icon name="plus" size={15} />
                 </button>
-                {#if sourceMenuOpen}
-                  <div class="src-menu pop-in" role="menu" aria-label="Add source">
-                    <button type="button" role="menuitem" onclick={() => triggerSourceUpload('workspace')}>
-                      <Icon name="upload" size={14} /> Upload file to workspace
+                <Menu
+                  bind:open={sourceMenuOpen}
+                  anchor={sourceAddBtn}
+                  align="right"
+                  placement="auto"
+                  ariaLabel="Add source"
+                  width={224}
+                >
+                  <button type="button" role="menuitem" onclick={() => triggerSourceUpload('workspace')}>
+                    <Icon name="upload" size={14} /> Upload file to workspace
+                  </button>
+                  {#if knowledgeOwner}
+                    <button type="button" role="menuitem" onclick={() => triggerSourceUpload('knowledge')}>
+                      <Icon name="knowledge" size={14} /> Add to Knowledge
                     </button>
-                    {#if knowledgeOwner}
-                      <button type="button" role="menuitem" onclick={() => triggerSourceUpload('knowledge')}>
-                        <Icon name="knowledge" size={14} /> Add to Knowledge
-                      </button>
-                    {/if}
-                    {#if w2.capabilities?.media_library !== false}
-                      <button type="button" role="menuitem" onclick={() => { sourceMenuOpen = false; libraryOpen = true; }}>
-                        <Icon name="library" size={14} /> Pick from Library
-                      </button>
-                    {/if}
-                    <button type="button" role="menuitem" onclick={() => { sourceMenuOpen = false; showTab('files'); }}>
-                      <Icon name="folder" size={14} /> Browse workspace files
+                  {/if}
+                  {#if w2.capabilities?.media_library !== false}
+                    <button type="button" role="menuitem" onclick={() => { sourceMenuOpen = false; libraryOpen = true; }}>
+                      <Icon name="library" size={14} /> Pick from Library
                     </button>
-                  </div>
-                {/if}
+                  {/if}
+                  <button type="button" role="menuitem" onclick={() => { sourceMenuOpen = false; showTab('files'); }}>
+                    <Icon name="folder" size={14} /> Browse workspace files
+                  </button>
+                </Menu>
               </div>
               <input type="file" multiple hidden bind:this={sourceFilePicker} onchange={onSourceFilePicked} />
             </div>
@@ -673,12 +683,12 @@
                               </button>
                             {:else if att.artifact_id}
                               <button type="button" class="src-subrow" onclick={() => showTab('artifacts', { artifact: att.artifact_id })}>
-                                <Icon name="file" size={13} />
+                                <Icon name={attachedArtifactIcon(att)} size={13} />
                                 <span>{att.title}</span>
                               </button>
                             {:else}
                               <span class="src-subrow muted">
-                                <Icon name="file" size={13} />
+                                <Icon name={fileIcon(att.title, 'file')} size={13} />
                                 <span>{att.title}</span>
                               </span>
                             {/if}
@@ -927,17 +937,6 @@
 
   /* ---- Sources add menu & expandable groups ---- */
   .src-add-wrap { position: relative; }
-  .src-menu {
-    position: absolute; right: 0; top: 28px; z-index: 20; min-width: 210px; padding: 4px;
-    background: var(--card-bg); border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: var(--shadow);
-    display: grid; gap: 2px;
-  }
-  .src-menu button {
-    all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; padding: 7px 10px;
-    font-size: 13px; color: var(--fg-2); border-radius: var(--radius-sm); cursor: pointer;
-  }
-  .src-menu button:hover { background: var(--hover); color: var(--fg); }
-  .src-menu button:focus-visible { outline: 2px solid var(--accent); }
 
   .src-groups { display: grid; gap: 2px; }
   .src-sum {

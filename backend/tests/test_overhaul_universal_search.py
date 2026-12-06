@@ -198,16 +198,16 @@ def test_universal_search_across_all_categories_and_deep_links(owner, app, st, c
     # 2. Work conversation title & message + deep links
     r = alice.get("/api/search", params={"q": "Magnet Quench"}).json()
     wconv_hit = next(x for x in r["results"] if x["kind"] == "conversations" and x["conversation_id"] == wc.id)
-    assert wconv_hit["href"] == f"/work?c={wc.id}"
+    assert wconv_hit["href"] == f"/work/c/{wc.id}"
 
     r = alice.get("/api/search", params={"q": "cryogenic helium"}).json()
     wmsg_hit = next(x for x in r["results"] if x["kind"] == "messages" and x["message_id"] == wm.id)
-    assert wmsg_hit["href"] == f"/work?c={wc.id}&m={wm.id}"
+    assert wmsg_hit["href"] == f"/work/c/{wc.id}?m={wm.id}"
 
     # 3. Project search (name + decrypted brief/objectives)
     r = alice.get("/api/search", params={"q": "niobium-tin"}).json()
     proj_hit = next(x for x in r["results"] if x["kind"] == "projects" and x["project_id"] == pj.id)
-    assert proj_hit["href"] == f"/work?project={pj.id}"
+    assert proj_hit["href"] == f"/work/p/{pj.id}"
 
     # 4. Knowledge: WorkSource + WorkMemory + WorkFinding
     assert any(x["kind"] == "knowledge" for x in alice.get("/api/search", params={"q": "REBCO tape"}).json()["results"])
@@ -217,11 +217,11 @@ def test_universal_search_across_all_categories_and_deep_links(owner, app, st, c
     # 5. Artifacts: title + text content <= 256KB + deep links + >256KB content skipped
     r = alice.get("/api/search", params={"q": "vanadium alloy"}).json()
     art_hit = next(x for x in r["results"] if x["kind"] == "artifacts" and x["artifact_id"] == art_conv.id)
-    assert art_hit["href"] == f"/work?c={wc.id}&artifact={art_conv.id}"
+    assert art_hit["href"] == f"/work/c/{wc.id}?artifact={art_conv.id}"
 
     r = alice.get("/api/search", params={"q": "special_marker_alpha"}).json()
     art_proj_hit = next(x for x in r["results"] if x["kind"] == "artifacts" and x["artifact_id"] == art_proj.id)
-    assert art_proj_hit["href"] == f"/work?project={pj.id}&artifact={art_proj.id}"
+    assert art_proj_hit["href"] == f"/work/p/{pj.id}?artifact={art_proj.id}"
 
     r = alice.get("/api/search", params={"q": "oversize_needle_should_not_index"}).json()
     assert not any(x["artifact_id"] == art_big.id for x in r["results"])

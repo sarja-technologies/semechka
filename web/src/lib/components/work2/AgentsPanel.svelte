@@ -4,6 +4,7 @@
   // completion/failure summary, and subagent termination controls with inline confirmation.
   import Icon from '$lib/components/Icon.svelte';
   import AgentIcon from './AgentIcon.svelte';
+  import StatusMark from './StatusMark.svelte';
   import { agentActivityLabel } from '$lib/work2/activity';
   import { agentActive, agentName, isDone, leadId, roleLabel, tree, type AgentView, type RunFold, type Tree } from '$lib/work2/fold';
   import { duration, elapsed, plainWords } from '$lib/work2/format';
@@ -21,8 +22,7 @@
   let stoppingIds = $state<Record<string, boolean>>({});
   let confirmId = $state<string | null>(null);
 
-  type ConciseBadge = { word: 'Queued' | 'Working' | 'Done' | 'Failed' | 'Cancelled'; tone: 'idle' | 'run' | 'ok' | 'bad'; icon: string };
-  function statusBadge(a: AgentView): ConciseBadge {
+  function badgeWord(a: AgentView): 'Queued' | 'Working' | 'Done' | 'Failed' | 'Cancelled' {
     const ui = (a.ui_status ?? '').toLowerCase();
     const st = (a.status ?? '').toLowerCase();
     const key = ui || (
@@ -33,11 +33,11 @@
       'working'
     );
     switch (key) {
-      case 'queued': return { word: 'Queued', tone: 'idle', icon: 'ring' };
-      case 'done': return { word: 'Done', tone: 'ok', icon: 'check' };
-      case 'failed': return { word: 'Failed', tone: 'bad', icon: 'x' };
-      case 'cancelled': return { word: 'Cancelled', tone: 'idle', icon: 'stop' };
-      default: return { word: 'Working', tone: 'run', icon: 'dot' };
+      case 'queued': return 'Queued';
+      case 'done': return 'Done';
+      case 'failed': return 'Failed';
+      case 'cancelled': return 'Cancelled';
+      default: return 'Working';
     }
   }
 
@@ -82,7 +82,7 @@
     {@const act = f ? agentActivityLabel(f, a) : ''}
     {@const out = outcomeOf(a)}
     {@const isPrimary = !a.parent_agent_id || a.id === lead}
-    {@const badge = statusBadge(a)}
+    {@const bword = badgeWord(a)}
     {@const nm = displayName(a)}
     <li role="treeitem" aria-selected={sel === a.id} aria-expanded={kids.length ? true : undefined}>
       <div class="card" class:on={sel === a.id} class:sub={!isPrimary} style:--d={depth}>
@@ -93,12 +93,7 @@
             <span class="role-pill">{isPrimary ? 'Primary' : roleLabel(a.role)}</span>
             <span class="grow"></span>
             {#if ms != null}<span class="dur">{duration(ms)}</span>{/if}
-            <span class="st-badge {badge.tone}">
-              {#if badge.icon === 'dot'}<span class="dot" aria-hidden="true"></span>
-              {:else if badge.icon === 'ring'}<span class="ring" aria-hidden="true"></span>
-              {:else}<Icon name={badge.icon} size={12} />{/if}
-              <span>{badge.word}</span>
-            </span>
+            <StatusMark status={a.status} label={bword} pill />
           </div>
           {#if taskOf(a).toLowerCase() !== nm.toLowerCase()}
             <div class="task" title={taskOf(a)}>{taskOf(a)}</div>
@@ -183,17 +178,6 @@
   .role-pill { font-size: 11px; color: var(--fg-muted); background: var(--bg-2); padding: 1px 6px; border-radius: 999px; flex: none; }
   .grow { flex: 1; }
   .dur { font-size: 12px; color: var(--fg-muted); font-variant-numeric: tabular-nums; flex: none; }
-
-  .st-badge {
-    display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px;
-    font-size: 11.5px; font-weight: 500; line-height: 1.2; flex: none; background: var(--bg-2); color: var(--fg-muted);
-  }
-  .st-badge.run { background: var(--info-soft); color: var(--info); }
-  .st-badge.ok { background: var(--success-soft); color: var(--success); }
-  .st-badge.bad { background: var(--danger-soft); color: var(--danger); }
-  .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
-  .ring { width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid currentColor; flex: none; box-sizing: border-box; }
-  @media (prefers-reduced-motion: no-preference) { .st-badge.run .dot { animation: pulse 1.1s ease-in-out infinite; } @keyframes pulse { 50% { opacity: 0.3; } } }
 
   .task { font-size: 12.5px; color: var(--fg-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 12px; color: var(--fg-muted); min-width: 0; }

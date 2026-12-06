@@ -35,9 +35,31 @@
     return e.path.startsWith('uploads/') || e.path.startsWith('inbox/') ? 'source' : 'generated';
   }
   function passesOrigin(e: FileEntry): boolean {
-    if (e.kind === 'dir' || originFilter === 'all') return true;
-    return entryOrigin(e) === originFilter;
+    if (originFilter === 'all') return true;
+    const check = (entry: FileEntry, seen: Set<string>): boolean => {
+      if (entry.kind !== 'dir') return entryOrigin(entry) === originFilter;
+      if (seen.has(entry.path)) return false;
+      seen.add(entry.path);
+      const sub = dirs[entry.path];
+      if (sub?.state === 'ready') return sub.entries.some((child) => check(child, seen));
+      if (entry.path === 'uploads' || entry.path.startsWith('uploads/') || entry.path === 'inbox' || entry.path.startsWith('inbox/')) {
+        return originFilter === 'source';
+      }
+      return true;
+    };
+    return check(e, new Set());
   }
+  $effect(() => {
+    if (originFilter === 'all') return;
+    for (const d of Object.values(dirs)) {
+      if (d.state !== 'ready') continue;
+      for (const e of d.entries) {
+        if (e.kind === 'dir' && !dirs[e.path]) {
+          untrack(() => { void load(e.path); });
+        }
+      }
+    }
+  });
 
   async function load(path: string) {
     dirs[path] = { state: 'loading', entries: dirs[path]?.entries ?? [] };
@@ -143,26 +165,57 @@
     void uploadFiles([...e.dataTransfer.files], target);
   }
 
-  // Context menu (right-click or ⋯ button)
-  let ctxMenu = $state<{ entry: FileEntry; x: number; y: number } | null>(null);
+  // Context menu (right-click or ⋯ button) with Arrow-key navigation & focus restoration
+  let ctxMenu = $state<{ entry: FileEntry; x: number; y: number; returnTo: HTMLElement | null } | null>(null);
+  function closeCtx(restore = false) {
+    const ret = ctxMenu?.returnTo ?? null;
+    ctxMenu = null;
+    if (restore && ret?.isConnected) void tick().then(() => ret.focus());
+  }
   function openCtx(ev: MouseEvent, entry: FileEntry) {
     ev.preventDefault();
     ev.stopPropagation();
     const x = Math.min(ev.clientX || 200, (typeof innerWidth === 'number' ? innerWidth : 1024) - 220);
     const y = Math.min(ev.clientY || 200, (typeof innerHeight === 'number' ? innerHeight : 768) - 200);
-    ctxMenu = { entry, x, y };
+    const returnTo = (ev.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>('[data-row]') ?? (document.activeElement as HTMLElement | null);
+    ctxMenu = { entry, x, y, returnTo };
     void tick().then(() => document.querySelector<HTMLElement>('.fctx [role="menuitem"]')?.focus());
   }
   function openCtxBtn(ev: MouseEvent, entry: FileEntry) {
     ev.stopPropagation();
-    const r = (ev.currentTarget as HTMLElement).getBoundingClientRect();
+    const btn = ev.currentTarget as HTMLElement;
+    const r = btn.getBoundingClientRect();
     const x = Math.min(r.left, (typeof innerWidth === 'number' ? innerWidth : 1024) - 220);
     const y = Math.min(r.bottom + 4, (typeof innerHeight === 'number' ? innerHeight : 768) - 200);
-    ctxMenu = ctxMenu?.entry.path === entry.path ? null : { entry, x, y };
+    ctxMenu = ctxMenu?.entry.path === entry.path ? null : { entry, x, y, returnTo: btn };
     if (ctxMenu) void tick().then(() => document.querySelector<HTMLElement>('.fctx [role="menuitem"]')?.focus());
   }
+  function ctxKey(ev: KeyboardEvent) {
+    const menu = ev.currentTarget as HTMLElement;
+    const items = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    const idx = items.indexOf(document.activeElement as HTMLElement);
+    if (ev.key === 'ArrowDown' && items.length) {
+      ev.preventDefault();
+      items[(idx + 1) % items.length]?.focus();
+    } else if (ev.key === 'ArrowUp' && items.length) {
+      ev.preventDefault();
+      items[(idx - 1 + items.length) % items.length]?.focus();
+    } else if (ev.key === 'Home' && items.length) {
+      ev.preventDefault();
+      items[0]?.focus();
+    } else if (ev.key === 'End' && items.length) {
+      ev.preventDefault();
+      items[items.length - 1]?.focus();
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeCtx(true);
+    } else if (ev.key === 'Tab') {
+      closeCtx(false);
+    }
+  }
   async function copyPath(p: string) {
-    ctxMenu = null;
+    closeCtx(true);
     try { await navigator.clipboard.writeText(p); toast('Path copied'); } catch { toast(p); }
   }
 
@@ -182,7 +235,7 @@
   }
 </script>
 
-<svelte:window onclick={() => { if (ctxMenu) ctxMenu = null; }} onkeydown={(e) => { if (e.key === 'Escape' && ctxMenu) ctxMenu = null; }} />
+<svelte:window onclick={() => { if (ctxMenu) closeCtx(false); }} onkeydown={(e) => { if (e.key === 'Escape' && ctxMenu) { e.preventDefault(); closeCtx(true); } }} />
 
 {#snippet level(path: string, depth: number)}
   {@const d = dirs[path]}
@@ -253,7 +306,7 @@
       <a class="btn ghost sm" href={W.wsZipUrl(owner, target)} download={target ? `${baseName(target)}.zip` : 'workspace.zip'}
          aria-label={target ? `Download ${baseName(target)} as ZIP` : 'Download workspace as ZIP'}
          title={target ? `Download ${target}/ as ZIP` : 'Download entire workspace as ZIP'} data-testid="ws-zip-download">
-        <Icon name="archive" size={14} /> ZIP
+        <Icon name="filezip" size={14} /> ZIP
       </a>
       <button class="btn ghost icon sm" onclick={refresh} aria-label="Refresh the files" title="Refresh"><Icon name="refresh" size={14} /></button>
       <input type="file" multiple hidden bind:this={picker} onchange={upload} aria-label="Files to upload" />
@@ -314,32 +367,32 @@
 {#if ctxMenu}
   {@const e = ctxMenu.entry}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-  <div class="fctx fade" role="menu" tabindex="-1" style:left="{ctxMenu.x}px" style:top="{ctxMenu.y}px" onclick={(ev) => ev.stopPropagation()}>
+  <div class="fctx fade" role="menu" tabindex="-1" aria-label="File actions" style:left="{ctxMenu.x}px" style:top="{ctxMenu.y}px" onclick={(ev) => ev.stopPropagation()} onkeydown={ctxKey}>
     {#if e.kind === 'dir'}
-      <button role="menuitem" onclick={() => { const x = e; ctxMenu = null; toggle(x); }}>
+      <button type="button" role="menuitem" onclick={() => { const x = e; closeCtx(true); toggle(x); }}>
         <Icon name="folder" size={14} /> {open[e.path] ? 'Collapse folder' : 'Expand folder'}
       </button>
-      <button role="menuitem" onclick={() => { uploadDirOverride = e.path; ctxMenu = null; picker?.click(); }}>
+      <button type="button" role="menuitem" onclick={() => { uploadDirOverride = e.path; closeCtx(false); picker?.click(); }}>
         <Icon name="upload" size={14} /> Upload into folder…
       </button>
-      <a role="menuitem" href={W.wsZipUrl(owner, e.path)} download={`${baseName(e.path)}.zip`} onclick={() => (ctxMenu = null)}>
-        <Icon name="archive" size={14} /> Download folder as ZIP
+      <a role="menuitem" href={W.wsZipUrl(owner, e.path)} download={`${baseName(e.path)}.zip`} onclick={() => closeCtx(true)}>
+        <Icon name="filezip" size={14} /> Download folder as ZIP
       </a>
-      <button role="menuitem" onclick={() => copyPath(e.path)}>
+      <button type="button" role="menuitem" onclick={() => copyPath(e.path)}>
         <Icon name="copy" size={14} /> Copy folder path
       </button>
     {:else}
-      <button role="menuitem" onclick={() => { const x = e; ctxMenu = null; toggle(x); }}>
+      <button type="button" role="menuitem" onclick={() => { const x = e; closeCtx(true); toggle(x); }}>
         <Icon name="eye" size={14} /> Preview file
       </button>
-      <a role="menuitem" href={W.wsFileUrl(owner, e.path)} download={baseName(e.path)} onclick={() => (ctxMenu = null)}>
+      <a role="menuitem" href={W.wsFileUrl(owner, e.path)} download={baseName(e.path)} onclick={() => closeCtx(true)}>
         <Icon name="download" size={14} /> Download file
       </a>
-      <button role="menuitem" onclick={() => copyPath(e.path)}>
+      <button type="button" role="menuitem" onclick={() => copyPath(e.path)}>
         <Icon name="copy" size={14} /> Copy file path
       </button>
       <hr />
-      <button role="menuitem" class="danger" onclick={() => { const p = e.path; ctxMenu = null; confirm = p; }}>
+      <button type="button" role="menuitem" class="danger" onclick={() => { const p = e.path; closeCtx(false); confirm = p; }}>
         <Icon name="trash" size={14} /> Delete file…
       </button>
     {/if}

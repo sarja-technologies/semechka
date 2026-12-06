@@ -7,14 +7,13 @@
   import { MODE_HINT, MODE_LABEL, modeAllowed, type Effective } from '$lib/work2/store.svelte';
   import * as S from '$lib/work2/setting';
   import { moveRadio } from './radiokeys';
-  // each mode's icon (the same as its chip's); its colour comes from setting.ts's permissionTone
+
   const ICON: Record<Mode, string> = { ask: 'shield', auto: 'play', full: 'warn' };
   let { eff, chosen, workspace, onchoose, close, inherit = null, inheritText = '' }:
-    { eff: Effective; chosen: Mode | null; workspace: string; onchoose: (m: Mode | null) => Promise<boolean | void>; close: () => void; inherit?: Mode | null;
-      /** the button that gives the choice back: names where the value comes from and what it is ("" = no such button) */ inheritText?: string } = $props();
+    { eff: Effective; chosen: Mode | null; workspace: string; onchoose: (m: Mode | null) => Promise<boolean | void>; close: () => void; inherit?: Mode | null; inheritText?: string } = $props();
   let confirm = $state(false), busy = $state(false);
-  // a save in progress: no second choice; a failed save says so and the menu stays open with the choice that is really saved
   let err = $state('');
+
   async function go(m: Mode | null) {
     if (busy) return;
     if (m === 'full' && !confirm) { confirm = true; return; }
@@ -35,7 +34,7 @@
         title={ok ? '' : 'Your administrator does not allow this mode'}>
         <span class="ico" aria-hidden="true"><Icon name={ICON[m]} size={16} /></span>
         <span class="tx"><span class="nm">{MODE_LABEL[m]}</span><span class="hn">{ok ? MODE_HINT[m] : 'Not allowed by your administrator.'}</span></span>
-        <span class="ck" aria-hidden="true">{#if on}<Icon name="check" size={16} />{/if}</span>
+        <span class="ck" aria-hidden="true">{#if on}<Icon name="check" size={15} />{/if}</span>
       </button>
     {/each}
   </div>
@@ -54,7 +53,6 @@
 
 <style>
   .mm { display: grid; gap: 6px; }
-  /* each permission has its colour: its icon and name, and its soft background when it is the chosen one (with a tick) */
   .opt { all: unset; box-sizing: border-box; display: flex; gap: 10px; align-items: flex-start; width: 100%; padding: 7px 8px; border-radius: var(--radius-sm); cursor: pointer; }
   .opt.danger { --c: var(--danger); --c-soft: var(--danger-soft); }
   .opt.warn { --c: var(--warn); --c-soft: var(--warn-soft); }
@@ -64,10 +62,10 @@
   .opt:disabled { opacity: 0.55; cursor: not-allowed; }
   .opt[aria-disabled='true'] { cursor: progress; }
   .ico { flex: none; display: grid; margin-top: 1px; color: var(--c, var(--fg-muted)); }
-  .ck { width: 16px; flex: none; display: grid; margin-top: 1px; color: var(--c, var(--fg)); }
-  .tx { display: grid; gap: 1px; min-width: 0; }
-  .nm { font-size: 14px; font-weight: 500; color: var(--c, var(--fg)); }
-  .hn { font-size: 12px; color: var(--fg-muted); }
+  .ck { width: 15px; flex: none; display: grid; margin-top: 1px; color: var(--c, var(--fg)); }
+  .tx { display: grid; gap: 1px; min-width: 0; flex: 1; }
+  .nm { font-size: 13.5px; font-weight: 500; color: var(--c, var(--fg)); }
+  .hn { font-size: 12px; color: var(--fg-muted); line-height: 1.35; }
   .cap { margin: 4px 0 0; font-size: 12px; color: var(--fg-2); display: flex; gap: 6px; align-items: flex-start; }
   .cap :global(svg) { flex: none; margin-top: 2px; }
   .linkish { justify-self: start; margin: 0 8px; }

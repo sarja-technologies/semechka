@@ -9,6 +9,8 @@
   // - Left '+' opens AttachCapMenu (files, library, image hint, web search depth, skills/plugins).
   import { onDestroy, onMount, tick, untrack, type Snippet } from 'svelte';
   import Icon from '$lib/components/Icon.svelte';
+  import Popover from '$lib/components/ui/Popover.svelte';
+  import Menu from '$lib/components/ui/Menu.svelte';
   import AttachCapMenu from './AttachCapMenu.svelte';
   import MediaAssetPicker from '$lib/components/media/MediaAssetPicker.svelte';
   import { contentUrl, type Asset } from '$lib/media/assets';
@@ -58,8 +60,10 @@
   let ta: HTMLTextAreaElement | undefined = $state();
   let picker: HTMLInputElement | undefined = $state();
   let plusBtn: HTMLButtonElement | undefined = $state();
+  let kindBtn: HTMLButtonElement | undefined = $state();
+  let stopBtn: HTMLButtonElement | undefined = $state();
+  let stopOptBtn: HTMLButtonElement | undefined = $state();
   let menu = $state<'attach' | 'kind' | 'stop' | null>(null);
-  let attachDir = $state<'up' | 'down'>('up');
   let pickTo: Staged['to'] = 'conversation';
 
   // Capabilities state
@@ -73,6 +77,7 @@
 
   export function focus() { ta?.focus(); }
   export function setText(t: string) { text = t; saveDraft(t); tick().then(grow); ta?.focus(); }
+  export function insertSkill(skillName: string) { handleSelectSkill(skillName); }
   export function openFiles(to: Staged['to'] = 'conversation') { choose(to); }
 
   function saveDraft(val: string) {
@@ -177,13 +182,55 @@
   const KIND_ICON: Record<Delivery, string> = { message: 'arrowup', queue: 'list', interrupt: 'stop', redirect: 'branch' };
   const canSend = $derived((!!text.trim() || files.length > 0) && !disabled && !sending && !libFetching);
 
-  function focusFirst(node: HTMLElement) { node.querySelector<HTMLElement>('[role="menuitem"], [role="menuitemradio"]')?.focus(); }
-  function menuKey(e: KeyboardEvent) {
-    if (e.key !== 'Escape') return;
-    e.preventDefault(); e.stopPropagation();
-    const wrap = (e.currentTarget as HTMLElement).closest('.pop-wrap');
+  function toggleAttachMenu() {
+    menu = menu === 'attach' ? null : 'attach';
+  }
+
+  function choose(to: Staged['to']) { pickTo = to; menu = null; picker?.click(); }
+
+  async function addLibraryAssets(assets: Asset[]) {
+    if (!assets.length) return;
+    libFetching = true;
+    try {
+      const loaded: Staged[] = [];
+      for (const a of assets) {
+        const res = await fetch(contentUrl(a), { credentials: 'same-origin' });
+        if (!res.ok) throw new Error(`Could not load ${a.name || a.id}`);
+        const blob = await res.blob();
+        const ext = a.mime?.split('/')[1]?.split(';')[0] || (a.kind === 'video' ? 'mp4' : a.kind === 'audio' ? 'mp3' : 'png');
+        const fname = a.name || `${a.kind}-${a.id}.${ext}`;
+        loaded.push({ file: new File([blob], fname, { type: a.mime || blob.type }), to: 'conversation' });
+      }
+      files = [...files, ...loaded];
+      ta?.focus();
+    } catch {
+      toast('Could not attach selected library item.', 'bad');
+    } finally {
+      libFetching = false;
+    }
+  }
+
+  function handleToggleImage() {
+    imageHint = !imageHint;
     menu = null;
-    tick().then(() => wrap?.querySelector<HTMLElement>('.wc-trig')?.focus());
+    if (imageHint && !text.trim()) {
+      text = 'Create an image of ';
+      saveDraft(text);
+      void tick().then(grow);
+    }
+    ta?.focus();
+  }
+
+  function handleSetResearch(depth: 'quick' | 'standard' | 'deep' | null, academic: boolean) {
+    const next: ResearchPrefs = {
+      ...(researchPrefs ?? localResearch),
+      depth: depth ?? undefined,
+      academic: academic || undefined
+    };
+    if (!depth) delete next.depth;
+    if (!academic) delete next.academic;
+    localResearch = next;
+    onresearch?.(next);
   }
 
   async function send() {
@@ -235,69 +282,20 @@
   function onInput() { saveDraft(text); grow(); }
   function grow() { if (!ta) return; ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight, 280)}px`; }
 
-  function toggleAttachMenu() {
-    if (menu === 'attach') { menu = null; return; }
-    if (placement === 'down' || placement === 'up') {
-      attachDir = placement;
-    } else if (plusBtn && typeof window !== 'undefined') {
-      const rect = plusBtn.getBoundingClientRect();
-      const below = window.innerHeight - rect.bottom;
-      attachDir = below >= 280 || below > rect.top ? 'down' : 'up';
-    }
-    menu = 'attach';
-  }
-
-  function choose(to: Staged['to']) { pickTo = to; menu = null; picker?.click(); }
-
-  async function addLibraryAssets(assets: Asset[]) {
-    if (!assets.length) return;
-    libFetching = true;
-    try {
-      const loaded: Staged[] = [];
-      for (const a of assets) {
-        const res = await fetch(contentUrl(a), { credentials: 'same-origin' });
-        if (!res.ok) throw new Error(`Could not load ${a.name || a.id}`);
-        const blob = await res.blob();
-        const ext = a.mime?.split('/')[1]?.split(';')[0] || (a.kind === 'video' ? 'mp4' : a.kind === 'audio' ? 'mp3' : 'png');
-        const fname = a.name || `${a.kind}-${a.id}.${ext}`;
-        loaded.push({ file: new File([blob], fname, { type: a.mime || blob.type }), to: 'conversation' });
-      }
-      files = [...files, ...loaded];
-      ta?.focus();
-    } catch {
-      toast('Could not attach selected library item.', 'bad');
-    } finally {
-      libFetching = false;
-    }
-  }
-
-  function handleToggleImage() {
-    imageHint = !imageHint;
-    menu = null;
-    if (imageHint && !text.trim()) {
-      text = 'Create an image of ';
-      saveDraft(text);
-      void tick().then(grow);
-    }
-    ta?.focus();
-  }
-
-  function handleSetResearch(depth: 'quick' | 'standard' | 'deep' | null, academic: boolean) {
-    const next: ResearchPrefs = {
-      ...(researchPrefs ?? localResearch),
-      depth: depth ?? undefined,
-      academic: academic || undefined
-    };
-    if (!depth) delete next.depth;
-    if (!academic) delete next.academic;
-    localResearch = next;
-    onresearch?.(next);
-  }
-
   function handleSelectSkill(skillName: string) {
     menu = null;
     const tag = `Use skill "${skillName}": `;
-    text = text.trim() ? `${text.trimEnd()}\n${tag}` : tag;
+    if (!text.trim()) {
+      text = tag;
+    } else if (!text.includes(tag.trim())) {
+      const a = ta?.selectionStart ?? text.length;
+      const b = ta?.selectionEnd ?? text.length;
+      const pre = text.slice(0, a);
+      const post = text.slice(b);
+      const lead = pre && !/\s$/.test(pre) ? '\n' : '';
+      const tail = post && !/^\s/.test(post) ? ' ' : '';
+      text = `${pre}${lead}${tag}${tail}${post}`;
+    }
     saveDraft(text);
     void tick().then(() => { grow(); ta?.focus(); });
   }
@@ -326,10 +324,6 @@
     e.preventDefault();
     files = [...files, ...[...e.dataTransfer.files].map((file) => ({ file, to: 'conversation' as const }))];
   }
-  function outside(e: MouseEvent) {
-    const t = e.target as HTMLElement | null;
-    if (menu && t && t.isConnected && !t.closest('.wc-pop, .wc-trig, [data-testid="attach-cap-menu"]')) menu = null;
-  }
 
   const stoppingLabel = $derived(
     cancelMode === 'graceful' ? 'Stopping gracefully…'
@@ -338,7 +332,6 @@
   );
 </script>
 
-<svelte:window onclick={outside} />
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="wc" ondragover={(e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); }} ondrop={onDrop}>
   <div class="box" class:off={disabled}>
@@ -383,22 +376,29 @@
         >
           <Icon name="plus" size={18} />
         </button>
-        {#if menu === 'attach'}
-          <div class="wc-pop {attachDir}" tabindex="-1">
-            <AttachCapMenu
-              {knowledgeLabel}
-              researchDepth={activeResearchDepth}
-              academic={activeAcademic}
-              {imageHint}
-              onAttachFiles={choose}
-              onOpenLibrary={() => { menu = null; libOpen = true; }}
-              onToggleImage={handleToggleImage}
-              onSetResearch={handleSetResearch}
-              onSelectSkill={handleSelectSkill}
-              onClose={() => { menu = null; plusBtn?.focus(); }}
-            />
-          </div>
-        {/if}
+        <Popover
+          open={menu === 'attach'}
+          anchor={plusBtn}
+          verticalAnchor={plusBtn?.closest('.box') as HTMLElement | null}
+          {placement}
+          align="left"
+          role="presentation"
+          maxHeight={480}
+          onclose={() => { if (menu === 'attach') menu = null; }}
+        >
+          <AttachCapMenu
+            {knowledgeLabel}
+            researchDepth={activeResearchDepth}
+            academic={activeAcademic}
+            {imageHint}
+            onAttachFiles={choose}
+            onOpenLibrary={() => { menu = null; libOpen = true; }}
+            onToggleImage={handleToggleImage}
+            onSetResearch={handleSetResearch}
+            onSelectSkill={handleSelectSkill}
+            onClose={() => { menu = null; plusBtn?.focus(); }}
+          />
+        </Popover>
       </span>
       <input bind:this={picker} type="file" multiple hidden onchange={picked} aria-label="Choose files" />
       <div class="ctl" onwheel={wheel}>{@render controls?.()}</div>
@@ -431,18 +431,24 @@
         {#if busy}
           {#if text.trim() || files.length || kind !== 'message'}
             <span class="pop-wrap">
-              <button type="button" class="chipb wc-trig" aria-haspopup="menu" aria-expanded={menu === 'kind'} onclick={() => (menu = menu === 'kind' ? null : 'kind')} title={KIND[kind][1]} data-testid="delivery">
+              <button type="button" bind:this={kindBtn} class="chipb wc-trig" aria-haspopup="menu" aria-expanded={menu === 'kind'} onclick={() => (menu = menu === 'kind' ? null : 'kind')} title={KIND[kind][1]} data-testid="delivery">
                 {KIND[kind][0]}<Icon name="chevdown" size={13} />
               </button>
-              {#if menu === 'kind'}
-                <div class="wc-pop up right" role="menu" tabindex="-1" aria-label="When your message is read" use:focusFirst onkeydown={menuKey}>
-                  {#each Object.entries(KIND) as [k, [l, h]] (k)}
-                    <button role="menuitemradio" aria-checked={kind === k} onclick={() => { kind = k as Delivery; menu = null; ta?.focus(); }}>
-                      <span class="ck">{#if kind === k}<Icon name="check" size={14} />{/if}</span><Icon name={KIND_ICON[k as Delivery]} size={15} /><span>{l}<small>{h}</small></span>
-                    </button>
-                  {/each}
-                </div>
-              {/if}
+              <Menu
+                open={menu === 'kind'}
+                anchor={kindBtn}
+                align="right"
+                placement="up"
+                ariaLabel="When your message is read"
+                width={300}
+                onclose={() => { if (menu === 'kind') menu = null; }}
+              >
+                {#each Object.entries(KIND) as [k, [l, h]] (k)}
+                  <button type="button" role="menuitemradio" aria-checked={kind === k} onclick={() => { kind = k as Delivery; menu = null; ta?.focus(); }}>
+                    <span class="ck">{#if kind === k}<Icon name="check" size={14} />{/if}</span><Icon name={KIND_ICON[k as Delivery]} size={15} /><span>{l}<small>{h}</small></span>
+                  </button>
+                {/each}
+              </Menu>
             </span>
             <button type="button" class="chipb steer-send" onclick={send} disabled={!canSend} aria-label="Send follow-up" title="Send follow-up (Enter)" data-testid="steer-send">
               <Icon name="arrowup" size={14} /> Send
@@ -452,6 +458,7 @@
           <span class="pop-wrap stop-group">
             <button
               type="button"
+              bind:this={stopOptBtn}
               class="stop-opt wc-trig"
               aria-label="Stop options"
               aria-haspopup="menu"
@@ -465,6 +472,7 @@
             </button>
             <button
               type="button"
+              bind:this={stopBtn}
               class="stop-sq wc-trig"
               onclick={() => triggerStop('normal')}
               oncontextmenu={onStopContext}
@@ -475,22 +483,29 @@
             >
               <span class="sq" aria-hidden="true"></span>
             </button>
-            {#if menu === 'stop'}
-              <div class="wc-pop up right" role="menu" tabindex="-1" aria-label="Stop options" data-testid="stop-menu" use:focusFirst onkeydown={menuKey}>
-                <button role="menuitem" data-stop-mode="normal" onclick={() => triggerStop('normal')}>
-                  <Icon name="stop" size={15} />
-                  <span>Stop<small>Interrupt generation, cancel active operations and return control to composer</small></span>
-                </button>
-                <button role="menuitem" data-stop-mode="graceful" onclick={() => triggerStop('graceful')}>
-                  <Icon name="pause" size={15} />
-                  <span>Graceful stop<small>Finish safe current step, checkpoint work, shut down subagents and summarize</small></span>
-                </button>
-                <button role="menuitem" class="danger-item" data-stop-mode="hard" onclick={() => triggerStop('hard')}>
-                  <Icon name="warn" size={15} />
-                  <span>Hard stop<small>Immediately terminate orchestrator, subagents, inference and container processes</small></span>
-                </button>
-              </div>
-            {/if}
+            <Menu
+              open={menu === 'stop'}
+              anchor={stopOptBtn ?? stopBtn}
+              align="right"
+              placement="up"
+              ariaLabel="Stop options"
+              testid="stop-menu"
+              width={320}
+              onclose={() => { if (menu === 'stop') menu = null; }}
+            >
+              <button type="button" role="menuitem" data-stop-mode="normal" onclick={() => triggerStop('normal')}>
+                <Icon name="stop" size={15} />
+                <span>Stop<small class="m-sub">Interrupt generation, cancel active operations and return control to composer</small></span>
+              </button>
+              <button type="button" role="menuitem" data-stop-mode="graceful" onclick={() => triggerStop('graceful')}>
+                <Icon name="pause" size={15} />
+                <span>Graceful stop<small class="m-sub">Finish safe current step, checkpoint work, shut down subagents and summarize</small></span>
+              </button>
+              <button type="button" role="menuitem" class="danger" data-stop-mode="hard" onclick={() => triggerStop('hard')}>
+                <Icon name="hardstop" size={15} />
+                <span>Hard stop<small class="m-sub">Immediately terminate orchestrator, subagents, inference and container processes</small></span>
+              </button>
+            </Menu>
           </span>
         {:else}
           <button type="button" class="round send" onclick={send} disabled={!canSend} aria-label="Send" title={disabled ? why : 'Send (Enter)'} data-testid="composer-send">
@@ -589,17 +604,7 @@
   .steer-send { font-weight: 500; color: var(--fg); border: 1px solid var(--border); }
 
   .pop-wrap { position: relative; display: inline-flex; }
-  .wc-pop { position: absolute; z-index: 46; left: 0; padding: 6px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-menu); box-shadow: var(--shadow); display: grid; gap: 1px; max-height: min(70vh, 480px); overflow-y: auto; overscroll-behavior: contain; }
-  .wc-pop.up { bottom: calc(100% + 8px); }
-  .wc-pop.down { top: calc(100% + 8px); }
-  .wc-pop.right { left: auto; right: 0; min-width: 270px; max-width: min(350px, 88vw); }
-  .wc-pop :global(button[role="menuitem"]), .wc-pop :global(button[role="menuitemradio"]) { font-size: 13.5px; }
-  .wc-pop > button { all: unset; box-sizing: border-box; display: flex; gap: 8px; align-items: flex-start; padding: 7px 10px; border-radius: var(--radius-sm); cursor: pointer; font-size: 13.5px; color: var(--fg); }
-  .wc-pop > button :global(svg) { flex: none; margin-top: 2px; color: var(--fg-muted); }
-  .wc-pop > button.danger-item { color: var(--danger); }
-  .wc-pop > button.danger-item :global(svg) { color: var(--danger); }
-  .wc-pop > button:hover, .wc-pop > button:focus-visible { background: var(--hover); outline: none; }
-  .wc-pop small { display: block; font-size: 12px; color: var(--fg-muted); font-weight: 400; margin-top: 1px; }
+  .m-sub { display: block; font-size: 12px; color: var(--fg-muted); font-weight: 400; margin-top: 1px; }
   .ck { width: 14px; flex: none; display: grid; margin-top: 2px; }
   .tray { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
   .fc { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 4px 3px 8px; border-radius: var(--radius-sm); background: var(--bg-2); font-size: 13px; }

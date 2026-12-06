@@ -1,6 +1,6 @@
 # semechka.
 
-**Release 0.24.0 (Semechka Work Overhaul)** — A configurable, private AI platform for your own infrastructure. By Sarja Technologies. Apache-2.0.
+**Release 0.25.0 (Personalisation, Navigation & Interface Refinement)** — A configurable, private AI platform for your own infrastructure. By Sarja Technologies. Apache-2.0.
 
 Semechka is a self-hosted web platform (FastAPI backend + SvelteKit SPA) that sits in front of your inference servers (`llama.cpp`, `vLLM` / OpenAI-compatible, `Ollama`, `Yaob`, and `Sarness Engine`). It provides multi-user accounts, deny-wins role/team/user permissions, encrypted-at-rest storage, unified **Chat** and **Work** experiences, media generation, and a durable multi-agent execution engine.
 
@@ -76,7 +76,12 @@ Inference Servers                       Execution Host (Aurora semechka-workhost
   - `ProfileScope` enforces `owner_user_id` ownership (returning uniform `404` for other users' profiles/projects/conversations/runs).
   - Enterprise workspaces and files enforce `Authz` ACL checks before decryption or indexing.
   - Administrator access to user content (`admin.content.read`) requires explicit policy enablement and a logged reason, generating an audited event visible to the affected user at `GET /api/me/content-access`.
-- **Additive Database Schema (`WORK2_TABLES`)**: All `wp_*` and `wk_*` tables—including 0.24.0's `wp_conversation_meta`, `wp_artifact_meta`, and `wp_artifact_versions`—are listed in `migrations.UNVERSIONED_TABLES` with no `ALTER` on legacy tables.
+- **Additive Database Schema (`WORK2_TABLES` & `UNVERSIONED_TABLES`)**: All `wp_*`, `wk_*`, `wp_project_meta`, `chat_conversation_projects`, and `film_nodes` / `film_productions` additive tables are registered in `migrations.UNVERSIONED_TABLES` with zero breaking `ALTER`s on legacy tables.
+
+### Personalisation, Navigation & Spotlight Command Centre (0.25.0)
+- **Backend-Enforced Account Personalisation**: Users can customise themes (`Light`, `Dark`, `Graphite`, `Custom`, `System`), WCAG-verified accent/bubble/assistant/background/sidebar colours, curated presets & private image backgrounds (`POST /api/me/backgrounds`), density, font size, conversation width, reduced motion, default landing mode (`chat` or `work`), default Chat/Work/subagent models, reasoning, permission mode, research depth, disabled tools, notifications, and keyboard shortcuts—bounded strictly by admin policies (`theme.user_*`, `nav.user_home`, `models.user_defaults`, `work2.user_defaults`, `work2.max_mode`, `work2.max_research_depth`).
+- **Universal Command Centre (`Ctrl + Space`)**: Fuzzy search and inline secondary views inside Spotlight let users adjust personalisations, models, modes, shortcuts, and plugins without page reloads, plus working category filters (`Chats`, `Work`, `Projects`, `Knowledge`, `Artifacts`, `Files`, `Models`, `Plugins`, `Settings`).
+- **Unified Sidebar & Project Workspace (`/work/p/<pid>`)**: Quiet left rail (`Pinned`, `Projects` with `Show more`, collapsible `Recents` with plain rows, `Move to project` menus, and drag-and-drop), unified Chat + Work project conversations, in-project search, inline artifact preview, and transactional conversation moves preserving runs, messages, sources, and artifacts. See [Release 0.25.0 Reference](docs/work2/RELEASE_025.md).
 
 ---
 
@@ -150,6 +155,8 @@ See [docs/INSTALL.md](docs/INSTALL.md) for upgrades, `--rollback`, `--restore-da
 
 ## Documentation Index
 - [Architecture](docs/ARCHITECTURE.md)
+- [Release 0.25.0 Reference](docs/work2/RELEASE_025.md)
+- [Iconography Guide](docs/ICONOGRAPHY.md)
 - [Work 0.24.0 Overhaul Reference](docs/work2/WORK_OVERHAUL_024.md)
 - [Work v2 Plan](docs/work2/PLAN.md)
 - [Legacy Work Mode (v1 Reference)](docs/WORK_MODE.md)

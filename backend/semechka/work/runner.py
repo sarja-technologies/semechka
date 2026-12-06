@@ -22,13 +22,13 @@ from typing import Callable
 
 from sqlalchemy import func, select
 
-from . import deps2, events, prompts, proto, runs
+from . import deps2, events, gate, prompts, proto, runs
 from .contracts import ExecUnavailable, LLMEvent, ToolCtx, ToolResult, ToolSpec
 from .gate import WorkError
 from .journal import (ANSWER_EST_S, agent_closing_at, agent_keep, lead_save_keep, run_closing_at, run_keep, clock, AGENT_TERMINAL, at_run_second, end_reserve, finish_plan, lead_end_reserve, run_clock, stage, CALL_TERMINAL, RUN_TOOL_RESERVE, SAVE_CALLS, SAVE_TOOLS, SAVE_TURNS, LeaseLost, args_hash, backoff, clip,
                       dec, dec_json, enc, enc_json, est_tokens, final_reserve, first_line, idem_key, in_db, limits, owned, read,
                       reserve_tokens, run_in, settle_tokens, take, wrap_time_s, write)
-from .models import WkAgent, WkRun, WkStep, WkTask, WkToolCall, WorkProfile, WorkProject
+from .models import WkAgent, WkRun, WkStep, WkTask, WkToolCall, WorkConversation, WorkProfile, WorkProject
 from .tools import core
 
 log = logging.getLogger("semechka.work")
@@ -468,10 +468,14 @@ class AgentRunner:
         if task is not None and task.depends_on:
             text += self._dependency_results(s, run, task, info_model.caps.context if info_model is not None else 0)
         b = run.budget or {}
-        rdepth = "deep" if b.get("strategy") == "deep" else str(((prof.research_prefs if prof else None) or {}).get("depth") or "standard")
+        conv = s.get(WorkConversation, run.conversation_id)
+        rdepth = runs.effective_research_depth(st, s, principal, conv, prof, run_strategy=b.get("strategy"))
+        prof_disabled = list((prof.tool_prefs or {}).get("disabled") or []) if prof else []
+        user_disabled = list((gate.user_work_prefs(st, s, principal) if principal is not None else {}).get("disabled_tool_names") or [])
+        disabled = list(dict.fromkeys([*prof_disabled, *user_disabled]))
         return {"role": a.role, "depth": a.depth, "mode": a.mode, "title": a.title, "strategy": b.get("strategy", "auto"),
                 "research_depth": rdepth,
-                "max_depth": int(b.get("depth", L.max_depth)), "disabled": list((prof.tool_prefs or {}).get("disabled") or []) if prof else [],
+                "max_depth": int(b.get("depth", L.max_depth)), "disabled": disabled,
                 "parent_tools": list(parent.tools or []) if parent is not None else None,
                 "requested": list(task.tools or []) if task is not None and task.tools else None,
                 "person": (user.display_name if user is not None else "the person"), "profile_name": prof.name if prof else "",
@@ -633,7 +637,7 @@ class AgentRunner:
         snap = Snap(run=run, agent=a, user_id=run.user_id, principal=principal, steps=steps, calls=calls, info=info,
                     L=limits(self.st, s), workspace_id=runs.workspace_of(s, run))
         snap.pending = [c for c in calls if call_runnable(c)]
-        snap.reasoning = runs.reasoning_for(s, run, info)
+        snap.reasoning = runs.reasoning_for(s, run, info, st=self.st)
         return snap
 
     def _specs(self, snap: Snap) -> dict[str, ToolSpec]:

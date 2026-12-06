@@ -3,7 +3,7 @@
   // inline media rendering for images and videos, and one-click download.
   import Icon from '$lib/components/Icon.svelte';
   import { artifactContentUrl, artifactPreviewUrl } from '$lib/work2/client';
-  import { bytes, fileIcon } from '$lib/work2/format';
+  import { bytes, iconOfArtifact } from '$lib/work2/format';
   import { artifactName, kindLabel } from '$lib/work2/sidebar';
   import type { ArtifactRec } from '$lib/work2/types';
 
@@ -15,12 +15,7 @@
   const isImage = $derived(a.kind === 'image' || mime.startsWith('image/'));
   const isVideo = $derived(a.kind === 'video' || mime.startsWith('video/') || /\.(mp4|webm|mov)$/i.test(pathHint));
   const isAudio = $derived(a.kind === 'audio' || mime.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|flac)$/i.test(pathHint));
-  const icon = $derived(
-    a.kind === 'chart' ? 'usage'
-      : a.kind === 'presentation' ? 'presentation'
-      : a.kind === 'spreadsheet' ? 'spreadsheet'
-      : fileIcon(pathHint, 'file', mime)
-  );
+  const icon = $derived(iconOfArtifact(a));
   const meta = $derived([kindLabel(a.kind), a.size != null ? bytes(a.size) : ''].filter(Boolean).join(' · '));
 </script>
 

@@ -33,3 +33,7 @@ MIT notice for the LobeHub drawings:
 Edits made to these files: `<title>` elements removed; where noted, a single hard-coded fill replaced with
 `currentColor`. No shapes were changed. Every file was checked for scripts, event handlers, external references and
 embedded documents (none).
+
+For developers whose brand terms require prior permission (or who publish no vector mark), Semechka never bundles
+third-party trademarks in this directory. Instead, `web/src/lib/components/chat/ModelIcon.svelte` renders original,
+license-free 24×24 geometric vector marks or monogram badges inline.

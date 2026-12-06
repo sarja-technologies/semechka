@@ -5,6 +5,8 @@
   import { app } from '$lib/session.svelte';
   import Modal from './Modal.svelte';
   import Icon from './Icon.svelte';
+  import Select from './ui/Select.svelte';
+
   let { assistantId = $bindable(null), collectionIds = $bindable([]), disabled = false, onchange }:
     { assistantId: string | null; collectionIds: string[]; disabled?: boolean; onchange?: () => void } = $props();
   const modes = $derived(app.me?.ui.modes ?? {});
@@ -13,6 +15,15 @@
   const assistant = $derived(assistants.find((a) => a.id === assistantId));
   const fromAssistant = $derived(new Set<string>(assistant?.collection_ids ?? []));
   const chosen = $derived(new Set<string>([...collectionIds, ...fromAssistant]));
+
+  const assistantOptions = $derived([
+    { value: '', label: 'No assistant' },
+    ...assistants.map((a) => ({
+      value: a.id,
+      label: `${a.name}${a.visibility !== 'private' ? ` (${a.visibility === 'team' ? a.team : 'everyone'})` : ''}`
+    }))
+  ]);
+
   onMount(async () => {
     try {
       if (canA) assistants = await get('/api/assistants');
@@ -24,14 +35,21 @@
     onchange?.();
   }
 </script>
+
 {#if canA || canK}
   <div class="ctx row" style="gap:8px">
     {#if canA}
       <label class="sr-only" for="asst">Assistant</label>
-      <select id="asst" class="input asel" bind:value={assistantId} {disabled} onchange={() => onchange?.()}>
-        <option value={null}>No assistant</option>
-        {#each assistants as a}<option value={a.id}>{a.name}{a.visibility !== 'private' ? ` (${a.visibility === 'team' ? a.team : 'everyone'})` : ''}</option>{/each}
-      </select>
+      <Select
+        id="asst"
+        quiet
+        compact
+        class="asel"
+        value={assistantId ?? ''}
+        options={assistantOptions}
+        {disabled}
+        onchange={(v) => { assistantId = v || null; onchange?.(); }}
+      />
     {/if}
     {#if canK}
       <button class="btn ghost sm kb" {disabled} onclick={() => (open = true)} aria-haspopup="dialog"><Icon name="knowledge" size={15} /> Knowledge{chosen.size ? ` (${chosen.size})` : ''}</button>
@@ -53,12 +71,10 @@
     {#snippet footer()}<a class="btn" href="/knowledge">Manage collections</a><button class="btn primary" onclick={() => (open = false)}>Done</button>{/snippet}
   </Modal>
 {/if}
+
 <style>
-  /* quiet controls under the composer: they read as options, not as form fields */
-  .asel { width: auto; min-width: 0; max-width: 220px; min-height: 28px; padding: 0 26px 0 10px; border-color: transparent; background-color: transparent;
-    border-radius: 999px; font-size: 13px; color: var(--fg-2); box-shadow: none; }
-  .asel:hover:not(:disabled) { background-color: var(--hover); }
+  :global(.asel) { max-width: 220px; }
   .kb { border-radius: 999px; color: var(--fg-2); font-weight: 400; font-size: 13px; }
   .clist { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
-  @media (max-width: 719px) { .asel { flex: 1; } }
+  @media (max-width: 719px) { :global(.asel) { flex: 1; } }
 </style>

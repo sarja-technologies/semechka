@@ -79,12 +79,15 @@ test.describe('chat', () => {
     await page.goto('/chat');
     await send(page, 'zebra crossing research notes');
     await expect(lastReply(page)).toContainText('Hello');
-    await page.getByRole('searchbox', { name: 'Search conversations' }).fill('zebra');
+    await page.getByRole('button', { name: 'Filter recents' }).click();
+    const filterBox = page.getByRole('searchbox', { name: 'Filter recent conversations' });
+    await filterBox.fill('zebra');
     await expect(page.getByRole('link', { name: 'zebra crossing research notes' })).toBeVisible();
     await expect(page.getByRole('link', { name: 'branching test question' })).toHaveCount(0);
-    await page.getByRole('searchbox', { name: 'Search conversations' }).fill('no such words anywhere');
-    await expect(page.getByText('No conversation matches that search.')).toBeVisible();
-    await page.getByRole('searchbox', { name: 'Search conversations' }).fill('');
+    await filterBox.fill('no such words anywhere');
+    await expect(page.getByText('No matching conversations.')).toBeVisible();
+    await filterBox.fill('');
+    await page.getByRole('button', { name: 'Filter recents' }).click();
 
     // export, rename and delete live in the conversation's menu in the sidebar
     const actions = (t: string) => page.getByRole('button', { name: `Actions for ${t}` });

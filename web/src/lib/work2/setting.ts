@@ -125,3 +125,23 @@ export function latestOnly() {
   let n = 0;
   return { next: () => ++n, isLatest: (t: number) => t === n };
 }
+
+/** Crisp reset label for inherited reasoning/model overrides in popovers. */
+export function compactInheritLabel(from: string | null | undefined): string {
+  if (from === 'project') return 'Inherit from project';
+  if (from === 'profile') return 'Use profile setting';
+  return 'Automatic';
+}
+
+/** Concise effort chip label for ComposerControls (e.g. High, Medium, On, Off). */
+export function compactEffortWord(
+  mode: string,
+  levels: string[],
+  value: string | null | undefined,
+  effortLabels: Record<string, string> = {},
+  fallbackLabels: Record<string, string> = {}
+): string {
+  if (!levels.length || mode === 'none' || !value) return '';
+  if (mode === 'toggle') return value === 'on' ? 'On' : 'Off';
+  return effortLabels[value] || REASONING_WORD[value] || fallbackLabels[value] || value;
+}

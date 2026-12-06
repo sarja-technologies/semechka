@@ -1,8 +1,8 @@
 <script lang="ts">
-  // Semechka Work landing page & ?c= conversation host.
-  // - With ?c=<cid>: mounts WorkConversation cleanly with ?m= highlight and ?artifact= deep-linking.
-  // - Without ?c=: renders the centered Work landing page (heading, rounded composer, attached secondary bar,
-  //   honest plugins/runtime status, and contextual suggestions from /api/work/v2/suggestions).
+  // Semechka Work landing page.
+  // - Legacy ?c=<cid> links canonicalize smoothly to /work/c/<cid> so all Work threads share one canonical URL.
+  // - Renders the centered Work landing page (heading, rounded composer, attached secondary bar,
+  //   interactive Files & Plugins menus, project chooser with quick filter, runtime status, and contextual suggestions).
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { tick, untrack } from 'svelte';
@@ -10,16 +10,17 @@
   import Icon from '$lib/components/Icon.svelte';
   import Modal from '$lib/components/Modal.svelte';
   import Markdown from '$lib/components/Markdown.svelte';
+  import MediaAssetPicker from '$lib/components/media/MediaAssetPicker.svelte';
   import WorkComposer from '$lib/components/work2/WorkComposer.svelte';
   import ComposerControls from '$lib/components/work2/ComposerControls.svelte';
-  import WorkConversation from '$lib/components/work2/WorkConversation.svelte';
   import FilesPanel from '$lib/components/work2/FilesPanel.svelte';
+  import { contentUrl, type Asset } from '$lib/media/assets';
   import { plainTitle } from '$lib/mdfix';
+  import { toast } from '$lib/toast.svelte';
   import { isTemporary } from '$lib/work2/errors';
   import { titleFrom } from '$lib/work2/format';
   import { gate } from '$lib/work2/gate.svelte';
   import { leave } from '$lib/work2/handoff';
-  import { panel, showTab } from '$lib/work2/panel.svelte';
   import { permissionState } from '$lib/work2/setting';
   import {
     activeProfile, loadCapabilities, loadSuggestions, openProject,
@@ -27,6 +28,11 @@
   } from '$lib/work2/store.svelte';
   import * as W from '$lib/work2/client';
   import type { Delivery, Mode, ModelPrefs, Project, ResearchPrefs } from '$lib/work2/types';
+
+  // Optional F2 shared components loaded dynamically so parallel streams stay decoupled at build time.
+  const f2Work = import.meta.glob('/src/lib/components/work2/{PluginsPopover,FilesMenu}.svelte', { eager: true }) as Record<string, { default: any }>;
+  const PluginsPopoverComp = f2Work['/src/lib/components/work2/PluginsPopover.svelte']?.default ?? null;
+  const FilesMenuComp = f2Work['/src/lib/components/work2/FilesMenu.svelte']?.default ?? null;
 
   // ---- URL query state (?c=, ?m=, ?artifact=, ?project=, ?model=, ?skill=, ?mcp=, ?new=) ----
   const cid = $derived(page.url.searchParams.get('c') || null);
@@ -36,20 +42,15 @@
   const skillParam = $derived(page.url.searchParams.get('skill') || null);
   const mcpParam = $derived(page.url.searchParams.get('mcp') || null);
 
-  // Handle ?artifact= inside an active ?c= conversation
+  // Canonicalize legacy ?c=<cid> links straight to /work/c/<cid>
   $effect(() => {
     const activeCid = cid;
-    const aid = artifactParam;
-    if (!activeCid || !aid) return;
-    let alive = true;
-    const applyArtifact = () => {
-      if (!alive) return;
-      panel.fromLink = true;
-      showTab('artifacts', { artifact: aid, deep: true });
-    };
-    void tick().then(applyArtifact);
-    const t = setTimeout(applyArtifact, 120);
-    return () => { alive = false; clearTimeout(t); };
+    if (!activeCid) return;
+    const sp = new URLSearchParams();
+    if (artifactParam) sp.set('artifact', artifactParam);
+    if (highlightMsgId) sp.set('m', highlightMsgId);
+    const qs = sp.toString();
+    void goto(`/work/c/${encodeURIComponent(activeCid)}${qs ? `?${qs}` : ''}`, { replaceState: true });
   });
 
   // Handle standalone ?artifact= without ?c= (resolve to its conversation or project)
@@ -61,7 +62,7 @@
     W.artifact(aid).then((art) => {
       if (!alive) return;
       if (art.conversation_id) {
-        void goto(`/work?c=${encodeURIComponent(art.conversation_id)}&artifact=${encodeURIComponent(art.id)}`, { replaceState: true });
+        void goto(`/work/c/${encodeURIComponent(art.conversation_id)}?artifact=${encodeURIComponent(art.id)}`, { replaceState: true });
       } else if (art.project_id) {
         projectId = art.project_id;
       }
@@ -69,13 +70,13 @@
     return () => { alive = false; };
   });
 
-  // Handle ?m= message highlight directly via WorkConversation's highlightMsgId prop.
   // ---- Landing page state -----------------------------------------------------------------------------------------
   const prof = $derived(activeProfile());
   let projectId = $state<string | null>(null);
   let mode = $state<Mode | null>(null);
   let overrides = $state<ModelPrefs>({});
   let researchPrefs = $state<ResearchPrefs | null>(null);
+  let imageGen = $state(false);
   let composer = $state<{ focus: () => void; setText: (t: string) => void; openFiles: (to?: 'conversation' | 'knowledge') => void } | undefined>();
   let retry = $state(0);
 
@@ -91,6 +92,7 @@
     mode = null;
     overrides = modelParam ? { orchestrator: modelParam } : {};
     researchPrefs = null;
+    imageGen = false;
     if (!cid) w2.title = '';
   });
 
@@ -151,6 +153,7 @@
   function pick(id: string | null) {
     err = '';
     stripPop = null;
+    projectFilter = '';
     if (id !== null && id === projectId) retry += 1;
     else projectId = id;
   }
@@ -172,8 +175,20 @@
       return false;
     }
     try {
+      let outText = text;
+      if (imageGen && outText.trim() && !/\b(generate|create|draw|render|make)\b.*\bimage\b/i.test(outText)) {
+        outText = `Create an image: ${outText.trim()}`;
+      }
       const title = titleFrom(text);
-      let c = await W.createConversation({ profile_id: prof.id, ...(project ? { project_id: project.id } : {}), title });
+      const idempotency_key = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `w2-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      let c = await W.createConversation({
+        profile_id: prof.id,
+        ...(project ? { project_id: project.id } : {}),
+        title,
+        idempotency_key
+      });
       const patchBody: Record<string, unknown> = {};
       if (mode) patchBody.permission_mode = mode;
       if (Object.keys(overrides).length) patchBody.model_overrides = overrides;
@@ -182,7 +197,7 @@
         c = { ...c, ...(await W.updateConversation(c.id, patchBody as any)) };
       }
       upsertConversation(c);
-      leave(c.id, { text, kind: 'message', files });
+      leave(c.id, { text: outText, kind: 'message', files });
       await goto(`/work/c/${c.id}`);
       return true;
     } catch (e) {
@@ -192,13 +207,44 @@
   }
 
   // ---- Secondary toolbar popovers & modals -------------------------------------------------------------------------
-  let stripPop = $state<'project' | 'plugins' | 'runtime' | null>(null);
+  let stripPop = $state<'project' | 'files' | 'plugins' | 'runtime' | null>(null);
+  let projectFilter = $state('');
   let filesModalOpen = $state(false);
+  let libOpen = $state(false);
   let newProjOpen = $state(false);
   let njName = $state('');
   let njBrief = $state('');
   let njErr = $state('');
   let njBusy = $state(false);
+
+  const activeProjects = $derived(w2.projects.filter((x) => x.status !== 'archived'));
+  const filteredProjects = $derived.by(() => {
+    const q = projectFilter.trim().toLowerCase();
+    if (!q) return activeProjects;
+    return activeProjects.filter((p) => plainTitle(p.name).toLowerCase().includes(q));
+  });
+
+  function draftText(): string {
+    const dk = projectId ? `new:${projectId}` : 'new';
+    try { return sessionStorage.getItem(`sem.w2.draft.${dk}`) ?? ''; } catch { return ''; }
+  }
+  function appendToDraft(snippet: string) {
+    const cur = draftText();
+    const next = cur.trimEnd() ? `${cur.trimEnd()}\n${snippet}` : snippet;
+    composer?.setText(next);
+  }
+  function handleInsertSkill(sk: string | { id?: string; name: string }) {
+    stripPop = null;
+    const skName = typeof sk === 'string' ? sk : sk.name;
+    appendToDraft(`Use skill "${skName}": `);
+  }
+  function pickLibraryAssets(assets: Asset[]) {
+    libOpen = false;
+    if (!assets.length) return;
+    const refs = assets.map((a) => `Library file: ${a.name || a.id} (${contentUrl(a)})`).join('\n');
+    appendToDraft(refs);
+    toast(`Added ${assets.length} library item${assets.length === 1 ? '' : 's'} to prompt`);
+  }
 
   async function createProjectSubmit(e: SubmitEvent) {
     e.preventDefault();
@@ -220,18 +266,9 @@
     }
   }
 
-  function handleFilesButton() {
-    stripPop = null;
-    if (project) {
-      filesModalOpen = true;
-    } else {
-      composer?.openFiles('conversation');
-    }
-  }
-
   function outsideStrip(e: MouseEvent) {
     const t = e.target as HTMLElement | null;
-    if (stripPop && t && t.isConnected && !t.closest('.strip-pop, .strip-trig')) stripPop = null;
+    if (stripPop && t && t.isConnected && !t.closest('.strip-pop, .strip-trig, [role="dialog"], [role="menu"]')) stripPop = null;
   }
 
   function stripKey(e: KeyboardEvent) {
@@ -290,9 +327,7 @@
 <svelte:window onclick={outsideStrip} onkeydown={stripKey} />
 
 {#if cid}
-  <div class="conv-host">
-    <WorkConversation {cid} {highlightMsgId} />
-  </div>
+  <p class="small muted pad" role="status">Opening conversation…</p>
 {:else if !w2.profilesLoaded}
   <p class="small muted pad" role="status">Loading your profiles…</p>
 {:else if !prof}
@@ -359,16 +394,31 @@
 
               {#if stripPop === 'project'}
                 <div class="strip-pop" role="dialog" aria-label="Choose project">
+                  {#if activeProjects.length > 4}
+                    <input
+                      type="search"
+                      class="input pj-q"
+                      placeholder="Filter projects…"
+                      aria-label="Filter projects"
+                      bind:value={projectFilter}
+                    />
+                  {/if}
                   <div class="pj-list" role="radiogroup" aria-label="Projects">
-                    <button type="button" role="radio" aria-checked={!projectId} onclick={() => pick(null)}>
-                      <span class="ck">{#if !projectId}<Icon name="check" size={14} />{/if}</span>
-                      <span>No project<small>A conversation on its own, with its own workspace</small></span>
-                    </button>
-                    {#each w2.projects.filter((x) => x.status !== 'archived') as p (p.id)}
+                    {#if !projectFilter.trim()}
+                      <button type="button" role="radio" aria-checked={!projectId} onclick={() => pick(null)}>
+                        <span class="ck">{#if !projectId}<Icon name="check" size={14} />{/if}</span>
+                        <span>No project<small>A conversation on its own, with its own workspace</small></span>
+                      </button>
+                    {/if}
+                    {#each filteredProjects as p (p.id)}
                       <button type="button" role="radio" aria-checked={projectId === p.id} onclick={() => pick(p.id)}>
                         <span class="ck">{#if projectId === p.id}<Icon name="check" size={14} />{/if}</span>
                         <span>{plainTitle(p.name)}</span>
                       </button>
+                    {:else}
+                      {#if projectFilter.trim()}
+                        <p class="tiny muted" style="padding: 6px 8px; margin: 0">No matching projects.</p>
+                      {/if}
                     {/each}
                   </div>
                   <div class="pj-foot">
@@ -381,92 +431,163 @@
               {/if}
             </span>
 
-            <button
-              type="button"
-              class="strip-btn"
-              onclick={handleFilesButton}
-              title={project ? `Open ${pname} workspace files` : 'Attach files to message'}
-              data-testid="landing-files-btn"
-            >
-              <span class="s-ico"><Icon name="file" size={14} /></span>
-              <span>Files</span>
-            </button>
+            <span class="pop-anchor">
+              <button
+                type="button"
+                class="strip-btn strip-trig"
+                class:active={stripPop === 'files'}
+                aria-haspopup="menu"
+                aria-expanded={stripPop === 'files'}
+                onclick={() => (stripPop = stripPop === 'files' ? null : 'files')}
+                title={project ? `Files and ${pname} workspace` : 'Attach files or pick from Library'}
+                data-testid="landing-files-btn"
+              >
+                <span class="s-ico"><Icon name="file" size={14} /></span>
+                <span>Files</span>
+              </button>
+
+              {#if stripPop === 'files'}
+                {#if FilesMenuComp}
+                  <div class="strip-pop-host">
+                    <FilesMenuComp
+                      hasProject={!!project}
+                      hasConversation={false}
+                      hasLibrary={!!caps?.media_library}
+                      onUpload={() => { stripPop = null; composer?.openFiles('conversation'); }}
+                      onBrowseWorkspace={() => { stripPop = null; if (project) filesModalOpen = true; }}
+                      onAddKnowledge={() => { stripPop = null; composer?.openFiles('knowledge'); }}
+                      onPickLibrary={() => { stripPop = null; libOpen = true; }}
+                      onClose={() => { stripPop = null; }}
+                    />
+                  </div>
+                {:else}
+                  <div class="strip-pop" role="menu" aria-label="Files">
+                    <div class="fmenu-list">
+                      <button type="button" role="menuitem" onclick={() => { stripPop = null; composer?.openFiles('conversation'); }}>
+                        <Icon name="upload" size={14} />
+                        <span>Upload files</span>
+                      </button>
+                      {#if project}
+                        <button type="button" role="menuitem" onclick={() => { stripPop = null; filesModalOpen = true; }}>
+                          <Icon name="folder" size={14} />
+                          <span>Browse {pname} workspace</span>
+                        </button>
+                      {/if}
+                      {#if caps?.media_library}
+                        <button type="button" role="menuitem" onclick={() => { stripPop = null; libOpen = true; }}>
+                          <Icon name="library" size={14} />
+                          <span>Pick from Library</span>
+                        </button>
+                      {/if}
+                    </div>
+                  </div>
+                {/if}
+              {/if}
+            </span>
 
             <span class="pop-anchor">
               <button
                 type="button"
                 class="strip-btn strip-trig"
-                class:active={stripPop === 'plugins'}
+                class:active={stripPop === 'plugins' || !!researchPrefs?.academic || imageGen}
                 aria-haspopup="dialog"
                 aria-expanded={stripPop === 'plugins'}
                 onclick={() => (stripPop = stripPop === 'plugins' ? null : 'plugins')}
                 data-testid="landing-plugins-btn"
               >
                 <span class="s-ico"><Icon name="plugin" size={14} /></span>
-                <span>Plugins{#if pluginCount > 0} ({pluginCount}){/if}</span>
+                <span>Plugins{#if pluginCount > 0}{' '}({pluginCount}){/if}</span>
               </button>
 
               {#if stripPop === 'plugins'}
-                <div class="strip-pop wide" role="dialog" aria-label="Plugins and tools" data-testid="plugins-popover">
-                  <div class="pop-hd">Plugins &amp; Tools</div>
-                  <div class="cap-grid">
-                    <div class="cap-row">
-                      <span>Web search</span>
-                      <span class="cap-st" class:on={caps?.web_search}>{caps?.web_search ? 'Ready' : 'Off'}</span>
-                    </div>
-                    <div class="cap-row">
-                      <span>Academic search</span>
-                      <span class="cap-st" class:on={caps?.academic_search}>{caps?.academic_search ? 'Ready' : 'Off'}</span>
-                    </div>
-                    <div class="cap-row">
-                      <span>Browser</span>
-                      <span class="cap-st" class:on={caps?.browser}>{caps?.browser ? 'Ready' : 'Off'}</span>
-                    </div>
-                    <div class="cap-row">
-                      <span>Image generation</span>
-                      <span class="cap-st" class:on={caps?.image_generation}>{caps?.image_generation ? 'Ready' : 'Off'}</span>
-                    </div>
+                {#if PluginsPopoverComp}
+                  <div class="strip-pop-host">
+                    <PluginsPopoverComp
+                      capabilities={caps}
+                      {researchPrefs}
+                      {imageGen}
+                      scope="landing"
+                      onResearchChange={(next: ResearchPrefs | null) => { researchPrefs = next; }}
+                      onImageGenChange={(on: boolean) => { imageGen = on; }}
+                      onInsertSkill={handleInsertSkill}
+                      highlightId={skillParam || mcpParam}
+                      onClose={() => { stripPop = null; }}
+                    />
                   </div>
+                {:else}
+                  <div class="strip-pop wide" role="dialog" aria-label="Plugins and tools" data-testid="plugins-popover">
+                    <div class="pop-hd">Plugins &amp; Tools</div>
+                    <div class="cap-grid">
+                      <div class="cap-row">
+                        <span>Web search</span>
+                        <span class="cap-st" class:on={caps?.web_search}>{caps?.web_search ? 'Ready' : 'Off'}</span>
+                      </div>
+                      <button
+                        type="button"
+                        class="cap-row cap-btn"
+                        aria-pressed={!!researchPrefs?.academic}
+                        disabled={!caps?.academic_search}
+                        onclick={() => { researchPrefs = { ...(researchPrefs ?? {}), academic: !researchPrefs?.academic }; }}
+                      >
+                        <span>Academic search</span>
+                        <span class="cap-st" class:on={!!researchPrefs?.academic}>{researchPrefs?.academic ? 'On' : caps?.academic_search ? 'Ready' : 'Off'}</span>
+                      </button>
+                      <div class="cap-row">
+                        <span>Browser</span>
+                        <span class="cap-st" class:on={caps?.browser}>{caps?.browser ? 'Ready' : 'Off'}</span>
+                      </div>
+                      <button
+                        type="button"
+                        class="cap-row cap-btn"
+                        aria-pressed={imageGen}
+                        disabled={!caps?.image_generation}
+                        onclick={() => { imageGen = !imageGen; }}
+                      >
+                        <span>Image generation</span>
+                        <span class="cap-st" class:on={imageGen}>{imageGen ? 'On' : caps?.image_generation ? 'Ready' : 'Off'}</span>
+                      </button>
+                    </div>
 
-                  {#if caps?.mcp_servers?.length}
-                    <div class="pop-sub">MCP Servers ({caps.mcp_servers.length})</div>
-                    <ul class="plug-list">
-                      {#each caps.mcp_servers as srv (srv.id)}
-                        <li class="plug-item" class:hl={mcpParam === srv.id}>
-                          <span class="dot ok" aria-hidden="true"></span>
-                          <div>
-                            <div class="plug-name">{srv.label}</div>
-                            {#if srv.description}<div class="tiny muted">{srv.description}</div>{/if}
-                          </div>
-                        </li>
-                      {/each}
-                    </ul>
-                  {/if}
+                    {#if caps?.mcp_servers?.length}
+                      <div class="pop-sub">MCP Servers ({caps.mcp_servers.length})</div>
+                      <ul class="plug-list">
+                        {#each caps.mcp_servers as srv (srv.id)}
+                          <li class="plug-item" class:hl={mcpParam === srv.id}>
+                            <span class="dot ok" aria-hidden="true"></span>
+                            <div>
+                              <div class="plug-name">{srv.label}</div>
+                              {#if srv.description}<div class="tiny muted">{srv.description}</div>{/if}
+                            </div>
+                          </li>
+                        {/each}
+                      </ul>
+                    {/if}
 
-                  {#if caps?.skills?.length}
-                    <div class="pop-sub">Skills ({caps.skills.length})</div>
-                    <ul class="plug-list">
-                      {#each caps.skills as sk (sk.id)}
-                        <li>
-                          <button
-                            type="button"
-                            class="plug-btn"
-                            class:hl={skillParam === sk.id}
-                            onclick={() => { stripPop = null; composer?.setText(`Use skill "${sk.name}": `); }}
-                          >
-                            <Icon name="work" size={13} />
-                            <span>{sk.name}</span>
-                            {#if sk.scope}<span class="tiny muted">{sk.scope}</span>{/if}
-                          </button>
-                        </li>
-                      {/each}
-                    </ul>
-                  {/if}
+                    {#if caps?.skills?.length}
+                      <div class="pop-sub">Skills ({caps.skills.length})</div>
+                      <ul class="plug-list">
+                        {#each caps.skills as sk (sk.id)}
+                          <li>
+                            <button
+                              type="button"
+                              class="plug-btn"
+                              class:hl={skillParam === sk.id}
+                              onclick={() => handleInsertSkill(sk)}
+                            >
+                              <Icon name="work" size={13} />
+                              <span>{sk.name}</span>
+                              {#if sk.scope}<span class="tiny muted">{sk.scope}</span>{/if}
+                            </button>
+                          </li>
+                        {/each}
+                      </ul>
+                    {/if}
 
-                  {#if !caps?.mcp_servers?.length && !caps?.skills?.length}
-                    <p class="tiny muted pop-empty">No external MCP plugins or custom skills configured yet.</p>
-                  {/if}
-                </div>
+                    {#if !caps?.mcp_servers?.length && !caps?.skills?.length}
+                      <p class="tiny muted pop-empty">No external MCP plugins or custom skills configured yet.</p>
+                    {/if}
+                  </div>
+                {/if}
               {/if}
             </span>
           </div>
@@ -572,22 +693,10 @@
   </Modal>
 {/if}
 
+<MediaAssetPicker bind:open={libOpen} accept="studio" title="Add from Library" onpick={pickLibraryAssets} />
+
 <style>
   .pad { padding: 24px; }
-  .conv-host { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-  @media (min-width: 900px) {
-    .conv-host :global([data-testid="right-panel"]) {
-      margin: 10px 12px 12px 0;
-      border-radius: 14px;
-      border: 1px solid var(--border);
-      overflow: hidden;
-    }
-  }
-  :global(.msg-highlight) {
-    outline: 2px solid var(--accent);
-    outline-offset: 4px;
-    border-radius: var(--radius);
-  }
 
   .first { margin: auto; width: min(420px, calc(100% - 32px)); display: grid; gap: 12px; padding: 24px 0; }
   .first h1 { font-size: 22px; }
@@ -631,7 +740,7 @@
   }
   .brief :global(p) { margin: 0; }
 
-  .composer-stack { position: relative; display: grid; }
+  .composer-stack { position: relative; display: grid; z-index: 10; }
   .sec-strip {
     position: relative;
     z-index: 1;
@@ -649,6 +758,22 @@
   }
   .sec-left { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; min-width: 0; }
   .pop-anchor { position: relative; display: inline-flex; }
+  .strip-pop-host {
+    position: absolute;
+    z-index: 50;
+    top: calc(100% + 6px);
+    left: 0;
+    min-width: 260px;
+    width: max-content;
+    max-width: min(360px, calc(100vw - 24px));
+    max-height: min(62vh, 440px);
+    overflow-y: auto;
+    padding: 10px 12px;
+    background: var(--card-bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-menu);
+    box-shadow: var(--shadow);
+  }
 
   .strip-btn {
     all: unset;
@@ -709,7 +834,8 @@
   .strip-pop.wide { width: 320px; }
   .strip-pop.right { left: auto; right: 0; }
 
-  .pj-list { display: grid; gap: 2px; }
+  .pj-q { min-height: 30px; font-size: 13px; padding: 4px 8px; margin-bottom: 6px; }
+  .pj-list, .fmenu-list { display: grid; gap: 2px; }
   .pj-list button {
     all: unset;
     box-sizing: border-box;
@@ -724,6 +850,19 @@
   }
   .pj-list button:hover, .pj-list button:focus-visible { background: var(--hover); outline: none; }
   .pj-list button small { display: block; font-size: 12px; color: var(--fg-muted); }
+  .fmenu-list button {
+    all: unset;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 8px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    font-size: 13.5px;
+    color: var(--fg);
+  }
+  .fmenu-list button:hover, .fmenu-list button:focus-visible { background: var(--hover); outline: none; }
   .ck { display: grid; padding-top: 2px; }
   .pj-foot { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border); }
   .pj-new {
@@ -746,7 +885,10 @@
   .pop-sub { font-size: 11.5px; font-weight: 600; color: var(--fg-muted); padding: 8px 4px 4px; text-transform: uppercase; letter-spacing: 0.03em; }
   .pop-empty { margin: 8px 4px 2px; }
   .cap-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; padding: 2px 4px; }
-  .cap-row { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--fg-2); padding: 3px 6px; background: var(--bg-2); border-radius: 6px; }
+  .cap-row { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--fg-2); padding: 4px 7px; background: var(--bg-2); border-radius: 6px; border: 0; font-family: inherit; }
+  .cap-btn { cursor: pointer; text-align: left; }
+  .cap-btn:hover:not(:disabled) { background: var(--hover); }
+  .cap-btn:disabled { opacity: 0.55; cursor: not-allowed; }
   .cap-st { font-size: 11px; color: var(--fg-muted); }
   .cap-st.on { color: var(--success); font-weight: 600; }
   .plug-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
@@ -798,10 +940,4 @@
   .sug-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 
   .files-modal-wrap { max-height: 60vh; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); }
-
-  @media (max-width: 899px) {
-    .landing { justify-content: flex-end; padding: 16px 12px 16px; }
-    .land-mid { margin: auto 0 0; }
-    .land-mid h1 { font-size: 24px; }
-  }
 </style>

@@ -1,4 +1,4 @@
-// Deterministic geometric glyphs & DESIGN.md-compliant hues for Work subagents.
+// Deterministic geometric glyphs & DESIGN.md-compliant hues for Work subagents (24x24 viewBox, 1.75 stroke).
 export type AgentGlyph = {
   key: number;
   name: string;
@@ -11,37 +11,37 @@ export const AGENT_GLYPHS: AgentGlyph[] = [
     key: 0,
     name: 'asterisk',
     color: 'var(--success)',
-    path: 'M8 1.5v13M2.4 4.75l11.2 6.5M13.6 4.75l-11.2 6.5'
+    path: 'M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9'
   },
   {
     key: 1,
     name: 'diamond',
     color: 'var(--info)',
-    path: 'M8 1.5L14.5 8 8 14.5 1.5 8z'
+    path: 'M12 3l9 9-9 9-9-9z'
   },
   {
     key: 2,
-    name: 'spark',
+    name: 'compass',
     color: '#C25238',
-    path: 'M8 1.5l1.9 4.6 4.6 1.9-4.6 1.9L8 14.5 6.1 9.9 1.5 8l4.6-1.9z'
+    path: 'M12 3l2.6 6.4L21 12l-6.4 2.6L12 21l-2.6-6.4L3 12l6.4-2.6z'
   },
   {
     key: 3,
     name: 'hex',
     color: 'var(--accent)',
-    path: 'M8 1.5l5.6 3.25v6.5L8 14.5 2.4 11.25v-6.5z'
+    path: 'M12 3l7.8 4.5v9L12 21l-7.8-4.5v-9z'
   },
   {
     key: 4,
-    name: 'orbit',
+    name: 'target',
     color: 'var(--warn)',
-    path: 'M8 2.5a5.5 5.5 0 100 11 5.5 5.5 0 100-11zM8 6a2 2 0 100 4 2 2 0 100-4z'
+    path: 'M12 3.5a8.5 8.5 0 100 17 8.5 8.5 0 100-17zM12 8.5a3.5 3.5 0 100 7 3.5 3.5 0 100-7z'
   },
   {
     key: 5,
     name: 'prism',
     color: '#2E7D6B',
-    path: 'M8 2L14 13H2zM8 2v11'
+    path: 'M12 3.5l8.5 16h-17zM12 3.5v16'
   }
 ];
 
