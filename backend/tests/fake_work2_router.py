@@ -96,7 +96,7 @@ def models(req: Request):
     for m in MODELS:
         st = _state(m)
         row = {"id": m, "object": "model", "status": {"value": st, "args": ["/secret/llama-server"]},
-               "architecture": {"input_modalities": ["text", "image"] if m == "gemma-4-26b-a4b" else ["text"]},
+               "architecture": {"input_modalities": ["text", "image"] if (m == "gemma-4-26b-a4b" or m.startswith("qwen4-")) else ["text"]},
                "context_length": 262144}
         if st == "loaded":
             row["meta"] = {"n_ctx": STATE[m]["n_ctx"], "n_ctx_train": 262144}

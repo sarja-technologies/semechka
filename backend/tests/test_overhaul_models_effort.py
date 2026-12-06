@@ -413,3 +413,88 @@ def test_run_view_includes_live_running_agents_without_leaking_reasoning(wapp, s
         s.commit()
         done_view = runs.run_view(st, s, r_row)
         assert done_view["running_agents"] == []
+
+
+# =========================================================================================================================
+# 5. Qwen4 35B A3B on the Spark router: discovery, effort, context profiles, role defaults
+# =========================================================================================================================
+# The Spark serves Qwen4 as three router presets of one GGUF: the base (128K window, 2 slots), --long (128K on one slot) and
+# --max (256K on one slot). It thinks by default; the chat template takes reasoning_effort low / high / xhigh and refuses max
+# (HTTP 400), so the operator files list exactly those three.
+
+QWEN4_IDS = ("qwen4-35b-a3b", "qwen4-35b-a3b--long", "qwen4-35b-a3b--max")
+
+
+@pytest.fixture
+def q4(spark, monkeypatch):
+    """The Qwen4 presets in the fake router and in the spark-llm files the Spark has (same shape as the live operator files)."""
+    from . import test_work2_models as twm
+
+    monkeypatch.setattr(fr, "MODELS", (*fr.MODELS, *QWEN4_IDS))
+    monkeypatch.setattr(twm, "ENABLED", [*twm.ENABLED, *QWEN4_IDS])
+    gguf = "/secret/models/q4.gguf"
+    mmproj = "/secret/models/q4.mmproj"
+    presets = (
+        "\n[qwen4-35b-a3b]\nmodel = {g}\nmmproj = {m}\nspec-type = none\nctx-size = 131072\nparallel = 2\n"
+        "chat-template-file = /secret/templates/qwen4-effort-compat.jinja\n"
+        "\n[qwen4-35b-a3b--long]\nmodel = {g}\nmmproj = {m}\nspec-type = none\nctx-size = 131072\nparallel = 1\n"
+        "chat-template-file = /secret/templates/qwen4-effort-compat.jinja\n"
+        "\n[qwen4-35b-a3b--max]\nmodel = {g}\nmmproj = {m}\nspec-type = none\nctx-size = 262144\nparallel = 1\n"
+        "chat-template-file = /secret/templates/qwen4-effort-compat.jinja\n"
+    ).format(g=gguf, m=mmproj)
+    (spark.dir / "models.ini").write_text((spark.dir / "models.ini").read_text() + presets)
+    mj = json.loads((spark.dir / "models.json").read_text())
+    mj.append({"id": "qwen4-35b-a3b", "file": gguf, "mmproj": mmproj, "ctx": 65536, "parallel": 2, "vision": True,
+               "reasoning": True, "reasoning_default": "high", "effort_levels": ["low", "high", "xhigh"], "est_mem_mb": 39000})
+    (spark.dir / "models.json").write_text(json.dumps(mj))
+    vf = json.loads((spark.dir / "models.verified.json").read_text())
+    vf["models"]["qwen4-35b-a3b"] = {"tool_roundtrip": True, "context_retention": True, "coding_agent_compatible": True,
+                                    "loaded_memory_mib": 38874}
+    (spark.dir / "models.verified.json").write_text(json.dumps(vf))
+    fr.reset()
+    lc._FILE_CACHE.clear()
+    modelcaps._FILE_CACHE.clear()
+    return spark
+
+
+def test_qwen4_is_listed_described_and_its_presets_share_the_base_effort(q4, wapp, st):
+    from .test_work2_models import info, listing
+
+    infos = listing(st)
+    assert all(rid in infos for rid in QWEN4_IDS), sorted(infos)
+    base = infos["qwen4-35b-a3b"]
+    assert (base.family, base.backend_kind, base.label) == ("Qwen", "llamacpp", "qwen4-35b-a3b")
+    assert base.caps.vision is True and base.caps.tools == "native"
+    assert base.caps.context == 65536 and base.caps.parallel == 2  # 131072 window / 2 slots
+    assert base.caps.work_ready is True
+
+    d = modelcaps.reasoning_descriptor(base)
+    assert (d["reasoning_mode"], d["reasoning_levels"], d["reasoning_default"]) == ("effort", ["low", "high", "xhigh"], "high")
+    assert "max" not in d["reasoning_levels"]  # the template answers 400 to max
+
+    # The presets run the same GGUF: they inherit the base's effort list and default, and their own windows.
+    long_, mx = infos["qwen4-35b-a3b--long"], infos["qwen4-35b-a3b--max"]
+    assert (long_.caps.context, long_.caps.parallel) == (131072, 1)
+    assert (mx.caps.context, mx.caps.parallel) == (262144, 1)
+    for x in (long_, mx):
+        dx = modelcaps.reasoning_descriptor(x)
+        assert (dx["reasoning_mode"], dx["reasoning_levels"], dx["reasoning_default"]) == ("effort", ["low", "high", "xhigh"], "high")
+        assert x.caps.tools == "native" and x.caps.vision is True  # tool use measured on the base, same weights
+
+
+def test_qwen4_effort_is_forwarded_and_chat_is_streamed(q4, wapp, st):
+    reset(st, loaded=["qwen4-35b-a3b"], flags={"qwen4-35b-a3b": {"reasoning": True}})  # the fake streams reasoning_content
+    evs = stream(st, model_id=ids(st)["qwen4-35b-a3b"], messages=user_msg("Reply with exactly one word: PONG"), reasoning="low")
+    body = chat_bodies()[-1]
+    assert body["reasoning_effort"] == "low"
+    assert body.get("chat_template_kwargs", {}).get("enable_thinking") is not False  # thinking stays on, at low effort
+    assert "".join(e.text for e in evs if e.kind == "text") == "PONG"
+    assert any(e.kind == "reasoning" for e in evs)  # thinking arrives as reasoning, not as visible text
+
+
+def test_qwen4_is_the_work_role_default_for_orchestrator_and_research(q4, wapp, st):
+    from .test_work2_models import choose
+
+    reset(st)
+    assert choose(st, "orchestrator") == "qwen4-35b-a3b--long"
+    assert choose(st, "research") == "qwen4-35b-a3b--max"
