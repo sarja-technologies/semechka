@@ -130,6 +130,16 @@
    "goose_coding_task_verified": true,
    "coding_agent_compatible": true,
    "note": ""
+  },
+  "qwen4-35b-a3b": {
+   "loaded_memory_mib": 38874,
+   "streaming": true,
+   "context_retention": true,
+   "tool_roundtrip": true,
+   "memory_released_on_unload": true,
+   "goose_coding_task_verified": false,
+   "coding_agent_compatible": true,
+   "note": "2026-12-05 llmtest.py + router checks on build 0a069810. Coding loop (file tools, not Goose) passed with reasoning_effort low at 8k max tokens and with default effort at 32k; default effort at 8k ran out in reasoning. effort_levels low/high/xhigh: the router answers 400 to reasoning_effort max."
   }
  }
 }

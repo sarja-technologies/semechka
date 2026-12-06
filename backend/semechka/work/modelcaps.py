@@ -61,11 +61,12 @@ EFFORT_LABELS: dict[str, str] = {
 # Default preference order per role (investigation 03 section 7.2, from measured data). A POLICY, not a capability: a model is
 # only taken when its measured capabilities meet the role's requirements, and a profile's explicit choice always wins.
 ROLE_DEFAULTS: dict[str, tuple[str, ...]] = {
-    "orchestrator": ("qwen3.6-35b-a3b--long", "qwen3.6-35b-a3b", "qwen3.8-27b-agent", "qwen3.8-27b", "gemma-4-26b-a4b",
-                     "qwen3-coder-next", "gpt-oss-120b"),
+    "orchestrator": ("qwen4-35b-a3b--long", "qwen3.6-35b-a3b--long", "qwen3.6-35b-a3b", "qwen3.8-27b-agent", "qwen3.8-27b",
+                     "gemma-4-26b-a4b", "qwen3-coder-next", "gpt-oss-120b"),
     "subagent": ("qwen3.6-35b-a3b", "qwen3.6-35b-a3b--long", "qwen3.6-35b-a3b--fast", "qwen3-4b-instruct-2507",
                  "gemma-4-26b-a4b", "qwen3.8-27b"),
-    "research": ("qwen3.6-35b-a3b--max", "qwen3.6-35b-a3b--long", "qwen3.6-35b-a3b", "gemma-4-26b-a4b--long", "gemma-4-26b-a4b"),
+    "research": ("qwen4-35b-a3b--max", "qwen3.6-35b-a3b--max", "qwen3.6-35b-a3b--long", "qwen3.6-35b-a3b", "gemma-4-26b-a4b--long",
+                 "gemma-4-26b-a4b"),
     "coding": ("qwen3-coder-next", "qwen3-coder-next--long", "qwen3.6-35b-a3b", "qwen3.8-27b", "gpt-oss-120b"),
     "review": ("gemma-4-26b-a4b", "gemma-4-26b-a4b--long", "qwen3.6-35b-a3b", "gpt-oss-120b"),
 }
@@ -620,6 +621,12 @@ def _info(st, s, m: Model, b: Backend, *, res: Residency | None, probes: dict, m
                         else {"source": "none", "detail": "response_format has not been measured"})
     caps_now = catalog_svc.capabilities(m)
     declared_efforts = _declared_effort_levels(m, b, e_json, v, fs)
+    # A context-profile preset (`--long`, `--max`) runs the same weights as its base: the base's effort list and default
+    # apply to it unless the preset has its own entry (the same inheritance as the tool measurement above).
+    twin_efforts = next((c for c in (_clean_efforts((table.get(r) or {}).get("effort_levels")) for r in twins) if c), [])
+    twin_default = next((table[r].get("reasoning_default") for r in twins if (table.get(r) or {}).get("reasoning_default")), None)
+    if not declared_efforts and twin_efforts:
+        declared_efforts = twin_efforts
     prof_m = m.profile or {}
     if fresh and fs.get("reasoning") is not None:
         reasoning = bool(fs["reasoning"])
@@ -715,7 +722,8 @@ def _info(st, s, m: Model, b: Backend, *, res: Residency | None, probes: dict, m
     else:
         levels = declared_efforts if declared_efforts else (["on", "off"] if reasoning else [])
     r_mode, r_default, r_labels = _reasoning_meta_values(
-        levels, reasoning, ev["reasoning"], prof_m.get("reasoning_default") or e_json.get("reasoning_default") or meta.get("reasoning_default")
+        levels, reasoning, ev["reasoning"], prof_m.get("reasoning_default") or e_json.get("reasoning_default") or twin_default
+        or meta.get("reasoning_default")
     )
     caps = ModelCaps(tools=tools, structured=structured, reasoning=reasoning, reasoning_levels=levels, vision=vision, streaming=True, context=ctx,
                      parallel=parallel, memory_gib=mem_gib, work_ready=work_ready, limitations=list(dict.fromkeys(lim)),

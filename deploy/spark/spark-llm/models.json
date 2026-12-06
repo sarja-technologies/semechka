@@ -235,5 +235,31 @@
    "128gb"
   ],
   "file_exists": true
- }
+ },
+  {
+    "id": "qwen4-35b-a3b",
+    "legacy_id": "qwen4-35b-a3b@UD-Q4_K_M",
+    "file": "/home/spark/.local/share/sarness-engine/models/llm/unsloth--Qwen4-35B-A3B-GGUF/85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+    "mmproj": "/home/spark/.local/share/sarness-engine/models/llm/unsloth--Qwen4-35B-A3B-GGUF/85a51187d937d87d799be9a10fa30732ee31432c/mmproj-F16.gguf",
+    "ctx": 65536,
+    "parallel": 2,
+    "vision": true,
+    "reasoning": true,
+    "reasoning_default": "high",
+    "effort_levels": [
+      "low",
+      "high",
+      "xhigh"
+    ],
+    "context_max": 262144,
+    "est_mem_mb": 39000,
+    "tags": [
+      "vision",
+      "video",
+      "reasoning",
+      "35b",
+      "a3b"
+    ],
+    "file_exists": true
+  }
 ]
