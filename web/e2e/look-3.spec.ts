@@ -227,37 +227,32 @@ test.describe('look 3: chat message box', () => {
     await expect(t).toBeFocused();
   });
 
-  test('descriptions: Markdown in the section and model descriptions, plain text in model names and in reasons', async ({ as }) => {
+  test('the picker lists names as plain text, shows section titles, and dims unavailable models with the reason as a tooltip', async ({ as }) => {
     const page = await as('member');
     const real = await realCatalog(page);
     const [a, b] = real.models.filter((m) => m.usable !== false);
     expect(b, 'the catalogue needs two usable models').toBeTruthy();
     await mockCatalog(page, (c) => {
       const ra = c.models.find((m) => m.id === a.id)!;
-      c.models = c.models.map((m) => (m.id === a.id ? { ...m, description: '**Fast** model with *style*' }
-        : m.id === b.id ? { ...m, label: 'Star*Model*' } : m));
-      // two titled sections, neither folded: ModelChooser shows a section's description only under its title
+      c.models = c.models.map((m) => (m.id === b.id ? { ...m, label: 'Star*Model*' } : m));
       c.sections = [
-        { id: 'look3-a', title: 'Look three first', description: '**Bold** section note\n\n- first item\n- second item', collapsed: false, models: [a.id] },
+        { id: 'look3-a', title: 'Look three first', description: '**Bold** section note', collapsed: false, models: [a.id] },
         { id: 'look3-b', title: 'Look three second', collapsed: false, models: [b.id] }
       ];
-      c.display = { ...c.display, view: 'detailed' };
       c.unusable = [{ ...ra, id: 'look3-locked', label: 'Locked model', usable: false, reason: 'Needs *approval* first', description: undefined }];
     });
     await page.goto('/chat');
     await appReady(page);
     await modelButton(page).click();
     const list = page.getByRole('listbox', { name: 'Models' });
-    // section description: real strong and list items
-    await expect(list.locator('.gd strong')).toHaveText('Bold');
-    await expect(list.locator('.gd li')).toHaveCount(2);
-    // model description: no raw symbols
-    await expect(list.locator('.opt', { hasText: a.label }).locator('.ds')).toHaveText('Fast model with style');
+    await expect(list.getByText('Look three first', { exact: true })).toBeVisible();
+    await expect(list.getByText('Look three second', { exact: true })).toBeVisible();
     // a model name with * stays exactly as it is
     await expect(list.locator('.lb', { hasText: 'Star*Model*' })).toHaveText('Star*Model*');
-    // a reason in the unavailable group
-    await list.getByRole('button', { name: /Not available to you/ }).click();
-    await expect(list.locator('.opt', { hasText: 'Locked model' }).locator('.ln', { hasText: 'approval' })).toHaveText('Needs approval first');
+    // unavailable: listed, dimmed, reachable, not selectable, reason in the tooltip (plain text)
+    const locked = list.getByRole('option', { name: /Locked model/ });
+    await expect(locked).toHaveAttribute('aria-disabled', 'true');
+    await expect(locked).toHaveAttribute('title', 'Needs approval first');
   });
 
   test('iPhone Photo options: the description renders as Markdown and its labels are plain', async ({ as }) => {

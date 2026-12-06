@@ -1,15 +1,14 @@
 <script lang="ts">
-  // Clean model picker inside the Chat composer: uses Popover + Select primitives, shows search only when > 6 models,
-  // displays crisp SVG ModelIcon, display name, active check, and optional context chip / arrange controls.
+  // Model picker for the composer and the studios. One searchable list: a row per model family, a small context
+  // selector for the family's variants (--long, --max, --fast...), a status dot for loaded and failed models, and
+  // unavailable models dimmed at the end with their reason as a tooltip. Same props and saved choice as before.
   import { tick } from 'svelte';
   import { patch } from '$lib/api';
   import { refreshCatalogs, type Operation } from '$lib/chat/store.svelte';
   import { errText } from '$lib/chat/thread.svelte';
   import Icon from '$lib/components/Icon.svelte';
   import Popover from '$lib/components/ui/Popover.svelte';
-  import Select from '$lib/components/ui/Select.svelte';
   import ModelIcon from './ModelIcon.svelte';
-  import Markdown from '$lib/components/Markdown.svelte';
   import { plainLine, plainTitle } from '$lib/mdfix';
 
   let { catalog, op = 'text', value = $bindable(), disabled = false, label = 'Model', needVision = false, placement = 'up' }:
@@ -17,73 +16,117 @@
 
   let open = $state(false), q = $state(''), sel = $state(0), arrange = $state(false), note = $state('');
   let btn: HTMLButtonElement | undefined = $state(), box: HTMLInputElement | undefined = $state(), listEl: HTMLDivElement | undefined = $state();
+  const vAnchor = $derived(btn?.closest('.box') as HTMLElement | null);
   const uid = Math.random().toString(36).slice(2, 8);
 
-  const byId = $derived(new Map<string, any>([...(catalog?.models ?? []), ...(catalog?.unusable ?? [])].map((m: any) => [m.id, m])));
+  type Member = any;
+  type Group = { key: string; sec: string; title: string; label: string; icon: any; members: Member[]; off: boolean; reason: string; ids: string[] };
+
+  const byId = $derived(new Map<string, Member>([...(catalog?.models ?? []), ...(catalog?.unusable ?? [])].map((m: Member) => [m.id, m])));
   const current = $derived(byId.get(value ?? ''));
   const favs = $derived(new Set<string>(catalog?.favourites ?? []));
   const detailed = $derived(catalog?.display?.view === 'detailed');
-  let collapsed = $state<Record<string, boolean>>({});
-  $effect(() => { collapsed = Object.fromEntries((catalog?.sections ?? []).map((s: any) => [s.id, !!s.collapsed])); });
+  const count = $derived((catalog?.models ?? []).length);
 
-  const hay = (m: any) => [m.label, m.sub, m.alias, m.provider_label, m.based_on, m.real_id, m.engine, m.details?.parameters, m.details?.family]
+  // A variant is the same family with a suffix on the id: qwen3.6-35b-a3b--long is a variant of qwen3.6-35b-a3b.
+  const familyOf = (m: Member) => String(m.id).split('--')[0];
+  const suffixOf = (m: Member) => { const s = String(m.id); const i = s.indexOf('--'); return i < 0 ? '' : s.slice(i + 2); };
+  const nameOf = (m: Member) => String(m.label ?? m.id).replace(/\s*--\w[\w-]*$/, '');
+  const VARIANT: Record<string, string> = { long: 'Long context', max: 'Max context', fast: 'Fast', standard: 'Standard' };
+  const ctx = (n: number) => (n >= 1_000_000 ? `${Math.round(n / 100_000) / 10}M` : n >= 1024 ? `${Math.round(n / 1024)}K` : String(n));
+  const variantName = (m: Member) => { const s = suffixOf(m); const name = s ? (VARIANT[s] ?? s) : 'Standard'; const c = m.details?.context_length; return c ? `${name} · ${ctx(c)}` : name; };
+  const hay = (m: Member) => [m.label, m.sub, m.alias, m.provider_label, m.based_on, m.real_id, m.engine, m.details?.parameters, m.details?.family]
     .filter(Boolean).join(' ').toLowerCase();
+  const STATE: Record<string, string> = { loaded: 'Loaded', loading: 'Loading', error: 'Failed to load' };
+  const sees = (m: Member) => (m.capabilities ?? []).includes('vision');
 
-  const sections = $derived.by(() => {
+  // Every family in display order, unfiltered: the variant selector needs the whole family, not the search result.
+  const groups = $derived.by<Group[]>(() => {
     if (!catalog) return [];
-    const t = q.trim().toLowerCase();
-    const hit = (id: string) => { const m = byId.get(id); return !!m && (!t || hay(m).includes(t)); };
-    const out: { id: string; title: string; description?: string; ids: string[]; foldable: boolean; off?: boolean }[] = [];
+    const out: Group[] = [];
+    const seen = new Set<string>();
     const secs = catalog.sections ?? [];
     for (const s of secs) {
-      const ids = s.models.filter(hit);
-      if (ids.length) out.push({ id: s.id, title: secs.length > 1 || s.id === 'favourites' ? s.title : '', description: s.description, ids, foldable: !t && secs.length > 1 });
+      const fam = new Map<string, Member[]>();
+      for (const id of s.models ?? []) {
+        const m = byId.get(id);
+        if (!m || seen.has(id)) continue;
+        seen.add(id);
+        const k = familyOf(m);
+        fam.set(k, [...(fam.get(k) ?? []), m]);
+      }
+      for (const [k, list] of fam) {
+        const members = [...list].sort((a, b) => (suffixOf(a) ? 1 : 0) - (suffixOf(b) ? 1 : 0) || (a.details?.context_length ?? 0) - (b.details?.context_length ?? 0));
+        const off = members.every((m) => m.usable === false);
+        out.push({ key: `${s.id}|${k}`, sec: s.id, title: secs.length > 1 || s.id === 'favourites' ? s.title : '', label: nameOf(members.find((m) => !suffixOf(m)) ?? members[0]),
+          icon: members[0].icon, members, off, reason: off ? (members[0].reason ?? members[0].access_note ?? '') : '', ids: members.map((m) => m.id) });
+      }
     }
-    const off = (catalog.unusable ?? []).map((m: any) => m.id).filter(hit);
-    if (off.length) out.push({ id: '_off', title: 'Not available to you', ids: off, foldable: !t, off: true });
+    const unavailable = (catalog.unusable ?? []).filter((m: Member) => !seen.has(m.id));
+    for (const m of unavailable) out.push({ key: `off|${m.id}`, sec: '_off', title: 'Unavailable', label: nameOf(m), icon: m.icon, members: [m], off: true,
+      reason: m.reason ?? m.access_note ?? '', ids: [m.id] });
     return out;
   });
-  $effect(() => { if (catalog?.unusable?.length && collapsed._off === undefined) collapsed._off = true; });
-  const flat = $derived(sections.flatMap((s) => (s.foldable && collapsed[s.id] ? [] : s.ids.map((id) => ({ sec: s.id, id, off: !!s.off })))));
-  const count = $derived((catalog?.models ?? []).length);
-  const showSearch = $derived(count > 6 || !!q.trim());
 
-  // Count models sharing a base name so subtle context chips appear only when multiple context presets exist
-  const baseCounts = $derived.by(() => {
-    const map = new Map<string, number>();
-    for (const m of catalog?.models ?? []) {
-      const k = m.base || m.label || m.id;
-      map.set(k, (map.get(k) ?? 0) + 1);
+  const current_group = $derived(groups.find((g) => g.ids.includes(value ?? '')));
+
+  // The search result: a family is listed when one of its members matches. Headers only where the server has several sections.
+  const rows = $derived.by(() => {
+    const t = q.trim().toLowerCase();
+    const out: (Group & { i: number })[] = [];
+    for (const g of groups) {
+      if (t && !g.members.some((m) => hay(m).includes(t) || g.label.toLowerCase().includes(t))) continue;
+      out.push({ ...g, i: out.length });
     }
+    return out;
+  });
+  // Section headers appear once per section, the first time its rows show.
+  const headerAt = $derived.by(() => {
+    const seen = new Set<string>();
+    const map = new Map<number, string>();
+    for (const r of rows) if (r.title && !seen.has(r.sec)) { seen.add(r.sec); map.set(r.i, r.title); }
     return map;
   });
+
+  function status(g: Group): string {
+    const st = g.members.map((m) => m.state);
+    return st.includes('loaded') ? 'loaded' : st.includes('loading') ? 'loading' : st.includes('error') ? 'error' : '';
+  }
+
+  $effect(() => { if (!open) return; if (sel >= rows.length) sel = Math.max(0, rows.length - 1); });
 
   async function show() {
     if (disabled) return;
     open = true; q = ''; arrange = false; note = '';
     await tick();
-    sel = Math.max(0, flat.findIndex((f) => f.id === value));
-    if (showSearch) box?.focus();
-    else listEl?.focus();
+    const i = groups.findIndex((g) => g.ids.includes(value ?? ''));
+    sel = Math.max(0, rows.findIndex((r) => r.key === groups[i]?.key));
+    box?.focus();
     scrollSel();
   }
   function hide(focusBtn = true) {
     open = false;
     if (focusBtn) void tick().then(() => btn?.focus());
   }
-  function pick(id: string) {
+  function choose(g: Group) {
+    if (g.off) return;
+    if (g.ids.includes(value ?? '')) return hide(true);
+    value = g.ids[0];
+    hide(true);
+  }
+  function pickVariant(id: string) {
     const m = byId.get(id);
     if (!m || m.usable === false) return;
     value = id;
-    hide(true);
   }
   function key(e: KeyboardEvent) {
-    if (e.key === 'ArrowDown') { e.preventDefault(); sel = Math.min(flat.length - 1, sel + 1); scrollSel(); }
+    const r = rows[sel];
+    if (e.key === 'ArrowDown') { e.preventDefault(); sel = Math.min(rows.length - 1, sel + 1); scrollSel(); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); sel = Math.max(0, sel - 1); scrollSel(); }
     else if (e.key === 'Home' && !q) { e.preventDefault(); sel = 0; scrollSel(); }
-    else if (e.key === 'End' && !q) { e.preventDefault(); sel = flat.length - 1; scrollSel(); }
-    else if (e.key === 'Enter' && e.shiftKey && flat[sel] && !flat[sel].off) { e.preventDefault(); star(flat[sel].id); }
-    else if (e.key === 'Enter' && flat[sel]) { e.preventDefault(); pick(flat[sel].id); }
+    else if (e.key === 'End' && !q) { e.preventDefault(); sel = Math.max(0, rows.length - 1); scrollSel(); }
+    else if (e.key === 'Enter' && e.shiftKey && r && !r.off) { e.preventDefault(); star(r.ids[0]); }
+    else if (e.key === 'Enter' && r) { e.preventDefault(); choose(r); }
     else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); hide(true); }
     else if (e.key === 'Tab' && !arrange) hide(false);
   }
@@ -100,28 +143,15 @@
   }
   const GROUPS: Record<string, string> = { groups: 'Default groups', family: 'Developer', capability: 'Capability', engine: 'Engine', size: 'Size', none: 'Flat list' };
   const SORTS: Record<string, string> = { custom: 'Default order', name: 'Name', size_desc: 'Largest first', size_asc: 'Smallest first', context: 'Longest context' };
-
-  const ctx = (n: number) => (n >= 1_000_000 ? `${Math.round(n / 100_000) / 10}M` : n >= 1024 ? `${Math.round(n / 1024)}K` : String(n));
-  const gb = (mb: number) => (mb >= 1024 ? `${Math.round(mb / 102.4) / 10} GB` : `${mb} MB`);
-  const MODES: Record<string, string> = { txt2img: 'Makes pictures', edit: 'Edits pictures', img2img: 'Reworks pictures', t2v: 'Text to video', i2v: 'Animates a picture', ti2v: 'Text or picture to video' };
-  const who = (m: any) => (m.provider_label ? (m.based_on ? `${m.provider_label}, based on ${m.based_on}` : m.provider_label) : '');
-  function facts(m: any) {
-    const d = m.details ?? {};
-    return [d.core ? `Core: ${d.core}` : null, d.network ? `Network: ${d.network}` : null, d.parameters, d.quantization, d.context_length ? `${ctx(d.context_length)} context` : null, d.memory_mb ? `about ${gb(d.memory_mb)} memory` : null,
-      d.reasoning ? 'Reasons step by step' : null, ...(m.media_modes ?? []).map((x: string) => MODES[x]).filter(Boolean)].filter(Boolean).join(' · ');
-  }
-  const sees = (m: any) => (m.capabilities ?? []).includes('vision');
-  const STATE: Record<string, string> = { loaded: 'Ready', loading: 'Loading', error: 'Failed to load' };
-  const idxOf = (sec: string, id: string) => flat.findIndex((f) => f.sec === sec && f.id === id);
-
-  const vAnchor = $derived(btn?.closest('.box') as HTMLElement | null);
+  const who = (m: Member) => (m.provider_label ? (m.based_on ? `${m.provider_label}, based on ${m.based_on}` : m.provider_label) : '');
+  const tip = (m: Member) => [nameOf(m), who(m), m.usable === false ? (m.reason ? plainTitle(m.reason) : 'Not available to you') : '', STATE[m.state] ?? ''].filter(Boolean).join(' · ');
 </script>
 
 <div class="mc" data-mc={uid}>
   <button bind:this={btn} type="button" class="trigger" {disabled} onclick={() => (open ? hide(true) : show())} aria-haspopup="dialog" aria-expanded={open}
     title={current ? [current.label, who(current)].filter(Boolean).join(' · ') : 'Choose a model'}>
     {#if current}<ModelIcon icon={current.icon} label={current.label} size={16} />{/if}
-    <span class="sr-only">{label}: </span><span class="name">{current?.label ?? (count ? 'Choose a model' : 'No model available')}</span>
+    <span class="sr-only">{label}: </span><span class="name">{current ? current.label : (count ? 'Choose a model' : 'No model available')}</span>
     <Icon name="chevdown" size={14} />
   </button>
 
@@ -131,129 +161,92 @@
     verticalAnchor={placement === 'up' ? vAnchor : null}
     {placement}
     align="right"
-    width={380}
-    maxHeight={500}
+    width={320}
+    maxHeight={440}
     ariaLabel={`Choose ${label.toLowerCase()}`}
     class="pop"
   >
     <div class="mc-inner">
-      {#if showSearch || catalog?.display}
-        <div class="search">
-          {#if showSearch}
-            <Icon name="search" size={15} />
-            <input
-              bind:this={box}
-              bind:value={q}
-              oninput={() => (sel = 0)}
-              onkeydown={key}
-              placeholder="Search models"
-              aria-label="Search models"
-              role="combobox"
-              aria-expanded="true"
-              aria-controls={`mc-${uid}-list`}
-              aria-activedescendant={flat[sel] ? `mc-${uid}-${sel}` : undefined}
-            />
-          {:else}
-            <span class="mc-hdr">{label}</span>
-          {/if}
-          {#if catalog?.display}
-            <button type="button" class="tool" class:on={arrange} aria-expanded={arrange} aria-controls={`mc-${uid}-arr`} title="Arrange this list" aria-label="Arrange this list"
-              onclick={() => (arrange = !arrange)}><Icon name="sliders" size={15} /></button>
-          {/if}
-        </div>
-      {/if}
+      <div class="search">
+        <Icon name="search" size={14} />
+        <input
+          bind:this={box}
+          bind:value={q}
+          oninput={() => (sel = 0)}
+          onkeydown={key}
+          placeholder="Search models"
+          aria-label="Search models"
+          role="combobox"
+          aria-expanded="true"
+          aria-autocomplete="list"
+          aria-controls={`mc-${uid}-list`}
+          aria-activedescendant={rows[sel] ? `mc-${uid}-${sel}` : undefined}
+          autocomplete="off"
+          spellcheck="false"
+        />
+        {#if catalog?.display}
+          <button type="button" class="tool" class:on={arrange} aria-expanded={arrange} aria-controls={`mc-${uid}-arr`} title="Sort and group" aria-label="Sort and group"
+            onclick={() => (arrange = !arrange)}><Icon name="sliders" size={14} /></button>
+        {/if}
+      </div>
 
       {#if arrange && catalog?.display}
         <div class="arr" id={`mc-${uid}-arr`}>
-          <div class="seg" role="radiogroup" aria-label="Detail">
-            {#each [['compact', 'Compact'], ['detailed', 'Detailed']] as [v, t] (v)}
-              <button type="button" role="radio" aria-checked={catalog.display.view === v} class:on={catalog.display.view === v} onclick={() => save({ picker: { view: v } })}>{t}</button>
-            {/each}
-          </div>
-          <label class="arr-fld">
-            <span>Group</span>
-            <Select
-              compact
-              value={catalog.display.group_by}
-              options={(catalog.choices?.group_by ?? []).map((g: string) => ({ value: g, label: GROUPS[g] ?? g }))}
-              onchange={(v) => save({ picker: { group_by: v } })}
-              ariaLabel="Group by"
-            />
+          <label><span>Group</span>
+            <select value={catalog.display.group_by} onchange={(e) => save({ picker: { group_by: e.currentTarget.value } })}>
+              {#each catalog.choices?.group_by ?? [] as g (g)}<option value={g}>{GROUPS[g] ?? g}</option>{/each}
+            </select>
           </label>
-          <label class="arr-fld">
-            <span>Sort</span>
-            <Select
-              compact
-              value={catalog.display.sort}
-              options={(catalog.choices?.sort ?? []).map((s: string) => ({ value: s, label: SORTS[s] ?? s }))}
-              onchange={(v) => save({ picker: { sort: v } })}
-              ariaLabel="Sort by"
-            />
+          <label><span>Sort</span>
+            <select value={catalog.display.sort} onchange={(e) => save({ picker: { sort: e.currentTarget.value } })}>
+              {#each catalog.choices?.sort ?? [] as s (s)}<option value={s}>{SORTS[s] ?? s}</option>{/each}
+            </select>
           </label>
+          <label class="chk"><input type="checkbox" checked={detailed} onchange={(e) => save({ picker: { view: e.currentTarget.checked ? 'detailed' : 'compact' } })} /><span>Details</span></label>
           <button type="button" class="linkish" onclick={() => save({ picker: { view: null, group_by: null, sort: null } })}>Reset</button>
         </div>
       {/if}
 
       {#if note}<p class="note err" role="alert">{note}</p>{/if}
 
-      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-      <div
-        bind:this={listEl}
-        class="list"
-        id={`mc-${uid}-list`}
-        role="listbox"
-        tabindex={showSearch ? -1 : 0}
-        aria-label="Models"
-        onkeydown={!showSearch ? key : undefined}
-      >
-        {#each sections as s (s.id)}
-          {#if s.title}
-            {#if s.foldable}
-              <button type="button" class="gh" aria-expanded={!collapsed[s.id]} onclick={() => (collapsed[s.id] = !collapsed[s.id])} tabindex="-1">
-                <span class="chev" class:shut={collapsed[s.id]}><Icon name="chevdown" size={12} /></span>{s.title}<span class="n">{s.ids.length}</span>
-              </button>
-            {:else}<div class="gh static" role="presentation">{s.title}</div>{/if}
-            {#if s.description && !collapsed[s.id]}<div class="gd"><Markdown text={s.description} /></div>{/if}
-          {/if}
-          {#if !(s.foldable && collapsed[s.id])}
-            {#each s.ids as id (s.id + id)}
-              {@const m = byId.get(id)}
-              {@const i = idxOf(s.id, id)}
-              {@const showCtxChip = (baseCounts.get(m?.base || m?.label || m?.id) ?? 0) > 1 && !!m?.details?.context_length}
-              {#if m}
-                <!-- svelte-ignore a11y_click_events_have_key_events -->
-                <div id={`mc-${uid}-${i}`} role="option" tabindex="-1" aria-selected={id === value} aria-disabled={s.off || undefined}
-                  class="opt" class:on={i === sel} class:cur={id === value} class:off={s.off} class:det={detailed}
-                  onclick={() => pick(id)} onpointermove={() => (sel = i)}>
-                  <ModelIcon icon={m.icon} label={m.label} size={detailed ? 22 : 18} />
-                  <span class="txt">
-                    <span class="al"><span class="lb">{m.label}</span>
-                      {#if showCtxChip}<span class="tag">{ctx(m.details.context_length)}</span>{/if}
-                      {#if m.state && m.state !== 'loaded' && STATE[m.state]}<span class="st" data-state={m.state} title={STATE[m.state]}><span class="sr-only">{STATE[m.state]}</span></span>{/if}
-                      {#if m.access_label && !s.off}<span class="tag" title={plainTitle(m.access_note)}>{m.access_label}</span>{/if}
-                      {#if m.external}<span class="tag warn">External</span>{/if}
-                    </span>
-                    {#if detailed}
-                      {#if m.sub}<span class="ln">{plainLine(m.sub)}</span>{/if}
-                      {#if who(m) || facts(m)}<span class="ln">{[who(m), facts(m)].filter(Boolean).join(' · ')}</span>{/if}
-                      {#if m.description}<span class="ds">{plainLine(m.description)}</span>{/if}
-                      {#if m.real_id && m.real_id !== m.label}<span class="ln mono">{m.real_id}</span>{/if}
-                    {/if}
-                    {#if s.off && m.reason}<span class="ln">{plainLine(m.reason)}</span>{/if}
-                    {#if needVision && !s.off && !sees(m)}<span class="ln warn">Cannot read images</span>{/if}
-                  </span>
-                  {#if !s.off}
-                    {@const fl = favs.has(id) ? `Remove ${m.label} from favourites` : `Add ${m.label} to favourites`}
-                    <button type="button" class="fav" class:starred={favs.has(id)} tabindex="-1" aria-label={fl} title={`${fl} (Shift+Enter)`}
-                      onclick={(e) => { e.stopPropagation(); star(id); }}><Icon name="star" size={14} filled={favs.has(id)} /></button>
-                  {/if}
-                  {#if id === value}<span class="ck"><Icon name="check" size={15} /></span>{/if}
-                </div>
-              {/if}
-            {/each}
-          {/if}
-        {:else}<p class="empty">{q ? 'No model matches.' : 'No model is available to you for this.'}</p>{/each}
+      <div bind:this={listEl} class="list" id={`mc-${uid}-list`} role="listbox" tabindex="-1" aria-label="Models">
+        {#each rows as r (r.key)}
+          {#if headerAt.has(r.i)}<div class="sec" role="presentation">{headerAt.get(r.i)}</div>{/if}
+          {@const on = r.ids.includes(value ?? '')}
+          {@const st = status(r)}
+          {@const fav = !r.off && favs.has(r.ids[0])}
+          <div id={`mc-${uid}-${r.i}`} role="option" tabindex="-1" aria-selected={on} aria-disabled={r.off || undefined}
+            title={r.off ? (r.reason ? plainTitle(r.reason) : 'Not available to you') : tip(r.members.find((m) => m.id === value) ?? r.members[0])}
+            class="opt" class:on={r.i === sel} class:cur={on} class:off={r.off} class:det={detailed}
+            onclick={() => choose(r)} onpointermove={() => (sel = r.i)}>
+            <span class="lg"><ModelIcon icon={r.icon} label={r.label} size={18} /></span>
+            <span class="txt">
+              <span class="lb">{r.label}</span>
+              {#if detailed && who(r.members[0])}<span class="ln">{who(r.members[0])}</span>{/if}
+              {#if r.off && r.reason}<span class="sr-only">{plainLine(r.reason)}</span>{/if}
+              {#if needVision && !r.off && !sees(r.members[0])}<span class="ln warn">No image input</span>{/if}
+            </span>
+            {#if st}<span class="st" data-state={st} aria-hidden="true"></span><span class="sr-only">{STATE[st]}</span>{/if}
+            {#if !r.off}
+              {@const fl = fav ? `Remove ${r.label} from favourites` : `Add ${r.label} to favourites`}
+              <button type="button" class="fav" class:starred={fav} tabindex="-1" aria-label={fl} title={`${fl} (Shift+Enter)`}
+                onclick={(e) => { e.stopPropagation(); star(r.ids[0]); }}><Icon name="star" size={13} filled={fav} /></button>
+            {/if}
+            <span class="ck">{#if on}<Icon name="check" size={14} />{/if}</span>
+          </div>
+        {:else}
+          <p class="empty">{q ? 'No model matches.' : 'No model is available to you for this.'}</p>
+        {/each}
       </div>
+
+      {#if current_group && current_group.members.length > 1}
+        <label class="variant">
+          <span>Context</span>
+          <select value={value} onchange={(e) => pickVariant(e.currentTarget.value)} aria-label={`Context for ${current_group.label}`}>
+            {#each current_group.members as m (m.id)}<option value={m.id} disabled={m.usable === false}>{variantName(m)}</option>{/each}
+          </select>
+        </label>
+      {/if}
     </div>
   </Popover>
 </div>
@@ -266,48 +259,45 @@
   .trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .trigger:disabled { color: var(--fg-muted); cursor: default; }
   .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .mc-inner { display: flex; flex-direction: column; max-height: inherit; }
-  .search { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; border-bottom: 1px solid var(--border); color: var(--fg-muted); }
-  .search input { all: unset; flex: 1; color: var(--fg); font-size: 13.5px; min-height: 28px; }
+  .mc-inner { display: flex; flex-direction: column; max-height: inherit; min-height: 0; }
+  .search { display: flex; align-items: center; gap: 8px; margin: 6px; padding: 0 4px 0 10px; height: 34px; border-radius: var(--radius-sm); background: var(--bg-2); color: var(--fg-muted); flex: none; }
+  .search input { all: unset; flex: 1; min-width: 0; color: var(--fg); font-size: 13px; }
   .search input::placeholder { color: var(--fg-muted); }
-  .mc-hdr { flex: 1; font-size: 12.5px; font-weight: 600; color: var(--fg-2); }
-  .tool { all: unset; display: grid; place-items: center; width: 26px; height: 26px; border-radius: var(--radius-sm); cursor: pointer; color: var(--fg-muted); }
+  .search input:focus-visible { outline: none; }
+  .search:focus-within { box-shadow: inset 0 0 0 2px var(--accent); }
+  .tool { all: unset; display: grid; place-items: center; width: 26px; height: 26px; border-radius: var(--radius-sm); cursor: pointer; color: var(--fg-muted); flex: none; }
   .tool:hover, .tool.on { background: var(--hover); color: var(--fg); } .tool:focus-visible { outline: 2px solid var(--accent); }
-  .arr { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 8px 10px; border-bottom: 1px solid var(--border); font-size: 12px; color: var(--fg-muted); }
-  .arr-fld { display: inline-flex; align-items: center; gap: 5px; }
-  .seg { display: inline-flex; background: var(--bg-2); border-radius: 999px; padding: 2px; }
-  .seg button { all: unset; padding: 3px 9px; border-radius: 999px; cursor: pointer; font-size: 12px; color: var(--fg-muted); }
-  .seg button.on { background: var(--card-bg); color: var(--fg); box-shadow: var(--shadow-sm); } .seg button:focus-visible { outline: 2px solid var(--accent); }
-  .linkish { all: unset; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; font-size: 12px; } .linkish:hover { color: var(--fg); }
-  .note { margin: 6px 12px 0; font-size: 12px; }
-  .list { overflow: auto; padding: 4px; overscroll-behavior: contain; flex: 1; min-height: 0; outline: none; }
-  .gh { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 6px; width: 100%; padding: 8px 8px 4px; font-size: 12px; font-weight: 500; color: var(--fg-muted); cursor: pointer; }
-  .gh.static { cursor: default; } .gh .n { margin-left: auto; font-weight: 400; }
-  .chev { display: grid; transition: transform var(--fast) var(--ease); } .chev.shut { transform: rotate(-90deg); }
-  .gd { margin: 0 8px 4px; font-size: 12px; color: var(--fg-muted); }
-  .opt { display: flex; align-items: center; gap: 8px; padding: 5px 8px; min-height: 34px; border-radius: var(--radius-sm); cursor: pointer; }
-  .opt.det { align-items: flex-start; padding: 7px 8px; }
+  .arr { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 6px 6px; padding: 8px; border-radius: var(--radius-sm); background: var(--bg-2); font-size: 12px; color: var(--fg-muted); flex: none; }
+  .arr label { display: inline-flex; align-items: center; gap: 6px; }
+  .arr select, .variant select { font: inherit; font-size: 12.5px; color: var(--fg); background: var(--card-bg); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 2px 4px; max-width: 150px; }
+  .arr select:focus-visible, .variant select:focus-visible, .arr input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .chk { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+  .linkish { all: unset; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; margin-left: auto; } .linkish:hover { color: var(--fg); }
+  .linkish:focus-visible { outline: 2px solid var(--accent); }
+  .note { margin: 0 8px 6px; font-size: 12px; }
+  .list { overflow-y: auto; overscroll-behavior: contain; flex: 1 1 auto; min-height: 0; padding: 0 4px 4px; outline: none; }
+  .sec { padding: 8px 8px 2px; font-size: 12px; color: var(--fg-muted); }
+  .opt { display: flex; align-items: center; gap: 8px; padding: 0 8px; min-height: 32px; border-radius: var(--radius-sm); cursor: pointer; font-size: 13px; color: var(--fg); }
+  .opt.det { min-height: 40px; }
   .opt.on { background: var(--hover); }
-  .opt.off { cursor: default; } .opt.off .lb { color: var(--fg-muted); }
-  .txt { display: grid; gap: 1px; flex: 1; min-width: 0; }
-  .al { font-size: 13.5px; display: flex; gap: 6px; align-items: center; min-width: 0; }
+  .opt.off { color: var(--fg-muted); cursor: default; }
+  .opt.off .lb { color: var(--fg-muted); }
+  .lg { flex: none; display: grid; place-items: center; width: 18px; height: 18px; }
+  .txt { display: grid; flex: 1; min-width: 0; }
   .lb { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .ln { font-size: 12px; color: var(--fg-muted); overflow-wrap: anywhere; } .ln.warn { color: var(--warn); }
-  .mono { font-family: var(--mono); font-size: 11px; }
-  .ds { font-size: 12px; color: var(--fg-muted); display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-  .tag { flex: none; font-size: 11px; padding: 0 6px; border-radius: 999px; background: var(--bg-2); color: var(--fg-muted); line-height: 17px; }
-  .tag.warn { color: var(--warn); }
-  .st { flex: none; width: 7px; height: 7px; border-radius: 999px; background: var(--success); }
+  .ln { font-size: 12px; color: var(--fg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .ln.warn { color: var(--warn); }
+  .st { flex: none; width: 6px; height: 6px; border-radius: 999px; background: var(--success); margin-right: 2px; }
   .st[data-state='loading'] { background: var(--warn); } .st[data-state='error'] { background: var(--danger); }
   .fav { all: unset; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; color: var(--fg-muted); cursor: pointer; opacity: 0; flex: none; }
   .opt:hover .fav, .opt.on .fav, .fav.starred { opacity: 1; }
   .fav.starred { color: var(--fg); }
   .fav:hover { background: var(--selected); color: var(--fg); }
-  .ck { display: grid; color: var(--fg); flex: none; }
-  .empty { padding: 12px; color: var(--fg-muted); font-size: 13px; margin: 0; }
+  .fav:focus-visible { outline: 2px solid var(--accent); }
+  .ck { display: grid; color: var(--fg); flex: none; width: 14px; }
+  .empty { padding: 12px 8px; color: var(--fg-muted); font-size: 13px; margin: 0; }
+  .variant { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0; padding: 8px 12px; border-top: 1px solid var(--border); font-size: 12.5px; color: var(--fg-muted); flex: none; }
   @media (max-width: 719px) {
     .trigger { max-width: min(220px, 52vw); }
   }
-  @media (prefers-reduced-motion: reduce) { .chev { transition: none; } }
-  @media (pointer: coarse) { .trigger { height: 40px; } .opt { min-height: 44px; } .fav { opacity: 1; width: 34px; height: 34px; } }
+  @media (pointer: coarse) { .trigger { height: 40px; } .opt { min-height: 44px; } .fav { opacity: 1; width: 34px; height: 34px; } .search { height: 40px; } }
 </style>
