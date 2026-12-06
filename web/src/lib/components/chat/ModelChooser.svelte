@@ -29,8 +29,10 @@
   const count = $derived((catalog?.models ?? []).length);
 
   // A variant is the same family with a suffix on the id: qwen3.6-35b-a3b--long is a variant of qwen3.6-35b-a3b.
-  const familyOf = (m: Member) => String(m.id).split('--')[0];
-  const suffixOf = (m: Member) => { const s = String(m.id); const i = s.indexOf('--'); return i < 0 ? '' : s.slice(i + 2); };
+  // The router name is in `alias` (`id` is an internal id on a real server); the id is the fallback for plain fixtures.
+  const nameKey = (m: Member) => String(m.alias ?? m.id).trim();
+  const familyOf = (m: Member) => nameKey(m).split('--')[0].trim();
+  const suffixOf = (m: Member) => { const s = nameKey(m); const i = s.indexOf('--'); return i < 0 ? '' : s.slice(i + 2).trim(); };
   const nameOf = (m: Member) => String(m.label ?? m.id).replace(/\s*--\w[\w-]*$/, '');
   const VARIANT: Record<string, string> = { long: 'Long context', max: 'Max context', fast: 'Fast', standard: 'Standard' };
   const ctx = (n: number) => (n >= 1_000_000 ? `${Math.round(n / 100_000) / 10}M` : n >= 1024 ? `${Math.round(n / 1024)}K` : String(n));
