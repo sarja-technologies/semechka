@@ -225,6 +225,7 @@
               {#if detailed && who(r.members[0])}<span class="ln">{who(r.members[0])}</span>{/if}
               {#if r.off && r.reason}<span class="sr-only">{plainLine(r.reason)}</span>{/if}
               {#if needVision && !r.off && !sees(r.members[0])}<span class="ln warn">No image input</span>{/if}
+              {#if !r.off && r.members.some((m) => m.external)}<span class="ln warn">External: your messages leave this server</span>{/if}
             </span>
             {#if st}<span class="st" data-state={st} aria-hidden="true"></span><span class="sr-only">{STATE[st]}</span>{/if}
             {#if !r.off}
