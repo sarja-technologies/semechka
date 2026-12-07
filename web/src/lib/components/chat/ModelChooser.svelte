@@ -90,6 +90,18 @@
     return map;
   });
 
+  // The privacy disclosure appears once above each run of consecutive external models, not on every row.
+  const extStart = $derived.by(() => {
+    const out = new Set<number>();
+    let prev = false;
+    for (const r of rows) {
+      const ext = !r.off && r.members.some((m) => m.external);
+      if (ext && !prev) out.add(r.i);
+      prev = ext;
+    }
+    return out;
+  });
+
   function status(g: Group): string {
     const st = g.members.map((m) => m.state);
     return st.includes('loaded') ? 'loaded' : st.includes('loading') ? 'loading' : st.includes('error') ? 'error' : '';
@@ -214,6 +226,7 @@
       <div bind:this={listEl} class="list" id={`mc-${uid}-list`} role="listbox" tabindex="-1" aria-label="Models">
         {#each rows as r (r.key)}
           {#if headerAt.has(r.i)}<div class="sec" role="presentation">{headerAt.get(r.i)}</div>{/if}
+          {#if extStart.has(r.i)}<div class="ext" role="note">External: your messages leave this server</div>{/if}
           {@const on = r.ids.includes(value ?? '')}
           {@const st = status(r)}
           {@const fav = !r.off && favs.has(r.ids[0])}
@@ -227,7 +240,6 @@
               {#if detailed && who(r.members[0])}<span class="ln">{who(r.members[0])}</span>{/if}
               {#if r.off && r.reason}<span class="sr-only">{plainLine(r.reason)}</span>{/if}
               {#if needVision && !r.off && !sees(r.members[0])}<span class="ln warn">No image input</span>{/if}
-              {#if !r.off && r.members.some((m) => m.external)}<span class="ln warn">External: your messages leave this server</span>{/if}
             </span>
             {#if st}<span class="st" data-state={st} aria-hidden="true"></span><span class="sr-only">{STATE[st]}</span>{/if}
             {#if !r.off}
@@ -242,7 +254,7 @@
         {/each}
       </div>
 
-      {#if current_group && current_group.members.length > 1}
+      {#if current_group && current_group.members.length > 1 && rows.length > 0}
         <label class="variant">
           <span>Context</span>
           <select value={value} onchange={(e) => pickVariant(e.currentTarget.value)} aria-label={`Context for ${current_group.label}`}>
@@ -280,6 +292,7 @@
   .note { margin: 0 8px 6px; font-size: 12px; }
   .list { overflow-y: auto; overscroll-behavior: contain; flex: 1 1 auto; min-height: 0; padding: 0 4px 4px; outline: none; }
   .sec { padding: 8px 8px 2px; font-size: 12px; color: var(--fg-muted); }
+  .ext { padding: 8px 8px 2px; font-size: 12px; color: var(--warn); }
   .opt { display: flex; align-items: center; gap: 8px; padding: 0 8px; min-height: 32px; border-radius: var(--radius-sm); cursor: pointer; font-size: 13px; color: var(--fg); }
   .opt.det { min-height: 40px; }
   .opt.on { background: var(--hover); }
