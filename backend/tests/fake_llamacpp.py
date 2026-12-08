@@ -25,12 +25,16 @@ IDS = {
 }
 
 
+ARGS: dict = {}  # model -> status.args the router reports (default: the server path and file only, no ctx-size / parallel)
+
+
 def reset(loaded=()):
     STATE.clear()
     CALLS.clear()
+    ARGS.clear()
     CFG.update(load_delay=0.4, fail_load=set())
     for i in IDS:
-        STATE[i] = {"state": "loaded" if i in loaded else "unloaded", "ready_at": 0.0}
+        STATE[i] = {"state": "loaded" if i in loaded else "unloaded", "ready_at": 0.0, "n_ctx": 8192}
 
 
 reset()
@@ -61,13 +65,26 @@ def models(req: Request):
     for i, d in IDS.items():
         st = _state(i)
         m = {"id": i, "aliases": [], "tags": [], "object": "model", "owned_by": "llamacpp", "created": 1,
-             "status": {"value": st, "args": ["/secret/path/llama-server", "--model", "/home/x/secret.gguf"]},
+             "status": {"value": st, "args": ARGS.get(i, ["/secret/path/llama-server", "--model", "/home/x/secret.gguf"])},
              "architecture": {"input_modalities": ["text"] + (["image"] if d["vision"] else []), "output_modalities": ["text"]},
              "context_length": 262144}
         if st == "loaded":
-            m["meta"] = {"n_ctx": 8192, "n_ctx_train": 262144, "n_embd": 1024, "n_params": 1_000_000, "size": 5_000_000, "ftype": "Q8_0"}
+            m["meta"] = {"n_ctx": STATE[i]["n_ctx"], "n_ctx_train": 262144, "n_embd": 1024, "n_params": 1_000_000, "size": 5_000_000, "ftype": "Q8_0"}
         out.append(m)
     return {"object": "list", "data": out}
+
+
+@app.get("/slots")
+def slots(req: Request, model: str | None = None, autoload: str | None = None):
+    """The router's per-slot view. `autoload=false` must never load anything: an unloaded model answers 400 and stays unloaded."""
+    if (e := _auth(req)):
+        return e
+    CALLS.append(("slots", {"model": model, "autoload": autoload}))
+    if model not in STATE:
+        return JSONResponse({"error": {"code": 404, "message": "model not found"}}, status_code=404)
+    if _state(model) != "loaded":
+        return JSONResponse({"error": {"code": 400, "message": "model is not loaded"}}, status_code=400)
+    return [{"id": k, "n_ctx": STATE[model]["n_ctx"], "is_processing": False} for k in range(2)]
 
 
 @app.post("/models/load")

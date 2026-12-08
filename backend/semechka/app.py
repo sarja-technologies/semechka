@@ -21,6 +21,7 @@ from . import (
     __version__,
     attachments_svc,
     audit,
+    backends_svc,
     embed_svc,
     files_svc,
     film_engine,
@@ -33,7 +34,7 @@ from . import (
 )
 from .config import Config
 from .deps import flush_seen
-from .models import Conversation, UsageEvent
+from .models import Backend, Conversation, UsageEvent
 from .routers import (  # sso: OIDC single sign-on
     admin_config,
     admin_content,
@@ -83,7 +84,6 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     st = AppState.build(cfg)
     with st.db.session() as s:
         services.seed(s)
-        from . import backends_svc
         backends_svc.reconcile_yaob_catalogue(s)
         s.commit()
 
@@ -222,14 +222,28 @@ async def _seen_flusher(st: AppState):
 
 
 async def _sweeper(st: AppState):
-    """Retention: delete expired conversations and aged usage/audit rows."""
+    """Retention: delete expired conversations and aged usage/audit rows. Also the catalogue's runtime refresh (every 5 minutes
+    and at start-up): the llama.cpp router's per-request windows and loaded state follow its configuration."""
     while True:
         try:
             r = await asyncio.to_thread(sweep_once, st)
             await chat.cancel_jobs(st, r.get("cancel_jobs") or [])
         except Exception:
             log.exception("retention sweep failed")
+        await _refresh_runtime_windows(st)
         await asyncio.sleep(300)
+
+
+async def _refresh_runtime_windows(st: AppState) -> None:
+    """The same catalogue sync the administrator's sync button runs, for every enabled llama.cpp router. A router that does not
+    answer changes nothing: its catalogue rows keep their last known values."""
+    with st.db.session() as s:
+        ids = [b.id for b in s.execute(select(Backend).where(Backend.adapter == "llamacpp", Backend.enabled == True)).scalars()]  # noqa: E712
+    for bid in ids:
+        try:
+            await backends_svc.sync_models(st.db.session, st, bid)
+        except Exception as e:  # noqa: BLE001 - a refresh must never stop the sweeper
+            log.info("runtime window refresh skipped for %s: %s", bid, e)
 
 
 def sweep_once(st: AppState) -> dict:

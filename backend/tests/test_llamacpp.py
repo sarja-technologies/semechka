@@ -466,3 +466,109 @@ def test_overlong_input_recovery_tokenizes_with_the_model_name(lcapp, st, router
     run_ = embed_svc._Run(st, cfg, [""])
     assert run_.tokenize("some text") is not None  # the router's /tokenize insists on `model`
     assert ("tokenize", {"content": "some text", "with_pieces": True, "model": "embed-test"}) in fr.CALLS
+
+
+# ---- the window one request gets, from the router (not the trained window) ---------------------------------------------------
+def _found(router_url, spark):
+    """Discovery against the fake (the spark fixture has reset it; a test sets fr.ARGS / fr.STATE before calling this)."""
+    return {d.real_id: d for d in run(adapter(router_url).discover())}
+
+
+def test_loaded_model_reports_its_slot_window_from_slots(router_url, spark):
+    fr.reset(loaded=["chat-big"])
+    fr.STATE["chat-big"]["n_ctx"] = 65536
+    fr.ARGS["chat-big"] = ["/x/llama-server", "--ctx-size", "131072", "--parallel", "2"]
+    v = {d.real_id: d for d in run(adapter(router_url).discover())}["chat-big"]
+    assert v.meta["context"] == 65536 and v.meta["context_source"] == "router /slots" and v.meta["context_trained"] == 131072
+    assert any(c == ("slots", {"model": "chat-big", "autoload": "false"}) for c in fr.CALLS)  # the read never loads
+    assert not any(c[0] == "load" for c in fr.CALLS)
+
+
+def test_unloaded_model_uses_ctx_size_over_parallel_from_args_not_the_trained_window(router_url, spark):
+    fr.ARGS["chat-big"] = ["/x/llama-server", "--ctx-size", "262144", "--parallel", "1"]
+    found = _found(router_url, spark)
+    big = found["chat-big"]
+    assert big.loaded is False and big.meta["context"] == 262144 and big.meta["slot_ctx"] == 262144
+    assert big.meta["context_source"] == "router args (ctx-size / parallel)" and big.meta["parallel"] == 1
+
+
+def test_parallel_greater_than_one_divides_the_window_per_slot(router_url, spark):
+    fr.ARGS["chat-big"] = ["/x/llama-server", "--ctx-size=131072", "-np", "2"]
+    assert _found(router_url, spark)["chat-big"].meta["context"] == 65536
+
+
+def test_unified_kv_gives_the_whole_window_to_one_request(router_url, spark):
+    fr.ARGS["chat-big"] = ["/x/llama-server", "--ctx-size", "131072", "--parallel", "4", "--kv-unified"]
+    assert _found(router_url, spark)["chat-big"].meta["context"] == 131072
+
+
+def test_args_missing_falls_back_to_models_json_and_never_to_the_trained_window(router_url, spark):
+    found = _found(router_url, spark)
+    assert found["chat-small"].meta["context"] == 8192  # models.json 32768 / 4, the operator's file
+    (spark.dir / "models.json").write_text("[]")  # no files and no args: nothing says the runtime window
+    lost = _found(router_url, spark)["chat-big"]
+    assert "context" not in lost.meta and lost.meta["context_trained"] == 262144  # the router's trained window, informational only
+
+
+def test_ctx_size_without_parallel_and_without_files_is_unknown_not_guessed(router_url, spark):
+    (spark.dir / "models.json").write_text("[]")
+    fr.ARGS["chat-big"] = ["/x/llama-server", "--ctx-size", "262144"]
+    assert "context" not in _found(router_url, spark)["chat-big"].meta
+
+
+def test_router_down_raises_so_the_catalogue_keeps_its_last_values(router_url, spark):
+    with pytest.raises(AdapterError):
+        run(adapter("http://127.0.0.1:9/v1").discover())
+
+
+def test_sync_refresh_corrects_stored_values_and_follows_a_config_change(lcapp, st, router_url):
+    from semechka import backends_svc
+    from semechka.app import _refresh_runtime_windows
+    with st.db.session() as s:
+        b = s.execute(select(Backend)).scalar_one()
+        bid = b.id
+        row = s.execute(select(Model).where(Model.real_id == "chat-big")).scalar_one_or_none()
+        if row is None:  # not enabled by setup: a catalogue row as the stored 1048576 from an earlier sync
+            row = Model(backend_id=bid, real_id="chat-big", alias="Big", capabilities=["chat"], enabled=True, meta={})
+            s.add(row)
+        row.meta = {"engine_name": "chat-big", "context": 1048576, "context_trained": 1048576}
+        s.commit()
+    fr.ARGS["chat-big"] = ["/x/llama-server", "--ctx-size", "262144", "--parallel", "1"]
+    run(_refresh_runtime_windows(st))
+    with st.db.session() as s:
+        assert s.execute(select(Model.meta).where(Model.real_id == "chat-big")).scalar_one()["context"] == 262144
+    fr.ARGS["chat-big"] = ["/x/llama-server", "--ctx-size", "131072", "--parallel", "2"]  # the router was reconfigured
+    run(backends_svc.sync_models(st.db.session, st, bid))
+    with st.db.session() as s:
+        assert s.execute(select(Model.meta).where(Model.real_id == "chat-big")).scalar_one()["context"] == 65536
+
+
+def test_router_down_keeps_last_known_values_in_the_catalogue(lcapp, st):
+    from semechka.app import _refresh_runtime_windows
+    with st.db.session() as s:
+        b = s.execute(select(Backend)).scalar_one()
+        bid, good_url = b.id, b.base_url
+        row = s.execute(select(Model).where(Model.real_id == "chat-small")).scalar_one()
+        before = dict(row.meta or {})
+        b.base_url = "http://127.0.0.1:9/v1"
+        s.commit()
+    try:
+        run(_refresh_runtime_windows(st))
+    finally:
+        with st.db.session() as s:
+            s.execute(select(Backend).where(Backend.id == bid)).scalar_one().base_url = good_url
+            s.commit()
+    with st.db.session() as s:
+        assert s.execute(select(Model.meta).where(Model.real_id == "chat-small")).scalar_one() == before
+
+
+def test_window_for_takes_the_smallest_known_limit(st):
+    from semechka import chat_svc
+    m = SimpleNamespace(id="x", defaults={}, meta={"slot_ctx": 262144})
+    assert chat_svc.window_for(st, m)[0] == 262144
+    m.defaults = {"ctx": 32768}  # the administrator narrows: respected
+    assert chat_svc.window_for(st, m)[0] == 32768
+    m.defaults = {"ctx": 1048576}  # the administrator sets more than the router runs: the router's limit still applies
+    assert chat_svc.window_for(st, m)[0] == 262144
+    stale = SimpleNamespace(id="y", defaults={}, meta={"context": 1048576, "context_trained": 1048576})  # an old stored trained window
+    assert chat_svc.window_for(st, stale)[0] is None  # no runtime value: no limit is invented, and the trained one is not used

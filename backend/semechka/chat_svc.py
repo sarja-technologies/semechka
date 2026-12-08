@@ -257,11 +257,14 @@ def learn(st, model_id: str, err: str, messages: list[dict]) -> int | None:
 
 
 def window_for(st, m: Model) -> tuple[int | None, float]:
-    """(context tokens the model runs with, tokens per character) as far as Semechka knows."""
+    """(context tokens the model runs with, tokens per character) as far as Semechka knows. Every known limit applies and the
+    smallest wins: the administrator's setting (may only narrow), the window an engine refused with, and the runtime's own
+    per-request window (slot_ctx, refreshed from the router). A stored higher value can never widen the runtime's limit."""
     admin = (m.defaults or {}).get("ctx")
     got = learned(st).get(m.id) or {}
     slot = (m.meta or {}).get("slot_ctx")  # a router reports the window one request gets (ctx-size / parallel)
-    return (int(admin) if admin else got.get("n_ctx") or (int(slot) if slot else None)), got.get("ratio", DEFAULT_RATIO)
+    known = [int(x) for x in (admin, got.get("n_ctx"), slot) if x]
+    return (min(known) if known else None), got.get("ratio", DEFAULT_RATIO)
 
 
 def fit(messages: list[dict], n_ctx: int | None, max_tokens: int, ratio: float) -> tuple[list[dict], int]:

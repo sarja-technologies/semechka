@@ -153,6 +153,55 @@ def mem_total_mib(path: str | os.PathLike = "/proc/meminfo") -> int | None:
     return None
 
 
+def _int(x) -> int | None:
+    """A positive integer or None (router args are strings; -1 means 'automatic' and is not a number here)."""
+    try:
+        n = int(x)
+    except (TypeError, ValueError):
+        return None
+    return n if n > 0 else None
+
+
+def _args(m: dict) -> dict:
+    """ctx / parallel / unified from the command line the router started the model with (status.args), if it says."""
+    raw = (m.get("status") or {}).get("args") if isinstance(m.get("status"), dict) else None
+    args = [a for a in raw if isinstance(a, str)] if isinstance(raw, list) else []
+
+    def flag(*names):
+        for i, a in enumerate(args):
+            for n in names:
+                if a == n and i + 1 < len(args):
+                    return args[i + 1]
+                if a.startswith(n + "="):
+                    return a.split("=", 1)[1]
+        return None
+
+    return {"ctx": _int(flag("--ctx-size", "-c")), "parallel": _int(flag("--parallel", "-np")),
+            "unified": any(a in ("--kv-unified", "-kvu") for a in args)}
+
+
+def runtime_window(m: dict, e: dict, slot_n_ctx: int | None = None) -> tuple[int | None, str | None]:
+    """(tokens ONE request can use, where that came from). The router's own runtime value first: a loaded model's /slots
+    n_ctx (or /v1/models meta.n_ctx); else the command line it was started with (ctx-size / parallel, or the whole ctx-size
+    where unified KV shares it); else the operator's models.json. None when nothing says: the trained window is never used."""
+    if _state(m) == "loaded":
+        if slot_n_ctx:
+            return int(slot_n_ctx), "router /slots"
+        rm = m.get("meta") if isinstance(m.get("meta"), dict) else {}
+        if _int(rm.get("n_ctx")):
+            return int(rm["n_ctx"]), "router /v1/models"
+    a = _args(m)
+    if a["ctx"]:
+        if a["unified"]:
+            return a["ctx"], "router args (unified KV)"
+        par = a["parallel"] or _int(e.get("parallel"))
+        return (a["ctx"] // par, "router args (ctx-size / parallel)") if par else (None, None)
+    ctx, par = _int(e.get("ctx")), _int(e.get("parallel"))
+    if ctx and par:
+        return ctx // par, "models.json (may be stale)"
+    return None, None
+
+
 def is_embedding(model_id: str, options: dict | None = None) -> bool:
     listed = (options or {}).get("embedding_models")
     if isinstance(listed, list):
@@ -189,7 +238,7 @@ class LlamaCppAdapter(Adapter):
     manifest = Manifest(
         id="llamacpp", name="llama.cpp router (Spark)", model_load=True, model_unload=True, multi_model=True,
         reports_usage_tokens=True, reports_timings=True,
-        model_metadata=["engine_name", "context", "context_trained", "slot_ctx", "vram_estimate_mb", "loaded_memory_mib", "quantization",
+        model_metadata=["engine_name", "context", "context_source", "context_trained", "slot_ctx", "vram_estimate_mb", "loaded_memory_mib", "quantization",
                         "params", "size_bytes", "reasoning", "tool_roundtrip", "coding_agent_compatible", "runtime", "loaded"],
         notes="The Spark's single LLM API. Several chat models can be loaded at once (the router keeps at most --models-max and "
               "evicts its own least recently used one). A model that is not loaded is loaded when someone first uses it, which takes "
@@ -239,7 +288,7 @@ class LlamaCppAdapter(Adapter):
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "version": None, "detail": _short(e)}
 
-    def describe(self, m: dict, table: dict, verified: dict) -> DiscoveredModel:
+    def describe(self, m: dict, table: dict, verified: dict, slot_n_ctx: int | None = None) -> DiscoveredModel:
         mid = m["id"]
         if is_embedding(mid, self.options):
             meta = {"engine_name": mid, "runtime": "llama.cpp", "embedding": True, "router": True}
@@ -251,17 +300,18 @@ class LlamaCppAdapter(Adapter):
         modalities = ((m.get("architecture") or {}).get("input_modalities")) or []
         vision = bool(e.get("vision")) if "vision" in e else "image" in modalities
         caps = ["chat"] + (["vision"] if vision else []) + (["tools"] if v.get("tool_roundtrip") is True else [])
-        slot = rm.get("n_ctx")
-        if not slot and e.get("ctx"):
-            slot = int(e["ctx"]) // max(1, int(e.get("parallel") or 1))
+        window, window_src = runtime_window(m, e, slot_n_ctx)
         trained = e.get("context_max") or rm.get("n_ctx_train") or m.get("context_length")
+        args = _args(m)
+        parallel = args["parallel"] or _int(e.get("parallel"))
         efforts = _clean_efforts(v.get("effort_levels")) or _clean_efforts(e.get("effort_levels")) or _clean_efforts(rm.get("effort_levels"))
         meta: dict = {
             "engine_name": mid, "runtime": "llama.cpp", "router": True,
-            "context": int(slot) if slot else (int(trained) if trained else None),  # what one request can use
-            "slot_ctx": int(slot) if slot else None,
+            "context": window,  # what one request can use (the runtime's; absent when unknown, never the trained window)
+            "slot_ctx": window,
+            "context_source": window_src,
             "context_trained": int(trained) if trained else None,
-            "parallel": e.get("parallel"),
+            "parallel": parallel,
             "vram_estimate_mb": v.get("loaded_memory_mib") or e.get("est_mem_mb"),
             "loaded_memory_mib": v.get("loaded_memory_mib"),
             "memory_source": "measured" if v.get("loaded_memory_mib") else ("estimated" if e.get("est_mem_mb") else None),
@@ -281,10 +331,33 @@ class LlamaCppAdapter(Adapter):
         return DiscoveredModel(mid, caps, {k: x for k, x in meta.items() if x is not None},
                                external=bool(self.options.get("external")), loaded=_state(m) == "loaded")
 
+    async def _slot_windows(self, ids: list[str]) -> dict[str, int]:
+        """n_ctx per slot of each LOADED model, from /slots. autoload=false: a read never loads anything. A model that does
+        not answer simply has no entry (its window then comes from the command line)."""
+        out: dict[str, int] = {}
+        try:
+            async with httpx.AsyncClient(timeout=5) as c:
+                for mid in ids:
+                    try:
+                        r = await c.get(self.root + "/slots", params={"model": mid, "autoload": "false"}, headers=_headers(self.api_key))
+                        data = r.json() if r.status_code < 400 else None
+                        slots = data if isinstance(data, list) else (data.get("slots") if isinstance(data, dict) else None) or []
+                        vals = [_int(x.get("n_ctx")) for x in slots if isinstance(x, dict)]
+                        vals = [v for v in vals if v]
+                        if vals:
+                            out[mid] = min(vals)
+                    except (httpx.HTTPError, ValueError, AttributeError):
+                        continue
+        except httpx.HTTPError:
+            pass
+        return out
+
     async def discover(self) -> list[DiscoveredModel]:
-        rows = await self._models_raw(15)
+        rows = await self._models_raw(15)  # the router down raises here: the catalogue keeps its last known values
         table, verified = models_table(self.options), verified_table(self.options)
-        return [self.describe(m, table, verified) for m in rows]
+        loaded = [m["id"] for m in rows if _state(m) == "loaded" and not is_embedding(m["id"], self.options)]
+        slots = await self._slot_windows(loaded) if loaded else {}
+        return [self.describe(m, table, verified, slots.get(m["id"])) for m in rows]
 
     # ---- status / load / unload -------------------------------------------------------------------------------------
     async def status(self) -> dict | None:
